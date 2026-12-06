@@ -12,6 +12,9 @@ Scenarios:
      winning tile -> ron is refused; control run without that discard
      history rons it
   6. tsumo hora fires on a winning draw
+  8. pon visible count: a called tile is counted once in the EV
+     `visible` set (at its dahai), not again at the pon -- with the
+     old double count the EV discard on this stream flips to 3p
 """
 import json
 import subprocess
@@ -178,6 +181,35 @@ def scenario_riichi_not_overriding_better_dama():
           r.get("type") == "dahai" and r.get("pai") == "2p", str(r))
 
 
+def scenario_pon_visible_count():
+    # The bot's 13-tile hand is 1-shanten with 2p among its ukeire
+    # tiles. Seat 1 discards 2p and seat 2 pons it (consumed 2p, 2p):
+    # physically, 3 copies of 2p are visible -- the discard itself
+    # plus the two from seat 2's hand -- so exactly 1 copy remains.
+    # The bot then draws 1s and must discard. With the correct count
+    # the EV keeps the 2p line open and discards 1p; the old double
+    # count (dahai + pon = 4 visible, 0 copies left) killed that
+    # line and the bot discarded 3p instead.
+    tehai = ["1m", "1m", "1p", "3p", "2s", "3s", "4s",
+             "5s", "5s", "5s", "7s", "9s", "P"]
+    lines = [
+        start_game(),
+        start_kyoku(tehai, oya=1),
+        ev({"type": "tsumo", "actor": 1, "pai": "?"}),
+        ev({"type": "dahai", "actor": 1, "pai": "2p", "tsumogiri": True}),
+        ev({"type": "pon", "actor": 2, "target": 1, "pai": "2p",
+            "consumed": ["2p", "2p"]}),
+        ev({"type": "dahai", "actor": 2, "pai": "1m", "tsumogiri": False}),
+        ev({"type": "tsumo", "actor": 0, "pai": "1s"}),
+    ]
+    replies = run_bot(lines)
+    check("8 pon: no ron on the called tile (1-shanten)",
+          replies[3].get("type") == "none", str(replies[3]))
+    r = replies[6]
+    check("8 pon: called tile counted once, EV discards 1p",
+          r.get("type") == "dahai" and r.get("pai") == "1p", str(r))
+
+
 def scenario_tsumo_hora():
     lines = [
         start_game(),
@@ -266,5 +298,6 @@ if __name__ == "__main__":
     scenario_furiten()
     scenario_riichi_not_overriding_better_dama()
     scenario_tsumo_hora()
+    scenario_pon_visible_count()
     print(f"bot_test: {PASS} passed, {FAIL} failed")
     sys.exit(1 if FAIL else 0)

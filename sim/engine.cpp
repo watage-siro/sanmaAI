@@ -83,7 +83,9 @@ struct Game {
     int totalKans = 0;
     std::array<int, 3> kansBy{};
     bool suukaikanPending = false;
-    int pendingKakanDora = 0; // kakan indicators waiting for the discard
+    int pendingKanDora = 0; // kan indicators waiting for the next discard
+    // (Majsoul flips the new dora indicator after the kan player's
+    // next discard for ALL kan types; there is no immediate flip.)
     std::array<int, 3> kyokuStartScores{};
     KyokuOutcome out;
 
@@ -320,10 +322,11 @@ struct Game {
             case ActType::Ankan:
                 // Engine restriction: no kan while riichi (Majsoul
                 // allows a narrow wait-preserving case we do not model).
-                return !s.riichi && a.tileType >= 0 &&
+                // No kan at all once 4 kans exist (rinshan exhausted).
+                return !s.riichi && totalKans < 4 && a.tileType >= 0 &&
                        hc[a.tileType] == 4 && drawable() > 0;
             case ActType::Kakan: {
-                if (drawable() <= 0 || a.tileType < 0 ||
+                if (totalKans >= 4 || drawable() <= 0 || a.tileType < 0 ||
                     hc[a.tileType] == 0)
                     return false;
                 for (const auto& m : s.melds)
@@ -357,7 +360,7 @@ struct Game {
         return countsOf(st[p].hand)[tile.type] >= 2;
     }
     bool legalDaiminkan(int p, PhysTile tile) const {
-        if (st[p].riichi || drawable() <= 0) return false;
+        if (st[p].riichi || totalKans >= 4 || drawable() <= 0) return false;
         return countsOf(st[p].hand)[tile.type] >= 3;
     }
 
@@ -485,6 +488,64 @@ struct Game {
             const Counts full = fullCounts(st[p].hand, st[p].melds);
             out.tenpai[p] = isTenpaiShape(full, st[p].hasMelds());
         }
+        // Nagashi mangan: a player whose discards are ALL terminals /
+        // honors and NONE of which was called (pon/daiminkan/nuki-ron
+        // target) wins a mangan paid like a tsumo, regardless of
+        // tenpai (a riichi player's discards are their own choices,
+        // so riichi does not disqualify -- composition rule only).
+        // `river` holds exactly the unclaimed discards, so
+        // river.size() == dahaiCount proves no discard was called.
+        // Discards are disjoint, but if two players somehow both
+        // qualify, the first in turn order from the dealer wins.
+        // On nagashi the noten penalty does NOT move; riichi sticks
+        // stay in the pool, and the hanchan loop treats the kyoku as
+        // a draw for honba (+1) -- see README assumptions.
+        int nagashiWinner = -1;
+        for (int k = 0; k < 3; ++k) {
+            const int p = (dealer + k) % 3;
+            const PState& s = st[p];
+            if (s.dahaiCount == 0) continue;
+            if (static_cast<int>(s.river.size()) != s.dahaiCount) continue;
+            bool allTerm = true;
+            for (int t = 0; t < kTileTypes; ++t)
+                if (s.discardCounts[t] > 0 && !isTermOrHonor(t)) {
+                    allTerm = false;
+                    break;
+                }
+            if (allTerm) {
+                nagashiWinner = p;
+                break;
+            }
+        }
+        if (nagashiWinner >= 0) {
+            const int w = nagashiWinner;
+            out.nagashi = w;
+            const Payments pay =
+                paymentsFor(5, 30, w == dealer, /*tsumo=*/true, 0);
+            std::array<int, 3> d{0, 0, 0};
+            for (int q = 0; q < 3; ++q) {
+                if (q == w) continue;
+                const int share = (w == dealer || q == dealer)
+                                      ? pay.tsumoFromDealer
+                                      : pay.tsumoFromNonDealer;
+                d[q] -= share;
+                d[w] += share;
+            }
+            for (int p = 0; p < 3; ++p) scores[p] += d[p];
+            // Renchan is decided by the dealer's tenpai only: nagashi
+            // is not a dealer win.
+            out.dealerRepeat = out.tenpai[dealer];
+            logEvent({{"type", "ryukyoku"},
+                      {"reason", "nagashi mangan"},
+                      {"nagashi", w},
+                      {"tenpai", json::array({out.tenpai[0], out.tenpai[1],
+                                              out.tenpai[2]})},
+                      {"deltas", json::array({d[0], d[1], d[2]})},
+                      {"scores", scoresJson()}});
+            checkInvariants("ryukyoku nagashi");
+            finishKyokuDelta();
+            return;
+        }
         const int nTenpai = out.tenpai[0] + out.tenpai[1] + out.tenpai[2];
         std::array<int, 3> d{0, 0, 0};
         if (nTenpai == 1 || nTenpai == 2) {
@@ -609,6 +670,8 @@ struct Game {
         ++kansBy[p];
         ++callsMade;
         clearAllIppatsu();
+        // Suukaikan abort only when the 4 kans are split across 2+
+        // players; one player owning all 4 plays on (suukantsu live).
         if (totalKans == 4 && kansBy[0] != 4 && kansBy[1] != 4 &&
             kansBy[2] != 4)
             suukaikanPending = true;
@@ -694,7 +757,7 @@ struct Game {
                   {"consumed",
                    tileArr({m.tiles[1], m.tiles[2], m.tiles[3]})}});
         noteKanCompleted(q);
-        flipDora(); // daiminkan dora flips immediately
+        ++pendingKanDora; // flipped after q's next discard, like all kans
         checkInvariants("daiminkan");
     }
 
@@ -828,8 +891,9 @@ Game::Flow Game::runActorTurn(int actor, bool hasDrawn, PhysTile drawn,
                     return {true, -1};
                 }
                 completeKan(actor, a, isAnkan);
-                if (isAnkan) flipDora();
-                else pendingKakanDora++;
+                ++pendingKanDora; // ankan/kakan alike: flip after the
+                // kan player's next discard (chankan above ran first,
+                // on the pre-flip indicator set)
                 drawn = drawRinshan();
                 st[actor].hand.push_back(drawn);
                 st[actor].allDraws++;
@@ -896,9 +960,9 @@ Game::Flow Game::runActorTurn(int actor, bool hasDrawn, PhysTile drawn,
                     logEvent({{"type", "reach_accepted"}, {"actor", actor}});
                 }
                 checkInvariants("dahai");
-                while (pendingKakanDora > 0) {
+                while (pendingKanDora > 0) {
                     flipDora();
-                    --pendingKakanDora;
+                    --pendingKanDora;
                 }
                 return handleResponses(actor, disc, decl);
             }
@@ -939,7 +1003,7 @@ KyokuOutcome Game::playKyoku(int ordinal, uint64_t wallSeed,
     totalKans = 0;
     kansBy = {0, 0, 0};
     suukaikanPending = false;
-    pendingKakanDora = 0;
+    pendingKanDora = 0;
     indicatorsRevealed = 1;
     kyokuStartScores = scores;
     out = KyokuOutcome{};
@@ -1007,6 +1071,13 @@ HanchanResult playHanchan(std::array<Player*, 3> players, uint64_t seedBase,
         for (int s : g.scores)
             if (s < 0) tobi = true;
         if (tobi) break;
+        // West sudden death: in the West extension the hanchan ends
+        // after ANY kyoku (renchan included) that leaves the top
+        // score at >= 40000, not only after West 3.
+        if (windIdx == 2) {
+            const int top = std::max({g.scores[0], g.scores[1], g.scores[2]});
+            if (top >= 40000) break;
+        }
         if (o.abort || o.dealerRepeat) {
             g.honba++;
             continue;

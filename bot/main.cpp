@@ -439,13 +439,17 @@ struct Bot {
                 kita++;
             }
         } else if (type == "pon" || type == "chi") {
-            addVisible(ev.value("pai", ""));
+            // The called tile was already counted in `visible` at
+            // its dahai event; counting it again here would count
+            // one physical tile twice. Only the consumed tiles (from
+            // the caller's closed hand) are newly visible.
             if (ev.contains("consumed"))
                 for (const auto& t : ev["consumed"]) addVisible(t.get<std::string>());
             if (actor >= 0 && actor < 3 && actor != id) oppMelds[actor]++;
             firstTurnClean = false;
         } else if (type == "daiminkan") {
-            addVisible(ev.value("pai", ""));
+            // Same as pon: the called tile is already in `visible`
+            // from its dahai event; only consumed tiles are new.
             if (ev.contains("consumed"))
                 for (const auto& t : ev["consumed"]) addVisible(t.get<std::string>());
             if (actor >= 0 && actor < 3 && actor != id) oppMelds[actor]++;

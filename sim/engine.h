@@ -26,6 +26,7 @@ struct KyokuOutcome {
     std::array<int, 3> winHandPoints{}; // hand points (excl. honba/sticks)
     std::array<int, 3> dealIn{};      // dealt into a ron (discarder / nuki)
     std::array<bool, 3> tenpai{};     // tenpai at exhaustive draw
+    int nagashi = -1;                 // nagashi mangan winner seat, or -1
 };
 
 struct EngineOptions {

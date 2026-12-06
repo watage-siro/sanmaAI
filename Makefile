@@ -64,10 +64,15 @@ build/sim_run: $(SIM_SRCS) engine/shanten.h engine/score.h engine/ev.h sim/sim_t
 sim_fuzz: build/sim_fuzz
 sim_run: build/sim_run
 
-test: build/test_shanten build/test_score build/test_ev
+build/test_sim: $(SIM_SRCS) engine/shanten.h engine/score.h engine/ev.h sim/sim_types.h sim/engine.h sim/players.h third_party/nlohmann/json.hpp tests/test_sim_engine.cpp
+	mkdir -p build
+	$(CXX) $(CXXFLAGS) -Iengine -Isim -Ithird_party $(SIM_SRCS) tests/test_sim_engine.cpp -o $@
+
+test: build/test_shanten build/test_score build/test_ev build/test_sim
 	./build/test_shanten
 	./build/test_score
 	./build/test_ev
+	./build/test_sim
 
 smoke: build/sanma_bot
 	./scripts/smoke_test.sh
