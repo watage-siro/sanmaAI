@@ -3,6 +3,7 @@
 
 #include "score.h"
 
+#include <algorithm>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -232,6 +233,285 @@ int main() {
         auto r = run({"6p","7p","8p","2s","3s","4s","6s","7s","8s","9s"},
                      melds, "9s", ctx);
         check("open pinfu shape ron -> no yaku", !r.win);
+    }
+
+    // ---- Part B: yakuman patterns ----
+    { // Kokushi, non-13-wait ron: closed pair of 1m, C missing.
+      // Child ron = 32000.
+        auto ctx = baseCtx(S, E);
+        auto r = run({"1m","1m","9m","1p","9p","1s","9s","E","S","W",
+                      "N","P","F"}, {}, "C", ctx);
+        expect("kokushi ron", r, 13, 0, 32000);
+        check("kokushi single", r.yakuman == 1 &&
+              yakuHan(r, "kokushi musou") == 13);
+    }
+    { // Kokushi 13-wait tsumo: closed holds all 13 types -> double.
+      // Child tsumo: 16000 from the non-dealer + 32000 from the
+      // dealer = 48000.
+        auto ctx = baseCtx(S, E); ctx.tsumo = true;
+        auto r = run({"1m","9m","1p","9p","1s","9s","E","S","W","N",
+                      "P","F","C"}, {}, "E", ctx);
+        expect("kokushi 13-wait tsumo double", r, 26, 0, 48000);
+        check("kokushi 13-wait payments 16000/32000",
+              r.tsumoFromNonDealer == 16000 && r.tsumoFromDealer == 32000);
+    }
+    { // Suuankou tanki ron -> double yakuman 64000.
+        auto ctx = baseCtx(S, E);
+        auto r = run({"3p","3p","3p","5p","5p","5p","7s","7s","7s",
+                      "9s","9s","9s","5s"}, {}, "5s", ctx);
+        expect("suuankou tanki ron double", r, 26, 0, 64000);
+        check("suuankou tanki yaku", yakuHan(r, "suuankou") == 26);
+    }
+    { // Suuankou shanpon tsumo -> single yakuman, 8000/16000.
+        auto ctx = baseCtx(S, E); ctx.tsumo = true;
+        auto r = run({"3p","3p","3p","5p","5p","5p","7s","7s","7s",
+                      "9s","9s","5s","5s"}, {}, "9s", ctx);
+        expect("suuankou tsumo single", r, 13, 0, 24000);
+        check("suuankou tsumo payments 8000/16000",
+              r.tsumoFromNonDealer == 8000 && r.tsumoFromDealer == 16000);
+    }
+    { // Suuankou shape but shanpon RON: the winning triplet counts
+      // as open -> sanankou + toitoi only. Fu 20+4+4+4+4(open 999s)
+      // +10 menzen ron = 46 -> 50; 4han50fu = mangan 8000.
+        auto ctx = baseCtx(S, E);
+        auto r = run({"3p","3p","3p","5p","5p","5p","7s","7s","7s",
+                      "9s","9s","5s","5s"}, {}, "9s", ctx);
+        expect("shanpon ron is sanankou+toitoi mangan", r, 4, 50, 8000);
+        check("shanpon ron not yakuman", r.yakuman == 0 &&
+              yakuHan(r, "sanankou") == 2 && yakuHan(r, "toitoi") == 2);
+    }
+    { // Daisuushi (ron on a wind triplet): double yakuman 64000.
+        auto ctx = baseCtx(S, E);
+        auto r = run({"E","E","E","S","S","S","W","W","W","N","N",
+                      "5p","5p"}, {}, "N", ctx);
+        expect("daisuushi ron double", r, 26, 0, 64000);
+        check("daisuushi yaku", yakuHan(r, "daisuushi") == 26);
+    }
+    { // Shousuushi: 3 wind triplets + wind pair -> single 32000.
+        auto ctx = baseCtx(S, E);
+        auto r = run({"E","E","E","S","S","S","W","W","W","2p","3p",
+                      "4p","N"}, {}, "N", ctx);
+        expect("shousuushi ron", r, 13, 0, 32000);
+        check("shousuushi yaku", yakuHan(r, "shousuushi") == 13);
+    }
+    { // Chuuren, non-pure (closed lacks 8p): single 32000.
+        auto ctx = baseCtx(S, E);
+        auto r = run({"1p","1p","1p","2p","2p","3p","4p","5p","6p",
+                      "7p","9p","9p","9p"}, {}, "8p", ctx);
+        expect("chuuren ron single", r, 13, 0, 32000);
+        check("chuuren yaku", yakuHan(r, "chuuren poutou") == 13);
+    }
+    { // Pure chuuren: closed is exactly 1112345678999 -> double.
+      // Child tsumo 16000/32000 = 48000.
+        auto ctx = baseCtx(S, E); ctx.tsumo = true;
+        auto r = run({"1p","1p","1p","2p","3p","4p","5p","6p","7p",
+                      "8p","9p","9p","9p"}, {}, "5p", ctx);
+        expect("pure chuuren tsumo double", r, 26, 0, 48000);
+        check("pure chuuren yaku", yakuHan(r, "chuuren poutou") == 26);
+    }
+    { // Tsuuiisou ron: all honors -> single 32000 (ron on S triplet
+      // is not suuankou: the pair is P, not the winning tile).
+        auto ctx = baseCtx(S, E);
+        auto r = run({"E","E","E","F","F","F","C","C","C","P","P",
+                      "S","S"}, {}, "S", ctx);
+        expect("tsuuiisou ron", r, 13, 0, 32000);
+        check("tsuuiisou yaku", yakuHan(r, "tsuuiisou") == 13);
+    }
+    { // Chinroutou ron: all terminals -> single 32000.
+        auto ctx = baseCtx(S, E);
+        auto r = run({"1m","1m","1m","9m","9m","9m","1p","1p","1p",
+                      "9p","9p","9s","9s"}, {}, "9p", ctx);
+        expect("chinroutou ron", r, 13, 0, 32000);
+        check("chinroutou yaku", yakuHan(r, "chinroutou") == 13);
+    }
+    { // Daisangen ron: three dragon triplets -> single 32000.
+        auto ctx = baseCtx(S, E);
+        auto r = run({"P","P","P","F","F","F","C","C","C","3p","4p",
+                      "5p","9s"}, {}, "9s", ctx);
+        expect("daisangen ron", r, 13, 0, 32000);
+        check("daisangen yaku", yakuHan(r, "daisangen") == 13);
+    }
+    { // Tenhou flag on a normal pinfu tsumo shape (dealer):
+      // yakuman, 16000 all = 32000.
+        auto ctx = baseCtx(E, E); ctx.tsumo = true; ctx.tenhou = true;
+        auto r = run(pinfuHand, {}, "8s", ctx);
+        expect("tenhou dealer tsumo", r, 13, 0, 32000);
+        check("tenhou yaku", yakuHan(r, "tenhou") == 13);
+    }
+    { // Suukantsu: four kan melds + pair. Child ron 32000.
+        auto ctx = baseCtx(S, E);
+        std::vector<Meld> melds = {
+            {MeldKind::Ankan, {18, 18, 18, 18}},
+            {MeldKind::Ankan, {13, 13, 13, 13}},
+            {MeldKind::Daiminkan, {26, 26, 26, 26}},
+            {MeldKind::Kakan, {27, 27, 27, 27}},
+        };
+        auto r = run({"5s"}, melds, "5s", ctx);
+        expect("suukantsu ron", r, 13, 0, 32000);
+        check("suukantsu yaku", yakuHan(r, "suukantsu") == 13);
+    }
+
+    // ---- Part B: remaining regular yaku ----
+    { // Honroutou + toitoi + sanankou (3 closed TOH triplets, the
+      // 4th completed by ron): 2+2+2 = 6 han. Fu 20 +8+8+8 +4 (open
+      // 999s ron triplet) +2 (P pair) +10 menzen ron = 60;
+      // 6han60fu = haneman 12000.
+        auto ctx = baseCtx(S, E);
+        auto r = run({"1m","1m","1m","9p","9p","9p","N","N","N",
+                      "9s","9s","P","P"}, {}, "9s", ctx);
+        expect("honroutou toitoi sanankou ron haneman", r, 6, 60,
+               12000);
+        check("honroutou yaku", yakuHan(r, "honroutou") == 2 &&
+              yakuHan(r, "toitoi") == 2 &&
+              yakuHan(r, "sanankou") == 2);
+    }
+    { // Sankantsu: ankan 2s + daiminkan 5p + kakan 9s + 345p + EE.
+      // Fu 20 +16 (closed simple kan) +8 (open simple kan) +16
+      // (open TOH kan) +2 (tanki) = 62 -> 70; 2han70fu ron = 4500.
+        auto ctx = baseCtx(S, S);
+        std::vector<Meld> melds = {
+            {MeldKind::Ankan, {19, 19, 19, 19}},
+            {MeldKind::Daiminkan, {13, 13, 13, 13}},
+            {MeldKind::Kakan, {26, 26, 26, 26}},
+        };
+        auto r = run({"3p","4p","5p","E"}, melds, "E", ctx);
+        expect("sankantsu ron 2han70fu", r, 2, 70, 4500);
+        check("sankantsu yaku", yakuHan(r, "sankantsu") == 2);
+    }
+    { // Double riichi pinfu ron: daburi 2 + pinfu 1 = 3 han 30 fu.
+        auto ctx = baseCtx(S, E); ctx.riichi = 2;
+        auto r = run(pinfuHand, {}, "8s", ctx);
+        expect("double riichi pinfu ron 3han30fu", r, 3, 30, 3900);
+        check("double riichi yaku", yakuHan(r, "double riichi") == 2 &&
+              yakuHan(r, "riichi") == 0);
+    }
+
+    // ---- Ankou strictness: ron winning triplet counts as open ----
+    { // Sanankou tsumo stands: 3 closed triplets + sequence, tanki
+      // tsumo. sanankou 2 + menzen tsumo 1 = 3 han; fu 20+4+4+4
+      // +2 tanki +2 tsumo = 36 -> 40; child tsumo 1300/2600.
+        auto ctx = baseCtx(S, E); ctx.tsumo = true;
+        auto r = run({"3p","3p","3p","5p","5p","5p","7s","7s","7s",
+                      "2s","3s","4s","9s"}, {}, "9s", ctx);
+        expect("sanankou tsumo 3han40fu", r, 3, 40, 3900);
+        check("sanankou tsumo yaku", yakuHan(r, "sanankou") == 2);
+    }
+    { // Sanankou shanpon ron with an open meld: winning triplet is
+      // open -> only 2 closed triplets, NO sanankou; toitoi stands.
+      // toitoi 2 + yakuhai 1 = 3 han; fu 20+4+4+2 (open 777s) +4
+      // (open FFF pon) = 34 -> 40; 3han40fu child ron = 5200.
+        auto ctx = baseCtx(S, E);
+        std::vector<Meld> melds = {{MeldKind::Pon, {32, 32, 32}}};
+        auto r = run({"3p","3p","3p","5p","5p","5p","7s","7s","9s",
+                      "9s"}, melds, "7s", ctx);
+        expect("shanpon ron no sanankou, toitoi 3han40fu", r, 3, 40,
+               5200);
+        check("shanpon ron sanankou absent",
+              yakuHan(r, "sanankou") == 0 && yakuHan(r, "toitoi") == 2);
+    }
+    { // Sanankou tanki ron: pair completion adds no closed triplet
+      // -> NO sanankou. riichi only, 1 han; fu 20+4+4+2 tanki +10
+      // menzen ron = 40; child ron 1300.
+        auto ctx = baseCtx(S, E); ctx.riichi = 1;
+        auto r = run({"3p","3p","3p","5p","5p","5p","2s","3s","4s",
+                      "6s","7s","8s","9s"}, {}, "9s", ctx);
+        expect("tanki ron no sanankou 1han40fu", r, 1, 40, 1300);
+        check("tanki ron sanankou absent", yakuHan(r, "sanankou") == 0);
+    }
+    { // Fu: the ron winning triplet is scored as OPEN. FFF pon +
+      // 444p ankou + 234p + shanpon 7s/9s, ron on 7s.
+      // Fu 20 +4 (closed 444p) +2 (open 777s; closed would give 4
+      // -> 32 -> 40 fu) +4 (open FFF) = 30; yakuhai 1 han,
+      // 1han30fu child ron = 1000.
+        auto ctx = baseCtx(S, E);
+        std::vector<Meld> melds = {{MeldKind::Pon, {32, 32, 32}}};
+        auto r = run({"4p","4p","4p","2p","3p","4p","7s","7s","9s",
+                      "9s"}, melds, "7s", ctx);
+        expect("ron triplet fu is open 1han30fu", r, 1, 30, 1000);
+    }
+
+    // ---- Part A: paymentsFor sweep vs an independent reference ----
+    { // Reference written directly from the formula in score.h
+      // (shares no code with the engine implementation).
+        auto ref = [](int han, int fu, bool dealer, bool tsumo, int yk) {
+            long B;
+            if (yk >= 1 || han >= 13) B = 8000L * std::max(yk, 1);
+            else if (han >= 11) B = 6000;
+            else if (han >= 8) B = 4000;
+            else if (han >= 6) B = 3000;
+            else if (han == 5) B = 2000;
+            else {
+                long raw = (long)fu << (han + 2);
+                B = raw >= 2000 ? 2000 : raw;
+            }
+            auto c = [](long x) { return (int)((x + 99) / 100 * 100); };
+            Payments p;
+            if (!tsumo) {
+                p.ron = c(dealer ? 6 * B : 4 * B);
+                p.total = p.ron;
+            } else if (dealer) {
+                int s = c(2 * B);
+                p.tsumoFromDealer = p.tsumoFromNonDealer = s;
+                p.total = 2 * s;
+            } else {
+                p.tsumoFromNonDealer = c(B);
+                p.tsumoFromDealer = c(2 * B);
+                p.total = p.tsumoFromNonDealer + p.tsumoFromDealer;
+            }
+            return p;
+        };
+        const int fus[] = {20, 25, 30, 40, 50, 60, 70, 80, 90, 100, 110};
+        int cases = 0, bad = 0;
+        std::string firstBad;
+        for (int han = 1; han <= 13; ++han)
+            for (int fu : fus)
+                for (int d = 0; d < 2; ++d)
+                    for (int t = 0; t < 2; ++t)
+                        for (int yk : {0, 1, 2}) {
+                            if (yk > 0 && han < 13) continue;
+                            cases++;
+                            auto got = paymentsFor(han, fu, d, t, yk);
+                            auto want = ref(han, fu, d, t, yk);
+                            if (got.total != want.total ||
+                                got.ron != want.ron ||
+                                got.tsumoFromDealer != want.tsumoFromDealer ||
+                                got.tsumoFromNonDealer !=
+                                    want.tsumoFromNonDealer) {
+                                bad++;
+                                if (firstBad.empty())
+                                    firstBad = "han=" + std::to_string(han) +
+                                               " fu=" + std::to_string(fu);
+                            }
+                        }
+        check("payments sweep " + std::to_string(cases) + " cases",
+              bad == 0, firstBad);
+        // Spot checks against known table values.
+        check("spot 3han40fu dealer ron 7700",
+              paymentsFor(3, 40, true, false, 0).ron == 7700);
+        check("spot 3han40fu child ron 5200",
+              paymentsFor(3, 40, false, false, 0).ron == 5200);
+        check("spot 4han30fu child ron 7700",
+              paymentsFor(4, 30, false, false, 0).ron == 7700);
+        check("spot mangan ron 8000 / tsumo 2000+4000",
+              paymentsFor(5, 30, false, false, 0).ron == 8000 &&
+                  paymentsFor(5, 30, false, true, 0).tsumoFromNonDealer ==
+                      2000 &&
+                  paymentsFor(5, 30, false, true, 0).tsumoFromDealer ==
+                      4000);
+        check("spot kazoe child ron 32000",
+              paymentsFor(13, 30, false, false, 0).ron == 32000);
+        check("spot double yakuman dealer tsumo 32000 all",
+              paymentsFor(13, 30, true, true, 2).tsumoFromNonDealer ==
+                  32000);
+    }
+    { // Kazoe yakuman through scoreHand: riichi + dora 12 = 13 han.
+      // (Indicators tripled synthetically to reach 12 dora.)
+        auto ctx = baseCtx(S, E); ctx.riichi = 1;
+        ctx.doraIndicators = {15, 15, 15, 24, 24, 24, 20, 20, 20};
+        auto r = run(tankiHand, {}, "8p", ctx);
+        check("kazoe yakuman ron 32000",
+              r.win && r.han == 13 && r.yakuman == 1 &&
+                  r.totalPoints == 32000);
     }
 
     std::cout << (g_fail == 0 ? "ALL PASS" : "FAILURES PRESENT") << ": "

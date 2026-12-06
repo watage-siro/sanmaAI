@@ -148,7 +148,8 @@ Eval evaluate(const std::vector<Group>& sets, int pair, Wait wait,
     const bool oneSuit = suits == 1 || suits == 2 || suits == 4;
 
     // Shape-independent yaku.
-    if (ctx.riichi > 0 && menzen) add("riichi", ctx.riichi);
+    if (ctx.riichi == 2 && menzen) add("double riichi", 2);
+    else if (ctx.riichi == 1 && menzen) add("riichi", 1);
     if (ctx.ippatsu && ctx.riichi > 0 && menzen) add("ippatsu", 1);
     if (ctx.tsumo && menzen) add("menzen tsumo", 1);
     if (allSimple) add("tanyao", 1);
@@ -188,12 +189,20 @@ Eval evaluate(const std::vector<Group>& sets, int pair, Wait wait,
     add("yakuhai", yakuhai);
 
     if (allTrip) add("toitoi", 2);
-    int closedTrips = 0;
-    for (const auto& g : sets) if (!g.sequence && !g.open) closedTrips++;
+    // Closed triplets: the caller marks the ron winning triplet open,
+    // so sanankou/suuankou counting and triplet fu both follow the
+    // "ron triplet is open, tsumo triplet is closed" rule.
+    int closedTrips = 0, kans = 0;
+    for (const auto& g : sets) {
+        if (!g.sequence && !g.open) closedTrips++;
+        if (g.quad) kans++;
+    }
     if (closedTrips >= 3) add("sanankou", 2);
+    if (kans >= 3) add("sankantsu", 2);
 
     // Terminal/honor and suit yaku. Honchan/junchan need a sequence;
-    // the all-triplet no-sequence forms are honroutou (next step).
+    // the all-triplet form is honroutou (stacks with toitoi).
+    if (allTOH && allTrip) add("honroutou", 2);
     if (allTOH && anySeq) {
         if (anyHonor) add("honchantai", menzen ? 2 : 1);
         else add("junchantai", menzen ? 3 : 2);
@@ -249,13 +258,14 @@ Eval evaluateChiitoi(const Counts& full, const ScoreContext& ctx) {
         if (isHonor(t)) anyHonor = true;
         if (t < 27) suits |= 1 << (t / 9);
     }
-    if (ctx.riichi > 0) add("riichi", ctx.riichi);
+    if (ctx.riichi == 2) add("double riichi", 2);
+    else if (ctx.riichi == 1) add("riichi", 1);
     if (ctx.ippatsu && ctx.riichi > 0) add("ippatsu", 1);
     if (ctx.tsumo) add("menzen tsumo", 1);
     add("chiitoi", 2);
     if (allSimple) add("tanyao", 1);
-    if (allTOH) {
-        if (anyHonor) add("honchantai", 2);
+    if (allTOH) { // chiitoi never scores honchantai
+        if (anyHonor) add("honroutou", 2);
         else add("junchantai", 3);
     }
     if (suits == 1 || suits == 2 || suits == 4) {
@@ -267,54 +277,37 @@ Eval evaluateChiitoi(const Counts& full, const ScoreContext& ctx) {
     return ev;
 }
 
-namespace {
-
-// Fill payments for a winning (han, fu). Sanma tsumo (Majsoul /
-// Tenhou ranked rules) keeps the standard split with tsumo-son: for a
-// non-dealer winner the non-dealer opponent pays ceil100(B) and the
-// dealer opponent pays ceil100(2B), where B is the ron base points;
-// the missing 4th player's share simply vanishes (e.g. mangan tsumo
-// is 2000 from the non-dealer + 4000 from the dealer = 6000 total).
-// A dealer winner collects ceil100(2B) from each opponent.
-void fillPayments(int han, int fu, bool dealer, const ScoreContext& ctx,
-                  ScoreResult& r) {
-    int ronChild, ronDealer, shareChild, shareDealer;
-    if (han >= 13) { // kazoe yakuman (single; multiples are a later step)
-        ronChild = 32000; ronDealer = 48000; shareChild = 8000; shareDealer = 16000;
-    } else if (han >= 11) {
-        ronChild = 24000; ronDealer = 36000; shareChild = 6000; shareDealer = 12000;
-    } else if (han >= 8) {
-        ronChild = 16000; ronDealer = 24000; shareChild = 4000; shareDealer = 8000;
-    } else if (han >= 6) {
-        ronChild = 12000; ronDealer = 18000; shareChild = 3000; shareDealer = 6000;
-    } else if (han >= 5) {
-        ronChild = 8000; ronDealer = 12000; shareChild = 2000; shareDealer = 4000;
-    } else {
-        const int base = fu << (han + 2);
-        if (base >= 2000) { // mangan by fu
-            ronChild = 8000; ronDealer = 12000; shareChild = 2000; shareDealer = 4000;
-        } else {
-            ronChild = ceil100(4 * base);
-            ronDealer = ceil100(6 * base);
-            shareChild = ceil100(base);
-            shareDealer = ceil100(2 * base);
-        }
+// Formula in score.h. All money in the engine flows through here.
+Payments paymentsFor(int han, int fu, bool dealer, bool tsumo,
+                     int yakumanCount) {
+    long base;
+    if (yakumanCount >= 1 || han >= 13)
+        base = 8000L * std::max(yakumanCount, 1); // kazoe = 1 yakuman
+    else if (han >= 11) base = 6000;
+    else if (han >= 8) base = 4000;
+    else if (han >= 6) base = 3000;
+    else {
+        const long raw = static_cast<long>(fu) << (han + 2);
+        base = (han == 5 || raw >= 2000) ? 2000 : raw;
     }
-    if (ctx.tsumo) {
-        if (dealer) {
-            r.tsumoFromDealer = shareDealer;
-            r.tsumoFromNonDealer = shareDealer;
-            r.totalPoints = 2 * shareDealer;
-        } else {
-            r.tsumoFromNonDealer = shareChild;
-            r.tsumoFromDealer = shareDealer;
-            r.totalPoints = shareChild + shareDealer;
-        }
+    Payments p;
+    if (!tsumo) {
+        p.ron = ceil100(static_cast<int>(dealer ? 6 * base : 4 * base));
+        p.total = p.ron;
+    } else if (dealer) {
+        const int share = ceil100(static_cast<int>(2 * base));
+        p.tsumoFromDealer = share;
+        p.tsumoFromNonDealer = share;
+        p.total = 2 * share;
     } else {
-        r.ronPoints = dealer ? ronDealer : ronChild;
-        r.totalPoints = r.ronPoints;
+        p.tsumoFromNonDealer = ceil100(static_cast<int>(base));
+        p.tsumoFromDealer = ceil100(static_cast<int>(2 * base));
+        p.total = p.tsumoFromNonDealer + p.tsumoFromDealer;
     }
+    return p;
 }
+
+namespace {
 
 int countDora(const Counts& full, const std::vector<Meld>& melds,
               const ScoreContext& ctx) {
@@ -331,6 +324,127 @@ int countDora(const Counts& full, const std::vector<Meld>& melds,
     int n = countFor(ctx.doraIndicators);
     if (ctx.riichi > 0) n += countFor(ctx.uraIndicators);
     return n;
+}
+
+bool isGreenTile(int t) { // 2/3/4/6/8s and hatsu
+    return t == 19 || t == 20 || t == 21 || t == 23 || t == 25 || t == 32;
+}
+
+// Pattern (yakuman) check. On return, `count` is the yakuman count
+// (0 = no yakuman) and `yaku` the pattern list (han = 13 per count).
+// Doubles follow Majsoul: kokushi 13-wait, suuankou tanki, daisuushi,
+// pure chuuren. Tsuuiisou does not stack on daisuushi.
+void checkPatterns(const Counts& full, const Counts& closed,
+                   const std::vector<Meld>& melds,
+                   const std::vector<Group>& meldGroups, int winTile,
+                   const ScoreContext& ctx, bool menzen, int& count,
+                   std::vector<YakuHan>& yaku) {
+    count = 0;
+    auto addP = [&](const char* name, int n) {
+        yaku.push_back({name, 13 * n});
+        count += n;
+    };
+    auto heavenly = [&]() {
+        if ((ctx.tenhou || ctx.chiihou) && ctx.tsumo && menzen)
+            addP(ctx.tenhou ? "tenhou" : "chiihou", 1);
+    };
+
+    // Kokushi musou (closed only): all tiles TOH, 13 distinct types.
+    if (melds.empty()) {
+        static const int kTOH[13] = {0, 8, 9, 17, 18, 26,
+                                     27, 28, 29, 30, 31, 32, 33};
+        bool allTOH = true;
+        int distinct = 0;
+        for (int t = 0; t < kTileTypes; ++t)
+            if (full[t] > 0 && !isTerminalOrHonor(t)) allTOH = false;
+        for (int t : kTOH) if (full[t] > 0) distinct++;
+        if (allTOH && distinct == 13) {
+            bool thirteen = true; // pre-win hand held all 13 types
+            for (int t : kTOH) if (closed[t] == 0) thirteen = false;
+            addP("kokushi musou", thirteen ? 2 : 1);
+            heavenly();
+            return;
+        }
+    }
+
+    const auto decomps = enumerateDecomps(full);
+    bool chiitoiShape = false;
+    if (melds.empty()) {
+        int pairs = 0;
+        bool ok = true;
+        for (int t = 0; t < kTileTypes; ++t) {
+            if (full[t] == 2) pairs++;
+            else if (full[t] != 0) ok = false;
+        }
+        chiitoiShape = ok && pairs == 7;
+    }
+    const bool shapeValid = !decomps.empty() || chiitoiShape;
+
+    bool suuankou = false, tanki = false, daisuushi = false,
+         shousuushi = false, daisangen = false;
+    for (const auto& d : decomps) {
+        std::vector<Group> sets = d.sets;
+        sets.insert(sets.end(), meldGroups.begin(), meldGroups.end());
+        if (sets.size() != 4) continue;
+        bool allClosedTrip = true;
+        int windSets = 0, dragonSets = 0;
+        for (const auto& g : sets) {
+            if (g.sequence || g.open) allClosedTrip = false;
+            if (!g.sequence && isWind(g.tile)) windSets++;
+            if (!g.sequence && isDragon(g.tile)) dragonSets++;
+        }
+        if (dragonSets == 3) daisangen = true;
+        // Ron: the winning triplet counts as open, so a ron suuankou
+        // needs the tanki interpretation (winTile == pair).
+        if (allClosedTrip && (ctx.tsumo || winTile == d.pair)) {
+            suuankou = true;
+            if (winTile == d.pair) tanki = true;
+        }
+        if (windSets == 4) daisuushi = true;
+        if (windSets == 3 && isWind(d.pair)) shousuushi = true;
+    }
+    if (suuankou) addP("suuankou", tanki ? 2 : 1);
+    if (daisangen) addP("daisangen", 1);
+    if (daisuushi) addP("daisuushi", 2);
+    else if (shousuushi) addP("shousuushi", 1);
+
+    if (shapeValid) {
+        bool allHonor = true, allTerm = true, allGreen = true;
+        auto scan = [&](int t) {
+            if (!isHonor(t)) allHonor = false;
+            if (!isTerminal(t)) allTerm = false;
+            if (!isGreenTile(t)) allGreen = false;
+        };
+        for (int t = 0; t < kTileTypes; ++t) if (full[t] > 0) scan(t);
+        for (const auto& m : melds) for (int t : m.tiles) scan(t);
+        if (allHonor && !daisuushi) addP("tsuuiisou", 1);
+        if (allTerm) addP("chinroutou", 1);
+        if (allGreen) addP("ryuuiisou", 1);
+    }
+
+    // Chuuren poutou (closed, single suit): 1112345678999 shape.
+    if (melds.empty()) {
+        for (int s = 0; s < 3; ++s) {
+            bool pureSuit = true;
+            for (int t = 0; t < kTileTypes; ++t)
+                if (full[t] > 0 && t / 9 != s) pureSuit = false;
+            if (!pureSuit) continue;
+            const int b = s * 9;
+            bool shape = full[b] >= 3 && full[b + 8] >= 3;
+            for (int i = 0; i < 9; ++i) if (full[b + i] == 0) shape = false;
+            if (!shape) continue;
+            bool pure = closed[b] == 3 && closed[b + 8] == 3;
+            for (int i = 1; i < 8; ++i) if (closed[b + i] != 1) pure = false;
+            addP("chuuren poutou", pure ? 2 : 1);
+        }
+    }
+
+    int kans = 0;
+    for (const auto& m : melds)
+        if (m.kind != MeldKind::Pon && m.kind != MeldKind::Chi) kans++;
+    if (kans == 4 && shapeValid) addP("suukantsu", 1);
+
+    if (shapeValid) heavenly();
 }
 
 } // namespace
@@ -352,23 +466,47 @@ ScoreResult scoreHand(const Counts& closed, const std::vector<Meld>& melds,
     // Dora counts do not depend on the decomposition.
     const int dora = countDora(full, melds, ctx);
     const int bonusHan = dora + ctx.redFives + ctx.nukidora;
+    const bool dealer = ctx.seatWind == 27;
+
+    // Yakuman patterns short-circuit the regular evaluation.
+    int ycount = 0;
+    std::vector<YakuHan> yyaku;
+    checkPatterns(full, closed, melds, meldGroups, winTile, ctx, menzen,
+                  ycount, yyaku);
+    if (ycount > 0) {
+        const Payments pay = paymentsFor(13 * ycount, 0, dealer,
+                                         ctx.tsumo, ycount);
+        result.win = true;
+        result.han = 13 * ycount; // convention: 13 per yakuman count
+        result.fu = 0;
+        result.yakuman = ycount;
+        result.yaku = yyaku;
+        result.dora = dora;
+        result.akadora = ctx.redFives;
+        result.nukidora = ctx.nukidora;
+        result.totalPoints = pay.total;
+        result.ronPoints = pay.ron;
+        result.tsumoFromDealer = pay.tsumoFromDealer;
+        result.tsumoFromNonDealer = pay.tsumoFromNonDealer;
+        return result;
+    }
 
     Eval best;
+    Payments bestPay;
     int bestTotal = -1;
     auto consider = [&](const Eval& ev) {
         if (!ev.valid) return;
-        ScoreResult probe;
-        fillPayments(ev.yakuHan + bonusHan, ev.fu,
-                     ctx.seatWind == 27, ctx, probe);
+        const Payments pay = paymentsFor(ev.yakuHan + bonusHan, ev.fu,
+                                         dealer, ctx.tsumo, 0);
         const bool better =
-            probe.totalPoints > bestTotal ||
-            (probe.totalPoints == bestTotal &&
+            pay.total > bestTotal ||
+            (pay.total == bestTotal &&
              (ev.yakuHan > best.yakuHan ||
               (ev.yakuHan == best.yakuHan && ev.fu > best.fu)));
         if (better) {
             best = ev;
-            bestTotal = probe.totalPoints;
-            result = probe;
+            bestTotal = pay.total;
+            bestPay = pay;
         }
     };
 
@@ -419,6 +557,11 @@ ScoreResult scoreHand(const Counts& closed, const std::vector<Meld>& melds,
     result.han = best.yakuHan + bonusHan;
     result.fu = best.fu;
     result.yaku = best.yaku;
+    result.yakuman = result.han >= 13 ? 1 : 0; // kazoe
+    result.totalPoints = bestPay.total;
+    result.ronPoints = bestPay.ron;
+    result.tsumoFromDealer = bestPay.tsumoFromDealer;
+    result.tsumoFromNonDealer = bestPay.tsumoFromNonDealer;
     result.dora = dora;
     result.akadora = ctx.redFives;
     result.nukidora = ctx.nukidora;
