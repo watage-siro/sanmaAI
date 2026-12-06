@@ -25,6 +25,11 @@ target_include_directories(sanma_bot PRIVATE third_party)
 add_executable(bench_bestdiscard EXCLUDE_FROM_ALL bench/bench_bestdiscard.cpp)
 target_link_libraries(bench_bestdiscard PRIVATE engine)
 
+# Agreement harness vs Gokujan Baseline data; not built by default.
+add_executable(agreement EXCLUDE_FROM_ALL tools/agreement.cpp)
+target_link_libraries(agreement PRIVATE engine)
+target_include_directories(agreement PRIVATE third_party)
+
 enable_testing()
 add_test(NAME shanten COMMAND test_shanten)
 add_test(NAME score COMMAND test_score)

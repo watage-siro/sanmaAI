@@ -514,6 +514,29 @@ int main() {
                   r.totalPoints == 32000);
     }
 
+    { // North pon is NEVER a yakuhai in sanma (no North seat, round
+      // wind is never N): NNN pon + 234p 456p 678s + 99s has no yaku.
+        auto ctx = baseCtx(S, E);
+        std::vector<Meld> melds = {{MeldKind::Pon, {30, 30, 30}}};
+        auto r = run({"2p","3p","4p","4p","5p","6p","6s","7s","9s","9s"},
+                     melds, "8s", ctx);
+        check("north pon -> no yaku, no win", !r.win);
+        // Control: the same shape with a dragon pon does win (yakuhai).
+        std::vector<Meld> dmelds = {{MeldKind::Pon, {32, 32, 32}}};
+        auto rd = run({"2p","3p","4p","4p","5p","6p","6s","7s","9s","9s"},
+                      dmelds, "8s", ctx);
+        check("dragon pon control wins with yakuhai",
+              rd.win && yakuHan(rd, "yakuhai") == 1);
+    }
+    { // North pair is a guest-wind pair: no pair fu, pinfu stands.
+      // riichi + pinfu ron on 8s = 2 han 30 fu (not 40), child 2000.
+        auto ctx = baseCtx(S, E); ctx.riichi = 1;
+        auto r = run({"2p","3p","4p","4p","5p","6p","3s","4s","5s",
+                      "6s","7s","N","N"}, {}, "8s", ctx);
+        expect("north pair pinfu riichi ron 2han30fu", r, 2, 30, 2000);
+        check("north pair pinfu yaku", yakuHan(r, "pinfu") == 1);
+    }
+
     std::cout << (g_fail == 0 ? "ALL PASS" : "FAILURES PRESENT") << ": "
               << g_pass << " passed, " << g_fail << " failed\n";
     return g_fail == 0 ? 0 : 1;

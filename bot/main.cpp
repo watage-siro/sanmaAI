@@ -1,19 +1,32 @@
-// sanma-ai v0 bot: speaks the mjai protocol on stdin/stdout.
+// sanma-ai bot: speaks the mjai protocol on stdin/stdout.
 //
 // Input : one JSON array of mjai events per line.
 // Output: one JSON action object per input line. When no real action is
 //         required the bot answers {"type":"none"}.
 //
-// v0 strategy (menzen only, sanma):
-//   * tsumo agari whenever the hand is complete (closed tsumo always has a yaku)
-//   * always nukidora (kita) when holding North on our draw
-//   * riichi on tenpai when the best tenpai discard keeps >= 2 winning copies
-//   * otherwise discard by (lowest shanten, highest ukeire) from the engine
-//   * ron only while riichi'd; no pon/chi/kan at all
+// v1 strategy (menzen only, Majsoul sanma), default:
+//   * tsumo agari when scoreHand confirms the win
+//   * always nukidora (kita) when holding North on our draw (not riichi)
+//   * discards chosen by the one-player EV evaluator (engine/ev.cpp);
+//     falls back to the v0 shanten/ukeire heuristic if EV fails
+//   * riichi when the EV of the tenpai hand in riichi mode beats its
+//     dama EV (and our score is >= 1000); after riichi, tsumogiri only
+//   * ron on opponents' discards whenever the hand has a yaku and is
+//     not furiten (own-discard / riichi-pass / temporary furiten are
+//     all tracked); no pon/chi/kan responses
 //
-// TODO(v1): furiten check for ron, EV-based discards, push/fold judgement,
-//           calls, placement-aware endgame.
+// With --heuristic the bot runs the exact v0 logic instead (shanten +
+// ukeire discards, riichi on tenpai with >= 2 winning copies left,
+// ron only while riichi'd, no furiten check), for A/B comparisons.
+//
+// Wall tracking: sanma starts with 55 drawable tiles (108 total - 39
+// dealt - 14 dead wall). Every tsumo event decrements the estimate,
+// except a tsumo right after a kan/nukidora event, which is a rinshan
+// draw from the dead wall and does not decrement (approximation: the
+// flag is consumed by the next tsumo event, whoever it belongs to).
 
+#include "ev.h"
+#include "score.h"
 #include "shanten.h"
 
 #include <nlohmann/json.hpp>
@@ -29,6 +42,8 @@ using namespace sanma;
 namespace {
 
 struct Bot {
+    bool useEv = true;
+
     int id = -1;                       // our seat, from start_game
     std::vector<std::string> hand;     // our tiles, mjai strings (red kept)
     std::string drawn;                 // tile from the latest own tsumo
@@ -39,7 +54,61 @@ struct Bot {
     bool reachDiscardTsumogiri = false;
     int kita = 0;                      // nukidora count
 
+    // Kyoku state (reset on start_kyoku).
+    int oya = -1;
+    int bakaze = 27, jikaze = 27;      // tile indices of round/seat wind
+    std::vector<int> scores;           // scores at kyoku start
+    std::vector<int> doraIndicators;   // tile indices, grows on kan dora
+    Counts visible{};                  // face-up tiles (ponds, melds, nuki, indicators)
+    Counts ownDiscards{};              // our discarded tile types
+    int wallLeft = 55;                 // estimated drawable tiles left
+    bool pendingRinshan = false;       // next tsumo is a dead-wall draw
+    bool tempFuriten = false;          // passed a winning tile, until next draw
+    bool riichiFuriten = false;        // passed a winning tile while riichi
+    int ownDahaiCount = 0;
+    int ownDrawCount = 0;
+    bool firstTurnClean = true;        // no calls yet this kyoku
+    bool daburi = false;               // our riichi was a double riichi
+
     Counts counts() const { return countsFromTiles(hand); }
+
+    int myScore() const {
+        return (id >= 0 && id < (int)scores.size()) ? scores[id] : 0;
+    }
+
+    int redFivesInHand() const {
+        int n = 0;
+        for (const auto& t : hand) if (isRedFive(t)) n++;
+        return n;
+    }
+
+    // Estimated own draws still ahead after the current one.
+    int turnsAhead() const {
+        int t = (wallLeft + 2) / 3;
+        return std::max(1, std::min(12, t));
+    }
+
+    EvContext makeEvCtx() const {
+        EvContext c;
+        c.seatWind = jikaze;
+        c.roundWind = bakaze;
+        c.doraIndicators = doraIndicators;
+        c.nukidora = kita;
+        c.redFives = redFivesInHand();
+        return c;
+    }
+
+    ScoreContext makeScoreCtx(bool tsumo) const {
+        ScoreContext c;
+        c.seatWind = jikaze;
+        c.roundWind = bakaze;
+        c.tsumo = tsumo;
+        c.riichi = (riichi || riichiDeclared) ? (daburi ? 2 : 1) : 0;
+        c.doraIndicators = doraIndicators;
+        c.nukidora = kita;
+        c.redFives = redFivesInHand();
+        return c;
+    }
 
     void removeFromHand(const std::string& tile) {
         // Prefer removing the exact string; fall back to same type
@@ -66,11 +135,58 @@ struct Bot {
         return red;
     }
 
-    json actOnTsumo() {
-        Counts c = counts();
-        if ((int)hand.size() % 3 == 2 && shanten(c) == -1) {
-            return {{"type", "hora"}, {"actor", id}, {"target", id}, {"pai", drawn}};
+    // Tile types that complete this (3n+1) hand by shape, regardless
+    // of yaku. Furiten is defined over these.
+    std::vector<int> winningTiles(const Counts& c) const {
+        std::vector<int> waits;
+        for (int t = 0; t < kTileTypes; t++) {
+            if (c[t] >= 4) continue;
+            Counts c2 = c;
+            c2[t]++;
+            if (shanten(c2) == -1) waits.push_back(t);
         }
+        return waits;
+    }
+
+    bool isFuriten(const std::vector<int>& waits) const {
+        if (tempFuriten || riichiFuriten) return true;
+        for (int t : waits) if (ownDiscards[t] > 0) return true;
+        return false;
+    }
+
+    // ---- own draw ----
+
+    // Returns true (and fills `out`) when the drawn tile wins by tsumo.
+    bool checkTsumoHora(json& out) {
+        Counts c = counts();
+        if ((int)hand.size() % 3 != 2 || shanten(c) != -1) return false;
+        int di = tileIndex(drawn);
+        if (di < 0) return false;
+        Counts closed = c;
+        closed[di]--;
+        ScoreContext ctx = makeScoreCtx(true);
+        if (ownDrawCount == 1 && firstTurnClean) {
+            ctx.tenhou = (id == oya);
+            ctx.chiihou = (id != oya);
+        }
+        ScoreResult r = scoreHand(closed, {}, di, ctx);
+        if (!r.win) return false;
+        out = {{"type", "hora"}, {"actor", id}, {"target", id}, {"pai", drawn}};
+        return true;
+    }
+
+    json dahaiJson(int type) {
+        std::string pai = pickTileString(type);
+        return {{"type", "dahai"},
+                {"actor", id},
+                {"pai", pai},
+                {"tsumogiri", pai == drawn}};
+    }
+
+    json actOnTsumoEv() {
+        json hora;
+        if (checkTsumoHora(hora)) return hora;
+        Counts c = counts();
         if (riichiDeclared || riichi) {
             // Riichi'd hand cannot change: tsumogiri (agari handled above).
             return {{"type", "dahai"}, {"actor", id}, {"pai", drawn}, {"tsumogiri", true}};
@@ -78,8 +194,64 @@ struct Bot {
         if (c[kNorth] > 0) {
             return {{"type", "nukidora"}, {"actor", id}, {"pai", "N"}};
         }
-        // Riichi decision: among discards that keep tenpai, take the one
-        // with the most winning copies left.
+        const int turns = turnsAhead();
+        const EvParams params;
+        EvContext ectx = makeEvCtx();
+        std::vector<DiscardEv> evals;
+        try {
+            evals = evaluateDiscardsEv(c, visible, ectx, params, turns);
+        } catch (const std::exception&) {
+            evals.clear();
+        }
+        if (evals.empty()) return dahaiJson(bestDiscard(c));
+
+        // Riichi decision: for discards that leave a tenpai hand,
+        // compare the hand's EV locked in riichi vs staying dama.
+        if (myScore() >= 1000) {
+            int bestReachTile = -1;
+            double bestReachEv = 0.0;
+            for (const auto& e : evals) {
+                Counts after = c;
+                after[e.tile]--;
+                if (shanten(after) != 0) continue;
+                Counts visAfter = visible;
+                visAfter[e.tile]++;
+                try {
+                    EvResult dama = evaluateHand(after, visAfter, ectx, params, turns);
+                    EvContext rctx = ectx;
+                    rctx.riichi = true;
+                    EvResult ri = evaluateHand(after, visAfter, rctx, params, turns);
+                    if (ri.ev > dama.ev && (bestReachTile < 0 || ri.ev > bestReachEv)) {
+                        bestReachTile = e.tile;
+                        bestReachEv = ri.ev;
+                    }
+                } catch (const std::exception&) {
+                    continue;
+                }
+            }
+            if (bestReachTile >= 0) {
+                reachDiscard = pickTileString(bestReachTile);
+                reachDiscardTsumogiri = (reachDiscard == drawn);
+                pendingReach = true;
+                riichiDeclared = true;
+                daburi = firstTurnClean && ownDahaiCount == 0;
+                return {{"type", "reach"}, {"actor", id}};
+            }
+        }
+        return dahaiJson(evals.front().tile);
+    }
+
+    json actOnTsumoHeuristic() {
+        Counts c = counts();
+        if ((int)hand.size() % 3 == 2 && shanten(c) == -1) {
+            return {{"type", "hora"}, {"actor", id}, {"target", id}, {"pai", drawn}};
+        }
+        if (riichiDeclared || riichi) {
+            return {{"type", "dahai"}, {"actor", id}, {"pai", drawn}, {"tsumogiri", true}};
+        }
+        if (c[kNorth] > 0) {
+            return {{"type", "nukidora"}, {"actor", id}, {"pai", "N"}};
+        }
         if (!riichi && !riichiDeclared) {
             int bestType = -1, bestUkeire = -1;
             for (const auto& e : evaluateDiscards(c)) {
@@ -93,16 +265,14 @@ struct Bot {
                 reachDiscardTsumogiri = (reachDiscard == drawn);
                 pendingReach = true;
                 riichiDeclared = true;
+                daburi = firstTurnClean && ownDahaiCount == 0;
                 return {{"type", "reach"}, {"actor", id}};
             }
         }
-        int type = bestDiscard(c);
-        std::string pai = pickTileString(type);
-        return {{"type", "dahai"},
-                {"actor", id},
-                {"pai", pai},
-                {"tsumogiri", pai == drawn}};
+        return dahaiJson(bestDiscard(c));
     }
+
+    json actOnTsumo() { return useEv ? actOnTsumoEv() : actOnTsumoHeuristic(); }
 
     json actOnReachFollowUp() {
         pendingReach = false;
@@ -112,7 +282,33 @@ struct Bot {
                 {"tsumogiri", reachDiscardTsumogiri}};
     }
 
-    json actOnOthersDahai(const json& ev) {
+    // ---- responses to others' discards ----
+
+    json actOnOthersDahaiEv(const json& ev) {
+        if ((int)hand.size() % 3 != 1) return {{"type", "none"}};
+        std::string pai = ev.value("pai", "");
+        int idx = tileIndex(pai);
+        if (idx < 0) return {{"type", "none"}};
+        Counts c = counts();
+        std::vector<int> waits = winningTiles(c);
+        if (std::find(waits.begin(), waits.end(), idx) == waits.end())
+            return {{"type", "none"}};
+        // The tile completes our hand by shape. Ron only with a real
+        // yaku and no furiten; otherwise this counts as a pass, which
+        // sets (riichi / temporary) furiten.
+        ScoreResult r = scoreHand(c, {}, idx, makeScoreCtx(false));
+        if (r.win && !r.yaku.empty() && !isFuriten(waits)) {
+            return {{"type", "hora"},
+                    {"actor", id},
+                    {"target", ev.value("actor", -1)},
+                    {"pai", pai}};
+        }
+        if (riichi || riichiDeclared) riichiFuriten = true;
+        else tempFuriten = true;
+        return {{"type", "none"}};
+    }
+
+    json actOnOthersDahaiHeuristic(const json& ev) {
         if (riichi) {
             std::string pai = ev.value("pai", "");
             Counts c = counts();
@@ -130,7 +326,17 @@ struct Bot {
         return {{"type", "none"}};
     }
 
-    // Apply one event to the state.
+    json actOnOthersDahai(const json& ev) {
+        return useEv ? actOnOthersDahaiEv(ev) : actOnOthersDahaiHeuristic(ev);
+    }
+
+    // ---- event application ----
+
+    void addVisible(const std::string& tile) {
+        int idx = tileIndex(tile);
+        if (idx >= 0) visible[idx]++;
+    }
+
     void apply(const json& ev) {
         const std::string type = ev.value("type", "");
         const int actor = ev.value("actor", -1);
@@ -141,26 +347,87 @@ struct Bot {
             drawn.clear();
             riichi = riichiDeclared = pendingReach = false;
             kita = 0;
+            oya = ev.value("oya", -1);
+            bakaze = tileIndex(ev.value("bakaze", "E"));
+            jikaze = (id >= 0 && oya >= 0) ? 27 + ((id - oya + 3) % 3) : 27;
+            scores.clear();
+            if (ev.contains("scores") && ev["scores"].is_array())
+                for (const auto& s : ev["scores"]) scores.push_back(s.get<int>());
+            doraIndicators.clear();
+            visible.fill(0);
+            ownDiscards.fill(0);
+            wallLeft = 55;
+            pendingRinshan = false;
+            tempFuriten = riichiFuriten = false;
+            ownDahaiCount = ownDrawCount = 0;
+            firstTurnClean = true;
+            daburi = false;
+            std::string marker = ev.value("dora_marker", "");
+            int mi = tileIndex(marker);
+            if (mi >= 0) {
+                doraIndicators.push_back(mi);
+                visible[mi]++;
+            }
             const auto& tehai = ev["tehai"];
             if (tehai.is_array() && id >= 0 && id < (int)tehai.size() &&
                 tehai[id].is_array()) {
                 for (const auto& t : tehai[id]) hand.push_back(t.get<std::string>());
             }
         } else if (type == "tsumo") {
+            if (pendingRinshan) pendingRinshan = false;
+            else if (wallLeft > 0) wallLeft--;
             if (actor == id) {
                 drawn = ev.value("pai", "");
                 hand.push_back(drawn);
+                ownDrawCount++;
+                tempFuriten = false; // temporary furiten ends at our draw
             }
         } else if (type == "dahai") {
-            if (actor == id) removeFromHand(ev.value("pai", ""));
+            addVisible(ev.value("pai", ""));
+            if (actor == id) {
+                removeFromHand(ev.value("pai", ""));
+                int idx = tileIndex(ev.value("pai", ""));
+                if (idx >= 0) ownDiscards[idx]++;
+                ownDahaiCount++;
+            }
         } else if (type == "reach") {
             if (actor == id) riichiDeclared = true;
         } else if (type == "reach_accepted") {
             if (actor == id) riichi = true;
         } else if (type == "nukidora") {
+            addVisible("N");
+            pendingRinshan = true;
+            firstTurnClean = false;
             if (actor == id) {
                 removeFromHand("N");
                 kita++;
+            }
+        } else if (type == "pon" || type == "chi") {
+            addVisible(ev.value("pai", ""));
+            if (ev.contains("consumed"))
+                for (const auto& t : ev["consumed"]) addVisible(t.get<std::string>());
+            firstTurnClean = false;
+        } else if (type == "daiminkan") {
+            addVisible(ev.value("pai", ""));
+            if (ev.contains("consumed"))
+                for (const auto& t : ev["consumed"]) addVisible(t.get<std::string>());
+            pendingRinshan = true;
+            firstTurnClean = false;
+        } else if (type == "ankan") {
+            if (ev.contains("consumed"))
+                for (const auto& t : ev["consumed"]) addVisible(t.get<std::string>());
+            pendingRinshan = true;
+            firstTurnClean = false;
+        } else if (type == "kakan") {
+            addVisible(ev.value("pai", ""));
+            pendingRinshan = true;
+            firstTurnClean = false;
+        } else if (type == "dora") {
+            std::string pai = ev.value("pai", "");
+            int idx = tileIndex(pai);
+            if (idx >= 0) {
+                doraIndicators.push_back(idx);
+                visible[idx]++;
             }
         }
     }
@@ -180,8 +447,10 @@ struct Bot {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     Bot bot;
+    for (int i = 1; i < argc; i++)
+        if (std::string(argv[i]) == "--heuristic") bot.useEv = false;
     std::string line;
     while (std::getline(std::cin, line)) {
         if (line.empty()) continue;
