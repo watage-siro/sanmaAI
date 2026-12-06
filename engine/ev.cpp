@@ -560,24 +560,29 @@ private:
         return params_.ronFactorMiddle;
     }
 
-    // Per-draw win aggregate for a locked/tenpai hand: a = expected
-    // score contribution of one round, q = P(win in one round). A
-    // "round" is our draw (tsumo part) plus, when the ron model is
-    // on and we are not furiten, the two opponents' discards after
-    // it (ron part, conditioned on the draw not winning). The
-    // hand never changes in this regime (the draw pool is recomputed
-    // from the unchanged hand each turn), so both are constant
-    // across turns and the aggregate is cached per hand.
-    void winAggregate(const Counts& hand, double& a, double& q) {
+    // Per-round win aggregate of a locked/tenpai hand, split into
+    // the tsumo part (our draw) and the ron part (the opponents'
+    // discards later in the same round, given our draw did not
+    // win): the combined per-round values are a = aT + (1 - qT) * aR
+    // and q = qT + (1 - qT) * qR. The hand never changes in this
+    // regime (the draw pool is recomputed from the unchanged hand
+    // each turn), so both are constant across turns and the parts
+    // are cached per hand. The split exists for tenpaiExpand(),
+    // which expands our draw explicitly and therefore needs this
+    // round's ron phase separately from the tsumo part.
+    struct AggParts {
+        double aT = 0.0, qT = 0.0; // tsumo: E[score], P(win) per round
+        double aR = 0.0, qR = 0.0; // ron given tsumo missed (same units)
+    };
+
+    void winAggregateParts(const Counts& hand, AggParts& out) {
         const HandKey key = packHand(hand);
         auto it = winAggCache_.find(key);
         if (it != winAggCache_.end()) {
-            a = it->second.first;
-            q = it->second.second;
+            out = it->second;
             return;
         }
-        a = 0.0;
-        q = 0.0;
+        out = AggParts{};
         int rem[kTileTypes];
         int total = 0;
         for (int t = 0; t < kTileTypes; ++t) {
@@ -588,9 +593,13 @@ private:
         if (total > 0) {
             // Ron part (consult Q5): per winning tile, the chance
             // that one of the two opponents discards it during the
-            // round after our draw. Accumulated raw and combined
-            // with the tsumo part below, conditioned on our own
-            // draw not winning first, so nothing double-counts.
+            // round after our draw. Accumulated raw, capped in
+            // total, and combined with the tsumo part by the
+            // callers, conditioned on our own draw not winning
+            // first, so nothing double-counts. A winning tile we
+            // have discarded ourselves is furiten for ron: its ron
+            // part is skipped (the global ctx_.furiten -- temporary
+            // / riichi furiten -- suppresses the whole ron part).
             const bool ronOn = params_.ronModel && !ctx_.furiten;
             const double alpha = ctx_.riichi ? params_.ronAlphaRiichi
                                               : params_.ronAlpha;
@@ -603,10 +612,10 @@ private:
                 double sc = winScore(hand, t);
                 if (sc >= 0) {
                     const double p = static_cast<double>(rem[t]) / total;
-                    a += p * sc;
-                    q += p;
+                    out.aT += p * sc;
+                    out.qT += p;
                 }
-                if (ronOn) {
+                if (ronOn && ctx_.ownDiscards[t] <= 0) {
                     double scr = winScoreRon(hand, t);
                     if (scr >= 0) {
                         const double pr =
@@ -622,14 +631,19 @@ private:
                     rawQRon > params_.ronTotalCap
                         ? params_.ronTotalCap / rawQRon
                         : 1.0;
-                const double qRon = rawQRon * scale;
-                const double aRon = rawARon * scale;
-                const double miss = 1.0 - q; // tsumo did not win
-                a += miss * aRon;
-                q += miss * qRon;
+                out.qR = rawQRon * scale;
+                out.aR = rawARon * scale;
             }
         }
-        winAggCache_.emplace(key, std::make_pair(a, q));
+        winAggCache_.emplace(key, out);
+    }
+
+    // Combined per-round aggregate (see winAggregateParts).
+    void winAggregate(const Counts& hand, double& a, double& q) {
+        AggParts p;
+        winAggregateParts(hand, p);
+        a = p.aT + (1.0 - p.qT) * p.aR;
+        q = p.qT + (1.0 - p.qT) * p.qR;
     }
 
     struct SwapOption {
@@ -672,16 +686,25 @@ private:
     // One sideways step at a tenpai hand (consult Q3): the closed
     // form assumes every non-winning draw is tsumogiri'd, but after
     // some draws a discard keeps tenpai with a better win aggregate.
-    // Expands one draw: winning draws score directly; a draw with
-    // swap options follows the best of (staying, the swapped hands
-    // valued as locked tenpai for the remaining turns -- one swap,
-    // then the closed form, per the consult's "one sideways step");
-    // all other draws fold into the self loop via the recursive
-    // stay value. Returns false when the hand has no improving swap
-    // at all, in which case the closed form is exactly this
-    // recursion unrolled (the swap set is turns-independent, so the
-    // stay value is then the closed form too). Only called for
-    // non-riichi tenpai with turns >= 2.
+    // Expands one round: a winning draw scores directly; any other
+    // draw is followed by this round's ron phase (the opponents
+    // discard after our discard) and then, if the round passes, the
+    // continuation discounted by gamma. For a draw with swap
+    // options the branch value is the best of (staying, the swapped
+    // hands valued as locked tenpai for the remaining turns -- one
+    // swap, then the closed form, per the consult's "one sideways
+    // step"); all other draws take the staying branch. The ron
+    // phase uses the post-discard hand's aggregate parts (the
+    // unchanged hand's when staying, the target's when swapping),
+    // exactly as the closed form's per-round aggregate does -- an
+    // earlier version of this expansion dropped the ron part
+    // entirely, which made swap-holding tenpai hands evaluate BELOW
+    // the plain closed form with the ron model on (audit
+    // 2026-12-06, finding 2). Returns false when the hand has no
+    // improving swap at all, in which case the closed form is
+    // exactly this recursion unrolled (the swap set is
+    // turns-independent, so the stay value is then the closed form
+    // too). Only called for non-riichi tenpai with turns >= 2.
     bool tenpaiExpand(const Counts& hand, int turns, double a0,
                       double q0, EvPair& out) {
         const std::vector<SwapOption>& opts = swapOptions(hand, a0, q0);
@@ -696,8 +719,16 @@ private:
         if (total <= 0) return false;
         const double g = gammaEff(); // discount for the passing turn
         const EvPair stay = value(hand, turns - 1);
+        // Staying branch for one round: this round's ron phase with
+        // the unchanged hand's waits, then the continuation, which
+        // is reached only when the ron phase also missed (factor
+        // 1 - qR) and the kyoku survived (factor g).
+        AggParts p0;
+        winAggregateParts(hand, p0);
+        const EvPair stayBranch{p0.aR + g * (1.0 - p0.qR) * stay.ev,
+                                p0.qR + g * (1.0 - p0.qR) * stay.wp};
         EvPair acc{};
-        double selfMass = 0.0;
+        double selfMass = 0.0; // draws taking the staying branch
         size_t oi = 0; // opts are grouped by draw, in draw order
         Counts h14;
         for (int t = 0; t < kTileTypes; ++t) {
@@ -715,30 +746,35 @@ private:
                 }
                 continue;
             }
-            EvPair best = stay;
+            EvPair best = stayBranch;
             bool has = false;
             while (oi < opts.size() && opts[oi].draw == t) {
                 double a1, q1;
                 winAggregate(opts[oi].target, a1, q1);
                 if (q1 > 0.0) {
-                    const EvPair tv = closedForm(a1, q1, turns - 1);
-                    if (tv.ev > best.ev ||
-                        (tv.ev == best.ev && tv.wp > best.wp))
-                        best = tv;
+                    AggParts p1;
+                    winAggregateParts(opts[oi].target, p1);
+                    const EvPair cf = closedForm(a1, q1, turns - 1);
+                    const EvPair branch{
+                        p1.aR + g * (1.0 - p1.qR) * cf.ev,
+                        p1.qR + g * (1.0 - p1.qR) * cf.wp};
+                    if (branch.ev > best.ev ||
+                        (branch.ev == best.ev && branch.wp > best.wp))
+                        best = branch;
                 }
                 has = true;
                 ++oi;
             }
             if (has) {
-                acc.ev += p * g * best.ev;
-                acc.wp += p * g * best.wp;
+                acc.ev += p * best.ev;
+                acc.wp += p * best.wp;
             } else {
                 selfMass += p;
             }
         }
         if (selfMass > 0.0) {
-            acc.ev += selfMass * g * stay.ev;
-            acc.wp += selfMass * g * stay.wp;
+            acc.ev += selfMass * stayBranch.ev;
+            acc.wp += selfMass * stayBranch.wp;
         }
         out = acc;
         return true;
@@ -887,8 +923,7 @@ private:
     FlatEvCache memo_;
     std::unordered_map<HandKey, double, KeyHash> winCache_;
     std::unordered_map<HandKey, double, KeyHash> winRonCache_;
-    std::unordered_map<HandKey, std::pair<double, double>, KeyHash>
-        winAggCache_;
+    std::unordered_map<HandKey, AggParts, KeyHash> winAggCache_;
     std::unordered_map<HandKey, std::vector<SwapOption>, KeyHash>
         swapCache_;
 };
@@ -948,6 +983,10 @@ int tierTurns(int rootShanten, int turns, const EvParams& params) {
 EvResult evaluateHand(const Counts& hand, const Counts& visible,
                       const EvContext& ctx, const EvParams& params,
                       int turns, EvStats* stats) {
+    // The flat-cache key packs turns into 5 bits; clamp so a huge
+    // horizon cannot alias another state's key (audit 2026-12-06,
+    // finding 6 note). Real horizons are <= ~18.
+    turns = std::min(turns, 31);
     Evaluator ev(visible, ctx, params);
     EvPair r = ev.value(hand, tierTurns(shantenFast(hand), turns, params));
     if (stats) ev.fillStats(*stats);
@@ -959,6 +998,7 @@ std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,
                                           const EvContext& ctx,
                                           const EvParams& params,
                                           int turns, EvStats* stats) {
+    turns = std::min(turns, 31); // see evaluateHand
     Evaluator ev(visible, ctx, params);
     // Shanten of every resulting hand and the minimum over discards.
     int sh13[kTileTypes];
@@ -976,16 +1016,18 @@ std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,
     // is returned), but when at least one such discard plausibly
     // buys wait width or hand value, BOTH the min-shanten group and
     // the back group are compared at one fair horizon instead of
-    // their unequal tier caps: cmpTurns = min(turns, 9) for a
-    // 0-vs-1 comparison, min(turns, 6) for 1-vs-2 (with the tier
-    // caps at 9 / 6 the two groups then share the same effective
-    // horizon). A back candidate must not discard a dora tile, and
-    // must either widen the wait beyond the best min-shanten
-    // discard's ukeire or leave a hand with value potential
-    // (chiitoi / honitsu / yakuhai lines). The gate is root-only:
-    // inside the DP a shanten-back step would cycle and explode the
-    // state space, while the root has at most 14 discards. When no
-    // back candidate qualifies, behavior is exactly as before.
+    // their unequal tier caps: cmpTurns is the deeper group's tier
+    // cap (tierCapShanten1 for a 0-vs-1 comparison, tierCapShanten2
+    // for 1-vs-2), so tierTurns() leaves both groups at exactly
+    // cmpTurns. With tierCapsEnabled = false there is no cap to
+    // align to and cmpTurns is the requested horizon itself. A back
+    // candidate must not discard a dora tile, and must either widen
+    // the wait beyond the best min-shanten discard's ukeire or
+    // leave a hand with value potential (chiitoi / honitsu /
+    // yakuhai lines). The gate is root-only: inside the DP a
+    // shanten-back step would cycle and explode the state space,
+    // while the root has at most 14 discards. When no back
+    // candidate qualifies, behavior is exactly as before.
     bool anyBack = false;
     if (params.enableShantenBack && minSh <= 1 && turns >= minSh + 4) {
         bool isDora[kTileTypes] = {};
@@ -1005,8 +1047,11 @@ std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,
                       hasValuePotential(h13, ctx);
         }
     }
-    const int cmpTurns =
-        (minSh == 0) ? std::min(turns, 9) : std::min(turns, 6);
+    int cmpTurns = turns;
+    if (params.tierCapsEnabled)
+        cmpTurns = (minSh == 0)
+                       ? std::min(turns, params.tierCapShanten1)
+                       : std::min(turns, params.tierCapShanten2);
     const int baseTurns = anyBack ? cmpTurns : turns;
     std::vector<DiscardEv> out;
     for (int d = 0; d < kTileTypes; ++d) {

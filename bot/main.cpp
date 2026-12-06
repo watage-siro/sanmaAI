@@ -100,6 +100,10 @@ struct Bot {
         // Global part of furiten (the per-wait own-discard part is
         // refined per candidate hand in the riichi comparison).
         c.furiten = tempFuriten || riichiFuriten;
+        // Per-tile furiten for the EV ron part: a wait we have
+        // discarded gets no ron value inside evaluateDiscardsEv
+        // either (audit 2026-12-06, finding 8-1).
+        c.ownDiscards = ownDiscards;
         c.opponentPressure = false;
         for (int p = 0; p < 3; ++p)
             if (p != id && (oppRiichi[p] || oppMelds[p] >= 2))
@@ -247,7 +251,16 @@ struct Bot {
                     continue;
                 }
             }
-            if (bestReachTile >= 0) {
+            // Declare only if the riichi candidate also beats the
+            // best overall discard outcome: evals.front() may be a
+            // shanten-back whose dama EV exceeds the riichi EV, and
+            // the riichi comparison must not silently override the
+            // discard evaluation's pick (audit 2026-12-06, finding
+            // 8-2). When the front pick IS the riichi candidate,
+            // ri.ev > dama.ev above is the whole criterion.
+            if (bestReachTile >= 0 &&
+                (evals.front().tile == bestReachTile ||
+                 bestReachEv > evals.front().ev)) {
                 reachDiscard = pickTileString(bestReachTile);
                 reachDiscardTsumogiri = (reachDiscard == drawn);
                 pendingReach = true;

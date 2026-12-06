@@ -157,6 +157,27 @@ def scenario_furiten():
           str(replies[2]))
 
 
+def scenario_riichi_not_overriding_better_dama():
+    # Audit 2026-12-06, finding 8-2. All-pinzu (honitsu) hand:
+    # 1p 2222p 333p 4p 678p 99p + drawn 2p. Discarding 3p leaves a
+    # tenpai whose riichi EV (15548) beats its own dama EV (14593),
+    # but discarding 2p leaves a stronger dama tenpai (EV 19783).
+    # The riichi decision must not override the discard evaluation:
+    # the bot must play 2p as a plain dahai, not declare reach.
+    # (Numbers from the engine at turns=12, marker 9m, dealer.)
+    tehai = ["1p", "2p", "2p", "2p", "3p", "3p", "3p",
+             "4p", "6p", "7p", "8p", "9p", "9p"]
+    lines = [
+        start_game(),
+        start_kyoku(tehai, oya=0),
+        ev({"type": "tsumo", "actor": 0, "pai": "2p"}),
+    ]
+    replies = run_bot(lines)
+    r = replies[2]
+    check("7 riichi does not override better dama discard",
+          r.get("type") == "dahai" and r.get("pai") == "2p", str(r))
+
+
 def scenario_tsumo_hora():
     lines = [
         start_game(),
@@ -243,6 +264,7 @@ if __name__ == "__main__":
     scenario_riichi_and_riichi_ron()
     scenario_dama_ron()
     scenario_furiten()
+    scenario_riichi_not_overriding_better_dama()
     scenario_tsumo_hora()
     print(f"bot_test: {PASS} passed, {FAIL} failed")
     sys.exit(1 if FAIL else 0)

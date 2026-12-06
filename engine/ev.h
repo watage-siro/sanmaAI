@@ -104,7 +104,14 @@ struct EvContext {
     bool riichi = false;
     // We are furiten for the evaluated hand's waits: the ron part
     // of the tenpai closed form is skipped (tsumo is unaffected).
+    // This flag covers temporary / riichi furiten, which block ron
+    // on every wait.
     bool furiten = false;
+    // Our own discards so far, by tile type. A winning tile among
+    // them is furiten for ron only: the win aggregate skips the
+    // ron part for such tiles individually (other waits still get
+    // their ron part; the tsumo part is unaffected everywhere).
+    Counts ownDiscards{};
     // An opponent has declared riichi or has >= 2 open melds:
     // selects EvParams::gammaPressure over EvParams::gamma.
     bool opponentPressure = false;
@@ -154,8 +161,10 @@ EvResult evaluateHand(const Counts& hand, const Counts& visible,
 // when a discard landing one shanten above the minimum plausibly
 // buys wait width or hand value (see the implementation), the
 // minimum-shanten group and the back group are compared at one fair
-// horizon (min(turns, 9) from tenpai, min(turns, 6) from 1-shanten)
-// instead of their unequal tier caps. Sorted by ev desc, then
+// horizon (the tier cap of the deeper group: tierCapShanten1 for a
+// 0-vs-1 comparison, tierCapShanten2 for 1-vs-2) instead of their
+// unequal tier caps; with tierCapsEnabled = false the full requested
+// horizon is used for both groups. Sorted by ev desc, then
 // winProb desc, then tile index asc (deterministic).
 std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,
                                           const Counts& visible,

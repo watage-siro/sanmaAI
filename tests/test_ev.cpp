@@ -376,6 +376,169 @@ int main() {
               "delta " + std::to_string(rOn.ev - rOff.ev));
     }
 
+    // ---- Sideways tenpai WITH the ron model (audit regression) ----
+    // Same shanpon -> ryanmen fixture as the sideways test above,
+    // but with ronModel on. The closed form here includes the ron
+    // part (computed from scoreHand ron scores and the model's
+    // per-tile ron chances); the evaluator must stay >= it, because
+    // swaps only add options. Before the fix, tenpaiExpand dropped
+    // the ron part on every expanded turn and this hand evaluated
+    // BELOW the closed form (ev 924 < 949, wp 0.487 < 0.711).
+    {
+        Counts h = hand({"2p", "2p", "2p", "3p", "4p", "5p", "6p",
+                         "7p", "8p", "5s", "5s", "6s", "6s"});
+        EvParams rp = neutralParams(); // gamma = 1
+        rp.ronModel = true;
+        ScoreContext scT;
+        scT.seatWind = 28;
+        scT.roundWind = 27;
+        scT.tsumo = true;
+        ScoreContext scR = scT;
+        scR.tsumo = false;
+        ScoreResult t5 = scoreHand(h, {}, tileIndex("5s"), scT);
+        ScoreResult t6 = scoreHand(h, {}, tileIndex("6s"), scT);
+        ScoreResult r5 = scoreHand(h, {}, tileIndex("5s"), scR);
+        ScoreResult r6 = scoreHand(h, {}, tileIndex("6s"), scR);
+        check("sideways+ron fixture scores exist",
+              t5.win && t6.win && r5.win && r6.win);
+        if (t5.win && t6.win && r5.win && r6.win) {
+            const double qT = 4.0 / 123.0;
+            const double aT = (2.0 * t5.totalPoints +
+                               2.0 * t6.totalPoints) / 123.0;
+            // 5s type carries a red five (factor 0.60), 6s is a
+            // middle tile (0.85); rawQRon = 0.1595 < 0.45 cap.
+            const double pr5 = std::min(0.18, 2 * 0.055 * 0.60);
+            const double pr6 = std::min(0.18, 2 * 0.055 * 0.85);
+            const double qR = pr5 + pr6;
+            const double aR = pr5 * r5.totalPoints + pr6 * r6.totalPoints;
+            const double q = qT + (1.0 - qT) * qR;
+            const double a = aT + (1.0 - qT) * aR;
+            const int T = 6;
+            const double wpCF = 1.0 - std::pow(1.0 - q, T);
+            const double evCF = a * (wpCF / q);
+            EvResult vOn = evaluateHand(h, zero, ctx(false), rp, T);
+            EvResult vOff = evaluateHand(h, zero, ctx(false), params, T);
+            check("sideways+ron ev >= closed form with ron",
+                  vOn.ev >= evCF - 1e-6,
+                  "ev " + std::to_string(vOn.ev) + " vs closed " +
+                      std::to_string(evCF));
+            check("sideways+ron wp >= closed form with ron",
+                  vOn.winProb >= wpCF - 1e-9,
+                  "wp " + std::to_string(vOn.winProb) + " vs closed " +
+                      std::to_string(wpCF));
+            check("sideways+ron ev beats ron-off value",
+                  vOn.ev > vOff.ev,
+                  std::to_string(vOn.ev) + " vs " +
+                      std::to_string(vOff.ev));
+        }
+    }
+
+    // ---- Per-tile furiten via EvContext::ownDiscards --------------
+    // Hand A again (waits 2s/5s/8s). A wait tile in our own
+    // discards loses only its ron part; all waits discarded == ron
+    // off. T=1 keeps the hand on the closed form (no sideways
+    // swaps), so the equalities are exact.
+    {
+        Counts hA = hand({"2p", "3p", "4p", "5p", "6p", "7p", "3s", "4s",
+                          "5s", "6s", "7s", "9s", "9s"});
+        EvParams rp = neutralParams(); // gamma = 1
+        rp.ronModel = true;
+        EvResult vNone = evaluateHand(hA, zero, ctx(false), rp, 1);
+        EvContext c1 = ctx(false);
+        c1.ownDiscards[tileIndex("5s")] = 1;
+        EvResult vOne = evaluateHand(hA, zero, c1, rp, 1);
+        EvContext c2 = ctx(false);
+        c2.ownDiscards[tileIndex("2s")] = 1;
+        c2.ownDiscards[tileIndex("5s")] = 1;
+        c2.ownDiscards[tileIndex("8s")] = 1;
+        EvResult vBoth = evaluateHand(hA, zero, c2, rp, 1);
+        EvParams off = neutralParams(); // ron off
+        EvResult vOff = evaluateHand(hA, zero, ctx(false), off, 1);
+        check("ownDiscards: one furiten wait lowers ev",
+              vNone.ev > vOne.ev && vOne.ev > vBoth.ev,
+              std::to_string(vNone.ev) + " / " + std::to_string(vOne.ev) +
+                  " / " + std::to_string(vBoth.ev));
+        check("ownDiscards: one furiten wait lowers wp",
+              vNone.winProb > vOne.winProb &&
+                  vOne.winProb > vBoth.winProb,
+              std::to_string(vNone.winProb) + " / " +
+                  std::to_string(vOne.winProb) + " / " +
+                  std::to_string(vBoth.winProb));
+        check("ownDiscards: all waits furiten == ron off (ev)",
+              near(vBoth.ev, vOff.ev, 1e-9),
+              std::to_string(vBoth.ev) + " vs " + std::to_string(vOff.ev));
+        check("ownDiscards: all waits furiten == ron off (wp)",
+              near(vBoth.winProb, vOff.winProb, 1e-9),
+              std::to_string(vBoth.winProb) + " vs " +
+                  std::to_string(vOff.winProb));
+    }
+
+    // ---- Shanten-back fair horizon follows the tier params --------
+    // 14 tiles: hand A + 3p. Discarding 3p keeps tenpai (minSh 0);
+    // discarding 9s lands at 1-shanten with ukeire 12 > 7, so the
+    // back candidate qualifies and both groups share one horizon:
+    // tierCapShanten1 (=9) with tiers on, the full 12 with tiers
+    // off (no hidden 9/6 clamp; audit 2026-12-06, finding 3 note).
+    {
+        Counts h14 = hand({"2p", "3p", "3p", "4p", "5p", "6p", "7p",
+                           "3s", "4s", "5s", "6s", "7s", "9s", "9s"});
+        Counts h13 = hand({"2p", "3p", "3p", "4p", "5p", "6p", "7p",
+                           "3s", "4s", "5s", "6s", "7s", "9s"});
+        EvParams pOff = neutralParams();
+        pOff.tierCapsEnabled = false;
+        auto eOff = evaluateDiscardsEv(h14, zero, ctx(false), pOff, 12);
+        EvResult v12 = evaluateHand(h13, zero, ctx(false), pOff, 12);
+        const DiscardEv* dOff = findEv(eOff, tileIndex("9s"));
+        check("cmpTurns tiers-off entry exists", dOff != nullptr);
+        if (dOff) {
+            check("cmpTurns tiers-off uses full horizon (ev)",
+                  near(dOff->ev, v12.ev, 0.001),
+                  std::to_string(dOff->ev) + " vs " +
+                      std::to_string(v12.ev));
+            check("cmpTurns tiers-off uses full horizon (wp)",
+                  near(dOff->winProb, v12.winProb, 1e-6),
+                  std::to_string(dOff->winProb) + " vs " +
+                      std::to_string(v12.winProb));
+        }
+        EvParams pOn = neutralParams(); // tiers on, caps 9 / 6
+        auto eOn = evaluateDiscardsEv(h14, zero, ctx(false), pOn, 12);
+        EvResult v9 = evaluateHand(h13, zero, ctx(false), pOn, 9);
+        const DiscardEv* dOn = findEv(eOn, tileIndex("9s"));
+        check("cmpTurns tiers-on entry exists", dOn != nullptr);
+        if (dOn) {
+            check("cmpTurns tiers-on uses tierCapShanten1 (ev)",
+                  near(dOn->ev, v9.ev, 0.001),
+                  std::to_string(dOn->ev) + " vs " +
+                      std::to_string(v9.ev));
+            check("cmpTurns tiers-on uses tierCapShanten1 (wp)",
+                  near(dOn->winProb, v9.winProb, 1e-6),
+                  std::to_string(dOn->winProb) + " vs " +
+                      std::to_string(v9.winProb));
+        }
+        check("cmpTurns fixture: horizon 12 beats 9", v12.ev > v9.ev,
+              std::to_string(v12.ev) + " vs " + std::to_string(v9.ev));
+    }
+
+    // ---- turns clamp at the entry points ---------------------------
+    // The flat-cache key packs turns in 5 bits; evaluateHand /
+    // evaluateDiscardsEv clamp turns to 31 (audit 2026-12-06,
+    // finding 6 note), so T=100 must behave exactly as T=31.
+    {
+        Counts hA = hand({"2p", "3p", "4p", "5p", "6p", "7p", "3s", "4s",
+                          "5s", "6s", "7s", "9s", "9s"});
+        EvResult w31 = evaluateHand(hA, zero, ctx(false), params, 31);
+        EvResult w100 = evaluateHand(hA, zero, ctx(false), params, 100);
+        check("turns clamp: T=100 == T=31 (ev)",
+              near(w100.ev, w31.ev, 1e-9),
+              std::to_string(w100.ev) + " vs " + std::to_string(w31.ev));
+        check("turns clamp: T=100 == T=31 (wp)",
+              near(w100.winProb, w31.winProb, 1e-9),
+              std::to_string(w100.winProb) + " vs " +
+                  std::to_string(w31.winProb));
+        check("turns clamp: value is the T=31 one", w31.winProb < 0.99,
+              "wp " + std::to_string(w31.winProb));
+    }
+
     // ---- Timing (printed, not asserted) -------------------------------
     {
         const EvParams defParams; // shipped defaults (gamma, ron on)
