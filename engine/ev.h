@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <vector>
 
 #include "score.h"
@@ -15,11 +16,35 @@ namespace sanma {
 // scoreHand), otherwise discard so the resulting hand's shanten does
 // not exceed the pre-draw hand's shanten, choosing the discard with
 // the highest recursive EV. Memoized DP over (hand counts, turns).
-// See README for the full list of simplifications.
+// See README for the full list of simplifications and the scaling
+// approximations (Top-K discard pruning, root tier caps on T).
 
 struct EvParams {
     double ippatsuProb = 0.20;     // P(ippatsu | win) in riichi mode
     double uraDoraExpected = 0.9;  // expected ura-dora han in riichi mode
+
+    // Discard-side Top-K pruning (approximation): inside the DP, at
+    // states whose shanten is >= topKFromShanten, only the topK
+    // discards -- ranked by ukeire of the resulting hand, ties by
+    // lower tile index -- among those achieving the minimum shanten
+    // are expanded. topK <= 0 disables pruning.
+    int topK = 3;
+    int topKFromShanten = 2;
+
+    // Root tier caps on the lookahead T (approximation), applied by
+    // evaluateHand / evaluateDiscardsEv from the root hand's shanten:
+    //   shanten 0 or less: T unchanged (closed form)
+    //   shanten 1:         T <= tierCapShanten1
+    //   shanten 2:         T <= tierCapShanten2
+    //   shanten >= 3:      T <= shanten + tierHighSlack (shallow DP)
+    int tierCapShanten1 = 8;
+    int tierCapShanten2 = 5;
+    int tierHighSlack = 2;
+
+    // Bounded flat DP memo: 2^cachePow2 entries, ~32 B each
+    // (128-bit key + two doubles). Evictions only cost recomputation;
+    // results stay exact for a fixed (visible, ctx, params).
+    int cachePow2 = 21;
 };
 
 struct EvContext {
@@ -45,26 +70,39 @@ struct DiscardEv {
     double winProb = 0.0;
 };
 
-// Fast shanten for 13/14-tile hands (segment-memoized standard form
-// + the engine's chiitoi/kokushi closed forms). Equivalent to
+// Optional diagnostics from one evaluate* call (filled only when a
+// non-null EvStats* is passed). Counters are maintained inline by
+// the cache, so requesting stats costs nothing measurable.
+struct EvStats {
+    std::size_t cacheCapacity = 0;    // flat memo entries allocated
+    std::size_t cacheEntriesUsed = 0; // entries occupied at the end
+    std::size_t cacheInserts = 0;     // insert calls (incl. overwrites)
+    std::size_t cacheEvictions = 0;   // inserts that displaced an entry
+};
+
+// Fast shanten for 13/14-tile hands (table-driven standard form +
+// the engine's chiitoi/kokushi closed forms). Equivalent to
 // shanten() there (validated in tests); other sizes fall back to
 // shanten(). Used by the evaluator, whose inner loop is
 // shanten-bound.
 int shantenFast(const Counts& c);
 
-// Value of a 3n+1 (waiting) hand over the next `turns` own draws.
+// Value of a 3n+1 (waiting) hand over the next `turns` own draws
+// (subject to the EvParams tier cap for the hand's shanten).
 // `visible` counts tiles known to be unavailable (pond, indicators).
 EvResult evaluateHand(const Counts& hand, const Counts& visible,
                       const EvContext& ctx, const EvParams& params,
-                      int turns);
+                      int turns, EvStats* stats = nullptr);
 
 // Value of every legal discard of a 3n+2 hand (the `turns` draws are
-// still ahead after the discard). Sorted by ev desc, then winProb
-// desc, then tile index asc (deterministic).
+// still ahead after the discard; each resulting hand is subject to
+// the EvParams tier cap for its own shanten). Sorted by ev desc,
+// then winProb desc, then tile index asc (deterministic).
 std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,
                                           const Counts& visible,
                                           const EvContext& ctx,
                                           const EvParams& params,
-                                          int turns);
+                                          int turns,
+                                          EvStats* stats = nullptr);
 
 } // namespace sanma

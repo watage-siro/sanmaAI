@@ -46,7 +46,14 @@ bottest: build/sanma_bot
 bench: build/bench_bestdiscard
 	./build/bench_bestdiscard
 
+benchev: build/bench_ev
+	./build/bench_ev
+
+build/bench_ev: bench/bench_ev.cpp engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/ev.h engine/shanten.h engine/score.h
+	mkdir -p build
+	$(CXX) $(CXXFLAGS) -DSANMA_EV_STATS -Iengine engine/shanten.cpp engine/score.cpp engine/ev.cpp bench/bench_ev.cpp -o $@
+
 clean:
 	rm -rf build
 
-.PHONY: all test smoke bottest bench clean
+.PHONY: all test smoke bottest bench benchev clean

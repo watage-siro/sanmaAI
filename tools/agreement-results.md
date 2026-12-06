@@ -12,7 +12,6 @@ IMPORTANT: the dataset contains ONLY positions where the human disagreed with Ba
 - Skipped, call/through/nuki decisions: 21
 - Skipped, no hand data in file: 21
 - Skipped, other: 0
-- EV evaluation needed a reduced-lookahead retry on 4 moves
 - EV lookahead was capped (see Approximations) on 262 moves
 
 ## Headline (all evaluated positions)
@@ -20,7 +19,7 @@ IMPORTANT: the dataset contains ONLY positions where the human disagreed with Ba
 | bot | agree with Baseline top | mean pi of pick |
 |---|---|---|
 | v0 (shanten/ukeire) | 31.4% (89/283) | 26.26 |
-| v1 (EV) | 32.9% (93/283) | 27.04 |
+| v1 (EV) | 27.6% (78/283) | 24.44 |
 | human (reference) | 0.0% (by construction) | 22.81 |
 
 ## Blunder positions only (悪手 + 大悪手, n=42)
@@ -34,8 +33,8 @@ IMPORTANT: the dataset contains ONLY positions where the human disagreed with Ba
 
 | severity | n | v0 top | v1 top | v0 mean pi | v1 mean pi | human mean pi |
 |---|---|---|---|---|---|---|
-| 微差 | 153 | 32.0% | 32.7% | 26.40 | 27.12 | 30.17 |
-| 緩手 | 88 | 36.4% | 37.5% | 27.77 | 28.52 | 18.41 |
+| 微差 | 153 | 32.0% | 27.5% | 26.40 | 23.87 | 30.17 |
+| 緩手 | 88 | 36.4% | 29.5% | 27.77 | 25.80 | 18.41 |
 | 悪手 | 35 | 20.0% | 22.9% | 21.63 | 22.53 | 6.17 |
 | 大悪手 | 7 | 14.3% | 28.6% | 27.32 | 29.17 | 0.64 |
 
