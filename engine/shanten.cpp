@@ -1,6 +1,7 @@
 #include "shanten.h"
 
 #include <algorithm>
+#include <utility>
 
 namespace sanma {
 
@@ -188,14 +189,98 @@ std::vector<DiscardEval> evaluateDiscards(const Counts& c) {
     return out;
 }
 
+namespace {
+
+// Ukeire total of a 3n+1 hand whose shanten is already known.
+// Exactly equivalent to ukeireTotal(c) when base == shanten(c), but
+// avoids recomputing shanten(c) and skips the standard-form search
+// for tiles that cannot possibly improve the standard form.
+int ukeireTotalKnownBase(const Counts& c, int base) {
+    int total = 0;
+    Counts w = c;
+    for (int t = 0; t < kTileTypes; ++t) {
+        if (w[t] >= 4) continue;
+        // A tile absent from the hand with no same-suit tile within
+        // two ranks (or an absent honor) can only float: adding it
+        // leaves shantenStandard unchanged. Since
+        // shantenStandard(c) >= base, such a tile improves the hand
+        // only via chiitoi/kokushi -- cheap closed forms, no DFS.
+        bool isolated = false;
+        if (w[t] == 0) {
+            if (t >= 27) {
+                isolated = true;
+            } else {
+                const int num = t % 9;
+                isolated = true;
+                for (int d = -2; d <= 2 && isolated; ++d) {
+                    if (d == 0) continue;
+                    const int n = num + d;
+                    if (n >= 0 && n <= 8 && w[t + d] > 0) isolated = false;
+                }
+            }
+        }
+        w[t]++;
+        const bool improves =
+            isolated ? (std::min(shantenChiitoi(w), shantenKokushi(w)) < base)
+                     : (shanten(w) < base);
+        if (improves) total += 4 - c[t];
+        w[t]--;
+    }
+    return total;
+}
+
+// Canonical form under honor permutation: all three shanten forms
+// and the ukeire total are invariant to permuting the seven honors,
+// so after-hands whose counts differ only in the honor segment
+// (sorted descending here) share the same ukeire total.
+Counts canonicalHonors(Counts c) {
+    std::sort(c.begin() + 27, c.end(),
+              [](int a, int b) { return a > b; });
+    return c;
+}
+
+} // namespace
+
 int bestDiscard(const Counts& c) {
-    int best = -1, bestShanten = 99, bestUkeire = -1;
-    for (const auto& e : evaluateDiscards(c)) {
-        if (e.shanten < bestShanten ||
-            (e.shanten == bestShanten && e.ukeire > bestUkeire)) {
-            best = e.tile;
-            bestShanten = e.shanten;
-            bestUkeire = e.ukeire;
+    // Two passes. Pass 1 computes only the post-discard shanten of
+    // every candidate (one shanten call each) and finds the minimum.
+    // Pass 2 computes the ukeire total only for discards achieving
+    // that minimum; the old implementation paid a full ukeire
+    // computation (~34 shanten calls) for every discard.
+    std::array<int, kTileTypes> afterShanten;
+    afterShanten.fill(-1);
+    int minShanten = 99;
+    Counts w = c;
+    for (int i = 0; i < kTileTypes; ++i) {
+        if (w[i] == 0) continue;
+        w[i]--;
+        afterShanten[i] = shanten(w);
+        minShanten = std::min(minShanten, afterShanten[i]);
+        w[i]++;
+    }
+    if (minShanten == 99) return -1; // no tiles
+
+    int best = -1, bestUkeire = -1;
+    std::vector<std::pair<Counts, int>> ukeireCache; // canonical -> total
+    for (int i = 0; i < kTileTypes; ++i) {
+        if (afterShanten[i] != minShanten) continue;
+        w[i]--;
+        const Counts key = canonicalHonors(w);
+        int u = -1;
+        for (const auto& kv : ukeireCache) {
+            if (kv.first == key) {
+                u = kv.second;
+                break;
+            }
+        }
+        if (u < 0) {
+            u = ukeireTotalKnownBase(w, minShanten);
+            ukeireCache.push_back({key, u});
+        }
+        w[i]++;
+        if (u > bestUkeire) { // strict: lowest tile index wins ties
+            bestUkeire = u;
+            best = i;
         }
     }
     return best;
