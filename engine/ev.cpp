@@ -418,6 +418,30 @@ private:
 
     int ukeireFast(const Counts& c) { return ukeireFastImpl(c); }
 
+    // Survival discount for one passed turn (consult Q4).
+    double gammaEff() const {
+        return ctx_.opponentPressure ? params_.gammaPressure
+                                      : params_.gamma;
+    }
+
+    // Closed-form value of a locked hand with per-turn aggregate
+    // (a, q) over `turns` draws: E = a + gamma*(1-q) * E(turns-1)
+    // unrolls to a * (1 - r^T) / (1 - r) with r = gamma * (1 - q),
+    // and P(win) = q * (1 - r^T) / (1 - r). At gamma == 1 this is
+    // algebraically a * (1 - (1-q)^T) / q; the gamma == 1 case keeps
+    // the exact pre-gamma expression so results stay bit-identical.
+    EvPair closedForm(double a, double q, int turns) const {
+        if (turns <= 0 || q <= 0.0) return {};
+        const double g = gammaEff();
+        if (g == 1.0) {
+            const double wp = 1.0 - std::pow(1.0 - q, turns);
+            return {a * (wp / q), wp};
+        }
+        const double r = g * (1.0 - q);
+        const double geom = (1.0 - std::pow(r, turns)) / (1.0 - r);
+        return {a * geom, q * geom};
+    }
+
     // Cheap keep-score for the internal Top-K ranking (consult
     // Q2-2): ukeire dominates (x100), with bonuses for holding dora
     // tiles and yakuhai pairs/triplets, so the pruning does not
@@ -483,8 +507,64 @@ private:
         return s;
     }
 
+    // Ron score of (hand13 + winTile), or -1 when it has no yaku on
+    // a ron. Mirrors computeWinScore with tsumo = false; the riichi
+    // han-shift interpolation likewise uses ron payments. Honba is
+    // NOT included: ScoreContext has no honba field (see README).
+    double winScoreRon(const Counts& hand13, int winTile) {
+        const HandKey key = packHand(hand13) * 64 + winTile;
+        auto it = winRonCache_.find(key);
+        if (it != winRonCache_.end()) return it->second;
+        double s = computeWinScoreRon(hand13, winTile);
+        winRonCache_.emplace(key, s);
+        return s;
+    }
+
+    double computeWinScoreRon(const Counts& hand13, int winTile) {
+        ScoreContext sc;
+        sc.seatWind = ctx_.seatWind;
+        sc.roundWind = ctx_.roundWind;
+        sc.tsumo = false;
+        sc.riichi = ctx_.riichi ? 1 : 0;
+        sc.doraIndicators = ctx_.doraIndicators;
+        sc.nukidora = ctx_.nukidora;
+        sc.redFives = ctx_.redFives;
+        ScoreResult r = scoreHand(hand13, {}, winTile, sc);
+        if (!r.win) return -1.0;
+        double s = r.totalPoints;
+        if (ctx_.riichi && r.yakuman == 0) {
+            double x = params_.ippatsuProb + params_.uraDoraExpected;
+            int add = static_cast<int>(std::floor(x));
+            double frac = x - add;
+            int h0 = std::min(r.han + add, 13);
+            int h1 = std::min(r.han + add + 1, 13);
+            double p0 = paymentsFor(h0, r.fu, dealer_, false, 0).total;
+            double p1 = paymentsFor(h1, r.fu, dealer_, false, 0).total;
+            s = (1.0 - frac) * p0 + frac * p1;
+        }
+        return s;
+    }
+
+    // How readily a tile type is discarded by the opponents
+    // (consult Q5): dora tiles and the red-five-carrying types are
+    // held onto, terminals/honors are cut early.
+    double tileOutFactor(int t) const {
+        for (int ind : ctx_.doraIndicators)
+            if (nextDoraTile(ind) == t) return params_.ronFactorDora;
+        if (t == 13 || t == 22) // 5p / 5s types carry the red fives
+            return params_.ronFactorDora;
+        if (t >= 27) return params_.ronFactorTerminalHonor;
+        const int rank = t % 9 + 1;
+        if (rank == 1 || rank == 9) return params_.ronFactorTerminalHonor;
+        if (rank == 2 || rank == 8) return params_.ronFactorEdge;
+        return params_.ronFactorMiddle;
+    }
+
     // Per-draw win aggregate for a locked/tenpai hand: a = expected
-    // score contribution of one draw, q = P(win on one draw). The
+    // score contribution of one round, q = P(win in one round). A
+    // "round" is our draw (tsumo part) plus, when the ron model is
+    // on and we are not furiten, the two opponents' discards after
+    // it (ron part, conditioned on the draw not winning). The
     // hand never changes in this regime (the draw pool is recomputed
     // from the unchanged hand each turn), so both are constant
     // across turns and the aggregate is cached per hand.
@@ -506,16 +586,47 @@ private:
             total += rem[t];
         }
         if (total > 0) {
+            // Ron part (consult Q5): per winning tile, the chance
+            // that one of the two opponents discards it during the
+            // round after our draw. Accumulated raw and combined
+            // with the tsumo part below, conditioned on our own
+            // draw not winning first, so nothing double-counts.
+            const bool ronOn = params_.ronModel && !ctx_.furiten;
+            const double alpha = ctx_.riichi ? params_.ronAlphaRiichi
+                                              : params_.ronAlpha;
+            double rawARon = 0.0, rawQRon = 0.0;
             for (int t = 0; t < kTileTypes; ++t) {
                 if (rem[t] == 0) continue;
                 Counts h14 = hand;
                 h14[t]++;
                 if (shantenOf(h14) != -1) continue;
                 double sc = winScore(hand, t);
-                if (sc < 0) continue;
-                const double p = static_cast<double>(rem[t]) / total;
-                a += p * sc;
-                q += p;
+                if (sc >= 0) {
+                    const double p = static_cast<double>(rem[t]) / total;
+                    a += p * sc;
+                    q += p;
+                }
+                if (ronOn) {
+                    double scr = winScoreRon(hand, t);
+                    if (scr >= 0) {
+                        const double pr =
+                            std::min(params_.ronTileCap,
+                                     rem[t] * alpha * tileOutFactor(t));
+                        rawQRon += pr;
+                        rawARon += pr * scr;
+                    }
+                }
+            }
+            if (ronOn && rawQRon > 0.0) {
+                const double scale =
+                    rawQRon > params_.ronTotalCap
+                        ? params_.ronTotalCap / rawQRon
+                        : 1.0;
+                const double qRon = rawQRon * scale;
+                const double aRon = rawARon * scale;
+                const double miss = 1.0 - q; // tsumo did not win
+                a += miss * aRon;
+                q += miss * qRon;
             }
         }
         winAggCache_.emplace(key, std::make_pair(a, q));
@@ -583,6 +694,7 @@ private:
             total += rem[t];
         }
         if (total <= 0) return false;
+        const double g = gammaEff(); // discount for the passing turn
         const EvPair stay = value(hand, turns - 1);
         EvPair acc{};
         double selfMass = 0.0;
@@ -609,9 +721,7 @@ private:
                 double a1, q1;
                 winAggregate(opts[oi].target, a1, q1);
                 if (q1 > 0.0) {
-                    const double wp1 =
-                        1.0 - std::pow(1.0 - q1, turns - 1);
-                    const EvPair tv{a1 * (wp1 / q1), wp1};
+                    const EvPair tv = closedForm(a1, q1, turns - 1);
                     if (tv.ev > best.ev ||
                         (tv.ev == best.ev && tv.wp > best.wp))
                         best = tv;
@@ -620,15 +730,15 @@ private:
                 ++oi;
             }
             if (has) {
-                acc.ev += p * best.ev;
-                acc.wp += p * best.wp;
+                acc.ev += p * g * best.ev;
+                acc.wp += p * g * best.wp;
             } else {
                 selfMass += p;
             }
         }
         if (selfMass > 0.0) {
-            acc.ev += selfMass * stay.ev;
-            acc.wp += selfMass * stay.wp;
+            acc.ev += selfMass * g * stay.ev;
+            acc.wp += selfMass * g * stay.wp;
         }
         out = acc;
         return true;
@@ -645,8 +755,9 @@ private:
             // Riichi-locked or tenpai: only a winning draw changes
             // anything; every other draw is tsumogiri. With (a, q)
             // constant across turns, the per-turn recursion
-            // E = a + (1-q) * E(turns-1) unrolls to the closed form
-            // P(win within T) = 1-(1-q)^T, E = a * P / q. No
+            // E = a + gamma*(1-q) * E(turns-1) unrolls to the closed
+            // form in closedForm() (at gamma == 1 the familiar
+            // P(win within T) = 1-(1-q)^T, E = a * P / q). No
             // recursion, no memo entries for this branch.
             // Exception: a non-riichi tenpai hand with turns >= 2
             // first tries one sideways step (a draw swapped into a
@@ -658,9 +769,7 @@ private:
                 EvPair side;
                 if (tenpaiExpand(hand, turns, a, q, side)) return side;
             }
-            if (q <= 0.0) return {};
-            const double wp = 1.0 - std::pow(1.0 - q, turns);
-            return {a * (wp / q), wp};
+            return closedForm(a, q, turns);
         }
         int rem[kTileTypes];
         int total = 0;
@@ -757,13 +866,16 @@ private:
                     best = v;
             }
             if (best.ev < 0.0) best = {}; // unreachable, defensive
-            out.ev += p * best.ev;
-            out.wp += p * best.wp;
+            // The branch value sits one turn in the future: the
+            // opponents get their actions first, and the kyoku may
+            // end there (survival discount gamma).
+            out.ev += p * gammaEff() * best.ev;
+            out.wp += p * gammaEff() * best.wp;
         }
         if (selfMass > 0.0) {
             EvPair self = value(hand, turns - 1);
-            out.ev += selfMass * self.ev;
-            out.wp += selfMass * self.wp;
+            out.ev += selfMass * gammaEff() * self.ev;
+            out.wp += selfMass * gammaEff() * self.wp;
         }
         return out;
     }
@@ -774,6 +886,7 @@ private:
     bool dealer_ = false;
     FlatEvCache memo_;
     std::unordered_map<HandKey, double, KeyHash> winCache_;
+    std::unordered_map<HandKey, double, KeyHash> winRonCache_;
     std::unordered_map<HandKey, std::pair<double, double>, KeyHash>
         winAggCache_;
     std::unordered_map<HandKey, std::vector<SwapOption>, KeyHash>
@@ -822,6 +935,7 @@ namespace {
 // shanten + tierHighSlack, which always leaves room to reach tenpai
 // and win once.
 int tierTurns(int rootShanten, int turns, const EvParams& params) {
+    if (!params.tierCapsEnabled) return turns;
     if (rootShanten == 1) return std::min(turns, params.tierCapShanten1);
     if (rootShanten == 2) return std::min(turns, params.tierCapShanten2);
     if (rootShanten >= 3)
@@ -873,7 +987,7 @@ std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,
     // state space, while the root has at most 14 discards. When no
     // back candidate qualifies, behavior is exactly as before.
     bool anyBack = false;
-    if (minSh <= 1 && turns >= minSh + 4) {
+    if (params.enableShantenBack && minSh <= 1 && turns >= minSh + 4) {
         bool isDora[kTileTypes] = {};
         for (int ind : ctx.doraIndicators) isDora[nextDoraTile(ind)] = true;
         int bestMinUkeire = -1;

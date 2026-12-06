@@ -32,6 +32,15 @@ build/agreement: engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/shante
 agreement: build/agreement
 	./build/agreement ../gokujan tools/agreement-results.md
 
+# Regret of the shipped approximations vs exact EV; not built by default.
+# Run: ./build/regret ../gokujan tools/regret-results.md
+build/regret: engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/shanten.h engine/score.h engine/ev.h tools/regret.cpp third_party/nlohmann/json.hpp
+	mkdir -p build
+	$(CXX) $(CXXFLAGS) -Iengine -Ithird_party engine/shanten.cpp engine/score.cpp engine/ev.cpp tools/regret.cpp -o $@
+
+regret: build/regret
+	./build/regret ../gokujan tools/regret-results.md
+
 test: build/test_shanten build/test_score build/test_ev
 	./build/test_shanten
 	./build/test_score
@@ -56,4 +65,4 @@ build/bench_ev: bench/bench_ev.cpp engine/shanten.cpp engine/score.cpp engine/ev
 clean:
 	rm -rf build
 
-.PHONY: all test smoke bottest bench benchev clean
+.PHONY: all test smoke bottest bench benchev agreement regret clean

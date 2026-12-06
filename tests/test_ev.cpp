@@ -49,12 +49,24 @@ double elapsedMs(std::chrono::steady_clock::time_point a,
     return std::chrono::duration<double, std::milli>(b - a).count();
 }
 
+// Pre-batch-B behavior: survival discount off, ron model off. The
+// analytic / ordering tests below were derived against this model,
+// so they run with it explicitly; batch B features have their own
+// tests further down.
+sanma::EvParams neutralParams() {
+    sanma::EvParams p;
+    p.gamma = 1.0;
+    p.gammaPressure = 1.0;
+    p.ronModel = false;
+    return p;
+}
+
 } // namespace
 
 int main() {
     using namespace sanma;
     const Counts zero{}; // no visible tiles
-    const EvParams params;
+    const EvParams params = neutralParams();
 
     // ---- Analytic tenpai (tanki) case ---------------------------------
     // Hand: 111p 222p 333s 444s + 5p (tanki). Tsumo on 5p completes
@@ -263,12 +275,114 @@ int main() {
         }
     }
 
+    // ---- Gamma: closed form on the analytic tanki hand -------------
+    // Same fixture as the analytic test (q = 3/4 per draw, a = 36000).
+    // With gamma = 0.92 the per-turn continuation is
+    // r = gamma * (1 - q) = 0.23, so EV(T) = a * (1 - r^T) / (1 - r)
+    // and P(win) = q * (1 - r^T) / (1 - r).
+    {
+        Counts h = hand({"1p", "1p", "1p", "2p", "2p", "2p", "3s", "3s",
+                         "3s", "4s", "4s", "4s", "5p"});
+        Counts vis{};
+        for (int t = 0; t < kTileTypes; ++t) vis[t] = 4 - h[t];
+        vis[tileIndex("5p")] = 0;
+        vis[kNorth] = 3;
+        EvParams gp = neutralParams();
+        gp.gamma = 0.92;
+        const double r = 0.92 * 0.25;
+        const double geom = (1.0 - std::pow(r, 4)) / (1.0 - r);
+        EvResult g4 = evaluateHand(h, vis, ctx(false), gp, 4);
+        check("gamma tanki T=4 ev", near(g4.ev, 36000.0 * geom, 0.01),
+              "got " + std::to_string(g4.ev) + " want " +
+                  std::to_string(36000.0 * geom));
+        check("gamma tanki T=4 wp", near(g4.winProb, 0.75 * geom, 1e-9),
+              "got " + std::to_string(g4.winProb));
+        // gamma = 1 reproduces the pre-gamma value (the neutral
+        // analytic test above checks the same constant).
+        EvResult g1 = evaluateHand(h, vis, ctx(false), params, 4);
+        check("gamma=1 tanki ev is pre-gamma value",
+              near(g1.ev, 47812.5, 0.01), "got " + std::to_string(g1.ev));
+    }
+
+    // ---- Gamma strictly lowers a recursive (1-shanten) value -------
+    {
+        Counts wide = hand({"3p", "4p", "5p", "6p", "7p", "8p", "2s",
+                            "3s", "4s", "6s", "7s", "9s", "E"});
+        EvParams gp = neutralParams();
+        gp.gamma = 0.92;
+        EvResult v1 = evaluateHand(wide, zero, ctx(false), params, 8);
+        EvResult vg = evaluateHand(wide, zero, ctx(false), gp, 8);
+        check("gamma<1 lowers 1-shanten ev", vg.ev < v1.ev,
+              std::to_string(vg.ev) + " vs " + std::to_string(v1.ev));
+        check("gamma<1 lowers 1-shanten wp", vg.winProb < v1.winProb,
+              std::to_string(vg.winProb) + " vs " +
+                  std::to_string(v1.winProb));
+        // Opponent pressure selects gammaPressure (here set lower).
+        EvParams pp = neutralParams();
+        pp.gamma = 0.92;
+        pp.gammaPressure = 0.80;
+        EvContext pc = ctx(false);
+        pc.opponentPressure = true;
+        EvResult vp = evaluateHand(wide, zero, pc, pp, 8);
+        check("gammaPressure < gamma lowers ev further", vp.ev < vg.ev,
+              std::to_string(vp.ev) + " vs " + std::to_string(vg.ev));
+    }
+
+    // ---- Ron model on a dama pinfu ryanmen tenpai ------------------
+    // Hand A again (waits 5s/8s). gamma = 1 throughout so only the
+    // ron model moves the numbers.
+    {
+        Counts hA = hand({"2p", "3p", "4p", "5p", "6p", "7p", "3s", "4s",
+                          "5s", "6s", "7s", "9s", "9s"});
+        EvParams off = neutralParams(); // gamma=1, ron off
+        EvParams on = neutralParams();
+        on.ronModel = true;
+        EvResult vOff = evaluateHand(hA, zero, ctx(false), off, 8);
+        EvResult vOn = evaluateHand(hA, zero, ctx(false), on, 8);
+        check("ron model raises dama tenpai ev", vOn.ev > vOff.ev,
+              std::to_string(vOn.ev) + " vs " + std::to_string(vOff.ev));
+        check("ron model raises dama tenpai wp", vOn.winProb > vOff.winProb,
+              std::to_string(vOn.winProb) + " vs " +
+                  std::to_string(vOff.winProb));
+        // Furiten: the ron part must vanish, leaving the ron-off
+        // values untouched.
+        EvContext fc = ctx(false);
+        fc.furiten = true;
+        EvResult vFur = evaluateHand(hA, zero, fc, on, 8);
+        check("furiten cancels the ron part (ev)",
+              near(vFur.ev, vOff.ev, 1e-9),
+              std::to_string(vFur.ev) + " vs " + std::to_string(vOff.ev));
+        check("furiten cancels the ron part (wp)",
+              near(vFur.winProb, vOff.winProb, 1e-9),
+              std::to_string(vFur.winProb) + " vs " +
+                  std::to_string(vOff.winProb));
+        // Riichi: opponents discard into us less (alphaRiichi <
+        // alpha), so the ron *probability* delta is smaller than
+        // dama's for the same wait. (The ron EV delta is NOT
+        // smaller: riichi ron scores carry the riichi han and the
+        // ippatsu/ura shift, which outweighs the halved alpha.)
+        EvContext rc = ctx(false);
+        rc.riichi = true;
+        EvResult rOff = evaluateHand(hA, zero, rc, off, 8);
+        EvResult rOn = evaluateHand(hA, zero, rc, on, 8);
+        const double dDama = vOn.winProb - vOff.winProb;
+        const double dRiichi = rOn.winProb - rOff.winProb;
+        check("ron wp delta positive in riichi mode", dRiichi > 0.0,
+              "delta " + std::to_string(dRiichi));
+        check("ron wp delta smaller in riichi mode", dRiichi < dDama,
+              std::to_string(dRiichi) + " vs " + std::to_string(dDama));
+        check("ron ev delta positive in riichi mode",
+              rOn.ev - rOff.ev > 0.0,
+              "delta " + std::to_string(rOn.ev - rOff.ev));
+    }
+
     // ---- Timing (printed, not asserted) -------------------------------
     {
+        const EvParams defParams; // shipped defaults (gamma, ron on)
         Counts shanten1 = hand({"3p", "4p", "5p", "6p", "7p", "8p", "2s",
                                 "3s", "4s", "6s", "7s", "9s", "E", "1m"});
         auto t0 = std::chrono::steady_clock::now();
-        auto r = evaluateDiscardsEv(shanten1, zero, ctx(false), params, 10);
+        auto r = evaluateDiscardsEv(shanten1, zero, ctx(false), defParams, 10);
         auto t1 = std::chrono::steady_clock::now();
         std::cout << "TIME 1-shanten 14 tiles, T=10, all discards: "
                   << elapsedMs(t0, t1) << " ms (top ev " << r.front().ev
@@ -276,7 +390,7 @@ int main() {
         Counts tenpai = hand({"2p", "3p", "4p", "5p", "6p", "7p", "3s",
                               "4s", "5s", "6s", "7s", "9s", "9s", "1m"});
         t0 = std::chrono::steady_clock::now();
-        auto r2 = evaluateDiscardsEv(tenpai, zero, ctx(false), params, 10);
+        auto r2 = evaluateDiscardsEv(tenpai, zero, ctx(false), defParams, 10);
         t1 = std::chrono::steady_clock::now();
         std::cout << "TIME tenpai 14 tiles, T=10, all discards: "
                   << elapsedMs(t0, t1) << " ms (top ev " << r2.front().ev

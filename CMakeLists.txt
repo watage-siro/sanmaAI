@@ -35,6 +35,11 @@ add_executable(agreement EXCLUDE_FROM_ALL tools/agreement.cpp)
 target_link_libraries(agreement PRIVATE engine)
 target_include_directories(agreement PRIVATE third_party)
 
+# Regret of the shipped approximations vs exact EV; not built by default.
+add_executable(regret EXCLUDE_FROM_ALL tools/regret.cpp)
+target_link_libraries(regret PRIVATE engine)
+target_include_directories(regret PRIVATE third_party)
+
 enable_testing()
 add_test(NAME shanten COMMAND test_shanten)
 add_test(NAME score COMMAND test_score)

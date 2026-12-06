@@ -49,6 +49,47 @@ struct EvParams {
     // (128-bit key + two doubles). Evictions only cost recomputation;
     // results stay exact for a fixed (visible, ctx, params).
     int cachePow2 = 21;
+
+    // Survival discount gamma (Phase 2 batch B; consult Q4): the
+    // probability that one of our turns passes without an opponent
+    // ending the kyoku (their tsumo / ron on each other / etc.).
+    // Applied to every transition that moves to turns-1 (recursive
+    // branches, the self loop, and the tenpai closed form via
+    // r = gamma * (1 - q)); wins scored on the current draw are NOT
+    // discounted. gamma = 1 disables it and reproduces the previous
+    // values bit-for-bit. EvContext::opponentPressure selects
+    // gammaPressure instead of gamma.
+    double gamma = 0.92;
+    double gammaPressure = 0.85;
+
+    // Ron-win model (Phase 2 batch B; consult Q5): inside the
+    // tenpai closed form only (DP states stay tsumo-only; tenpai
+    // values reached inside the DP pick ron up through value()),
+    // each winning tile also carries a per-round ron chance: the
+    // two opponents together discard a specific remaining copy with
+    // probability ~ ronAlpha * tileOutFactor(tile) per copy, capped
+    // per tile (ronTileCap) and in total (ronTotalCap). Ron chances
+    // are conditioned on not winning by tsumo on our own draw first
+    // (q = qT + (1 - qT) * qR), so tsumo and ron never double-count.
+    // ronModel = false (or ronAlpha = ronAlphaRiichi = 0)
+    // reproduces the previous values exactly. Ron scores are
+    // computed WITHOUT honba: ScoreContext has no honba field.
+    bool ronModel = true;
+    double ronAlpha = 0.055;       // per copy per round, dama/open
+    double ronAlphaRiichi = 0.028; // per copy per round, we riichi
+    double ronFactorTerminalHonor = 1.30; // 1/9 and honors
+    double ronFactorEdge = 1.10;          // 2 / 8
+    double ronFactorMiddle = 0.85;        // 3..7
+    double ronFactorDora = 0.60; // dora tiles and the 5p/5s types
+    double ronTileCap = 0.18;    // per winning tile per round
+    double ronTotalCap = 0.45;   // summed ron probability cap
+
+    // Root shanten-back in evaluateDiscardsEv (batch A); disable to
+    // evaluate only the plain per-discard values.
+    bool enableShantenBack = true;
+    // Root tier caps on T (above); disable to always use the full
+    // requested horizon.
+    bool tierCapsEnabled = true;
 };
 
 struct EvContext {
@@ -61,10 +102,16 @@ struct EvContext {
     // discard) riichi-locked: tsumogiri only, wins scored with
     // riichi + ippatsu/ura expectation (EvParams).
     bool riichi = false;
+    // We are furiten for the evaluated hand's waits: the ron part
+    // of the tenpai closed form is skipped (tsumo is unaffected).
+    bool furiten = false;
+    // An opponent has declared riichi or has >= 2 open melds:
+    // selects EvParams::gammaPressure over EvParams::gamma.
+    bool opponentPressure = false;
 };
 
 struct EvResult {
-    double ev = 0.0;      // expected points won by tsumo within T draws
+    double ev = 0.0;      // expected points won within T draws
     double winProb = 0.0; // probability of winning within T draws
 };
 
@@ -92,7 +139,10 @@ struct EvStats {
 int shantenFast(const Counts& c);
 
 // Value of a 3n+1 (waiting) hand over the next `turns` own draws
-// (subject to the EvParams tier cap for the hand's shanten).
+// (subject to the EvParams tier cap for the hand's shanten, unless
+// tierCapsEnabled is false). Tenpai values include ron wins when
+// EvParams::ronModel is on, and all values are discounted by the
+// survival factor EvParams::gamma per turn passed.
 // `visible` counts tiles known to be unavailable (pond, indicators).
 EvResult evaluateHand(const Counts& hand, const Counts& visible,
                       const EvContext& ctx, const EvParams& params,

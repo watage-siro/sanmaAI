@@ -65,6 +65,8 @@ struct Bot {
     bool pendingRinshan = false;       // next tsumo is a dead-wall draw
     bool tempFuriten = false;          // passed a winning tile, until next draw
     bool riichiFuriten = false;        // passed a winning tile while riichi
+    bool oppRiichi[3] = {};            // opponents' riichi (pressure)
+    int oppMelds[3] = {};              // opponents' open meld counts
     int ownDahaiCount = 0;
     int ownDrawCount = 0;
     bool firstTurnClean = true;        // no calls yet this kyoku
@@ -95,6 +97,13 @@ struct Bot {
         c.doraIndicators = doraIndicators;
         c.nukidora = kita;
         c.redFives = redFivesInHand();
+        // Global part of furiten (the per-wait own-discard part is
+        // refined per candidate hand in the riichi comparison).
+        c.furiten = tempFuriten || riichiFuriten;
+        c.opponentPressure = false;
+        for (int p = 0; p < 3; ++p)
+            if (p != id && (oppRiichi[p] || oppMelds[p] >= 2))
+                c.opponentPressure = true;
         return c;
     }
 
@@ -216,9 +225,18 @@ struct Bot {
                 if (shanten(after) != 0) continue;
                 Counts visAfter = visible;
                 visAfter[e.tile]++;
+                // Furiten is defined over this candidate hand's
+                // waits (plus the discarded tile itself, which we
+                // could not ron after discarding it either).
+                EvContext hctx = ectx;
+                std::vector<int> waits = winningTiles(after);
+                hctx.furiten =
+                    isFuriten(waits) ||
+                    std::find(waits.begin(), waits.end(), e.tile) !=
+                        waits.end();
                 try {
-                    EvResult dama = evaluateHand(after, visAfter, ectx, params, turns);
-                    EvContext rctx = ectx;
+                    EvResult dama = evaluateHand(after, visAfter, hctx, params, turns);
+                    EvContext rctx = hctx;
                     rctx.riichi = true;
                     EvResult ri = evaluateHand(after, visAfter, rctx, params, turns);
                     if (ri.ev > dama.ev && (bestReachTile < 0 || ri.ev > bestReachEv)) {
@@ -359,6 +377,7 @@ struct Bot {
             wallLeft = 55;
             pendingRinshan = false;
             tempFuriten = riichiFuriten = false;
+            for (int p = 0; p < 3; ++p) oppRiichi[p] = false, oppMelds[p] = 0;
             ownDahaiCount = ownDrawCount = 0;
             firstTurnClean = true;
             daburi = false;
@@ -392,6 +411,7 @@ struct Bot {
             }
         } else if (type == "reach") {
             if (actor == id) riichiDeclared = true;
+            else if (actor >= 0 && actor < 3) oppRiichi[actor] = true;
         } else if (type == "reach_accepted") {
             if (actor == id) riichi = true;
         } else if (type == "nukidora") {
@@ -406,11 +426,13 @@ struct Bot {
             addVisible(ev.value("pai", ""));
             if (ev.contains("consumed"))
                 for (const auto& t : ev["consumed"]) addVisible(t.get<std::string>());
+            if (actor >= 0 && actor < 3 && actor != id) oppMelds[actor]++;
             firstTurnClean = false;
         } else if (type == "daiminkan") {
             addVisible(ev.value("pai", ""));
             if (ev.contains("consumed"))
                 for (const auto& t : ev["consumed"]) addVisible(t.get<std::string>());
+            if (actor >= 0 && actor < 3 && actor != id) oppMelds[actor]++;
             pendingRinshan = true;
             firstTurnClean = false;
         } else if (type == "ankan") {
