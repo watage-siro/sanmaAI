@@ -334,6 +334,63 @@ private:
     size_t used_ = 0;
 };
 
+// Dora tile for an indicator tile, mirroring score.cpp's
+// doraTile() (standard cycle; the sanma manzu wraps 1m <-> 9m).
+int nextDoraTile(int ind) {
+    if (ind < 27) {
+        const int suit = ind / 9, num = ind % 9;
+        if (suit == 0 && num == 0) return 8; // 1m -> 9m
+        return suit * 9 + (num + 1) % 9;
+    }
+    if (ind < 31) return 27 + (ind - 27 + 1) % 4; // E->S->W->N->E
+    return 31 + (ind - 31 + 1) % 3;               // P->F->C->P
+}
+
+// ukeireTotal() equivalent via shantenFast (identical results on
+// 13-tile hands; the engine version is DFS-bound): total copies of
+// tiles whose draw lowers the hand's shanten (for a tenpai hand,
+// its winning tiles).
+int ukeireFastImpl(const Counts& c) {
+    const int base = shantenFast(c);
+    int total = 0;
+    Counts w = c;
+    for (int t = 0; t < kTileTypes; ++t) {
+        if (w[t] >= 4) continue;
+        w[t]++;
+        if (shantenFast(w) < base) total += 4 - c[t];
+        w[t]--;
+    }
+    return total;
+}
+
+// Root shanten-back gate (consult Q3): the hand left after a
+// shanten-back discard plausibly buys hand value -- a chiitoi line
+// (4+ pairs), a honitsu line (one suit + honors >= 9 tiles), or 2+
+// yakuhai pairs/triplets (dragons, seat wind, round wind).
+bool hasValuePotential(const Counts& h13, const EvContext& ctx) {
+    int pairs = 0;
+    int suitCount[3] = {0, 0, 0};
+    int honors = 0;
+    for (int t = 0; t < kTileTypes; ++t) {
+        if (h13[t] >= 2) ++pairs;
+        if (t < 27)
+            suitCount[t / 9] += h13[t];
+        else
+            honors += h13[t];
+    }
+    if (pairs >= 4) return true;
+    for (int s = 0; s < 3; ++s)
+        if (suitCount[s] + honors >= 9) return true;
+    const int cand[5] = {31, 32, 33, ctx.seatWind, ctx.roundWind};
+    int groups = 0;
+    for (int i = 0; i < 5; ++i) {
+        bool dup = false;
+        for (int j = 0; j < i; ++j) dup = dup || cand[j] == cand[i];
+        if (!dup && h13[cand[i]] >= 2) ++groups;
+    }
+    return groups >= 2;
+}
+
 class Evaluator {
 public:
     Evaluator(const Counts& visible, const EvContext& ctx,
@@ -359,19 +416,31 @@ public:
 private:
     int shantenOf(const Counts& c) { return shantenFast(c); }
 
-    // ukeireTotal() equivalent via shantenFast (identical results
-    // on 13-tile hands; the engine version is DFS-bound).
-    int ukeireFast(const Counts& c) {
-        const int base = shantenFast(c);
-        int total = 0;
-        Counts w = c;
-        for (int t = 0; t < kTileTypes; ++t) {
-            if (w[t] >= 4) continue;
-            w[t]++;
-            if (shantenFast(w) < base) total += 4 - c[t];
-            w[t]--;
+    int ukeireFast(const Counts& c) { return ukeireFastImpl(c); }
+
+    // Cheap keep-score for the internal Top-K ranking (consult
+    // Q2-2): ukeire dominates (x100), with bonuses for holding dora
+    // tiles and yakuhai pairs/triplets, so the pruning does not
+    // throw away exactly the discards a value-aware search would
+    // keep (discarding a dora or breaking a yakuhai pair was the
+    // Top-K attribution loss). Red fives cannot be counted here:
+    // Counts does not distinguish them (ctx.redFives is a count for
+    // the root hand, not per resulting hand).
+    int quickKeepScore(const Counts& h13, int uke) const {
+        int s = uke * 100;
+        for (int ind : ctx_.doraIndicators)
+            s += h13[nextDoraTile(ind)] * 35;
+        const int cand[5] = {31, 32, 33, ctx_.seatWind, ctx_.roundWind};
+        for (int i = 0; i < 5; ++i) {
+            bool dup = false;
+            for (int j = 0; j < i; ++j) dup = dup || cand[j] == cand[i];
+            if (dup) continue;
+            if (h13[cand[i]] >= 3)
+                s += 45;
+            else if (h13[cand[i]] == 2)
+                s += 25;
         }
-        return total;
+        return s;
     }
 
     // Tsumo score of (hand13 + winTile), or -1 when it has no yaku.
@@ -452,6 +521,119 @@ private:
         winAggCache_.emplace(key, std::make_pair(a, q));
     }
 
+    struct SwapOption {
+        int draw;      // drawn tile type enabling the swap
+        Counts target; // tenpai hand after the improving discard
+    };
+
+    // Improving sideways swaps of a tenpai hand: (draw, discard)
+    // pairs after which the hand is still tenpai with a strictly
+    // better win aggregate (more winning copies q, or a higher
+    // expected score a) than the current hand's -- e.g. breaking a
+    // shanpon into a ryanmen. The set is turns-independent, so it
+    // is cached per hand for the life of this evaluator.
+    const std::vector<SwapOption>& swapOptions(const Counts& hand,
+                                               double a0, double q0) {
+        const HandKey key = packHand(hand);
+        auto it = swapCache_.find(key);
+        if (it != swapCache_.end()) return it->second;
+        std::vector<SwapOption> opts;
+        Counts h14, h13;
+        for (int t = 0; t < kTileTypes; ++t) {
+            if (4 - hand[t] - visible_[t] <= 0) continue;
+            h14 = hand;
+            h14[t]++;
+            if (shantenOf(h14) == -1) continue; // winning draw
+            for (int d = 0; d < kTileTypes; ++d) {
+                if (h14[d] == 0 || d == t) continue; // d==t: tsumogiri
+                h13 = h14;
+                h13[d]--;
+                if (shantenOf(h13) != 0) continue;
+                double a1, q1;
+                winAggregate(h13, a1, q1);
+                if (a1 <= a0 && q1 <= q0) continue; // not an improvement
+                opts.push_back({t, h13});
+            }
+        }
+        return swapCache_.emplace(key, std::move(opts)).first->second;
+    }
+
+    // One sideways step at a tenpai hand (consult Q3): the closed
+    // form assumes every non-winning draw is tsumogiri'd, but after
+    // some draws a discard keeps tenpai with a better win aggregate.
+    // Expands one draw: winning draws score directly; a draw with
+    // swap options follows the best of (staying, the swapped hands
+    // valued as locked tenpai for the remaining turns -- one swap,
+    // then the closed form, per the consult's "one sideways step");
+    // all other draws fold into the self loop via the recursive
+    // stay value. Returns false when the hand has no improving swap
+    // at all, in which case the closed form is exactly this
+    // recursion unrolled (the swap set is turns-independent, so the
+    // stay value is then the closed form too). Only called for
+    // non-riichi tenpai with turns >= 2.
+    bool tenpaiExpand(const Counts& hand, int turns, double a0,
+                      double q0, EvPair& out) {
+        const std::vector<SwapOption>& opts = swapOptions(hand, a0, q0);
+        if (opts.empty()) return false;
+        int rem[kTileTypes];
+        int total = 0;
+        for (int t = 0; t < kTileTypes; ++t) {
+            rem[t] = 4 - hand[t] - visible_[t];
+            if (rem[t] < 0) rem[t] = 0;
+            total += rem[t];
+        }
+        if (total <= 0) return false;
+        const EvPair stay = value(hand, turns - 1);
+        EvPair acc{};
+        double selfMass = 0.0;
+        size_t oi = 0; // opts are grouped by draw, in draw order
+        Counts h14;
+        for (int t = 0; t < kTileTypes; ++t) {
+            if (rem[t] == 0) continue;
+            const double p = static_cast<double>(rem[t]) / total;
+            h14 = hand;
+            h14[t]++;
+            if (shantenOf(h14) == -1) {
+                const double sc = winScore(hand, t);
+                if (sc >= 0) {
+                    acc.ev += p * sc;
+                    acc.wp += p;
+                } else {
+                    selfMass += p; // completes without yaku
+                }
+                continue;
+            }
+            EvPair best = stay;
+            bool has = false;
+            while (oi < opts.size() && opts[oi].draw == t) {
+                double a1, q1;
+                winAggregate(opts[oi].target, a1, q1);
+                if (q1 > 0.0) {
+                    const double wp1 =
+                        1.0 - std::pow(1.0 - q1, turns - 1);
+                    const EvPair tv{a1 * (wp1 / q1), wp1};
+                    if (tv.ev > best.ev ||
+                        (tv.ev == best.ev && tv.wp > best.wp))
+                        best = tv;
+                }
+                has = true;
+                ++oi;
+            }
+            if (has) {
+                acc.ev += p * best.ev;
+                acc.wp += p * best.wp;
+            } else {
+                selfMass += p;
+            }
+        }
+        if (selfMass > 0.0) {
+            acc.ev += selfMass * stay.ev;
+            acc.wp += selfMass * stay.wp;
+        }
+        out = acc;
+        return true;
+    }
+
     EvPair compute(const Counts& hand, int turns) {
         const int s0 = shantenOf(hand);
         // Exact cutoff: winning needs the hand to reach tenpai (s0
@@ -466,8 +648,16 @@ private:
             // E = a + (1-q) * E(turns-1) unrolls to the closed form
             // P(win within T) = 1-(1-q)^T, E = a * P / q. No
             // recursion, no memo entries for this branch.
+            // Exception: a non-riichi tenpai hand with turns >= 2
+            // first tries one sideways step (a draw swapped into a
+            // better wait); when no improving swap exists the closed
+            // form applies unchanged.
             double a, q;
             winAggregate(hand, a, q);
+            if (s0 == 0 && !ctx_.riichi && turns >= 2) {
+                EvPair side;
+                if (tenpaiExpand(hand, turns, a, q, side)) return side;
+            }
             if (q <= 0.0) return {};
             const double wp = 1.0 - std::pow(1.0 - q, turns);
             return {a * (wp / q), wp};
@@ -534,23 +724,26 @@ private:
                 nCand > params_.topK) {
                 // Approximation (Top-K pruning): among the
                 // minimum-shanten discards, expand only the topK by
-                // ukeire of the resulting hand (ties: lower tile
-                // index). Bounds the branching factor at high
-                // shanten, where the DP state space explodes.
+                // keep-score (ukeire x100 + dora/yakuhai holding
+                // bonuses; ties by ukeire, then lower tile index).
+                // Bounds the branching factor at high shanten,
+                // where the DP state space explodes.
                 struct Ranked {
-                    int tile, uke;
+                    int tile, uke, keep;
                 };
                 Ranked ranked[kTileTypes];
                 for (int i = 0; i < nCand; ++i) {
                     h13 = h14;
                     h13[cand[i]]--;
-                    ranked[i] = {cand[i], ukeireFast(h13)};
+                    const int u = ukeireFast(h13);
+                    ranked[i] = {cand[i], u, quickKeepScore(h13, u)};
                 }
                 std::partial_sort(
                     ranked, ranked + params_.topK, ranked + nCand,
                     [](const Ranked& a, const Ranked& b) {
-                        return a.uke != b.uke ? a.uke > b.uke
-                                              : a.tile < b.tile;
+                        if (a.keep != b.keep) return a.keep > b.keep;
+                        if (a.uke != b.uke) return a.uke > b.uke;
+                        return a.tile < b.tile;
                     });
                 nCand = params_.topK;
                 for (int i = 0; i < nCand; ++i) cand[i] = ranked[i].tile;
@@ -583,6 +776,8 @@ private:
     std::unordered_map<HandKey, double, KeyHash> winCache_;
     std::unordered_map<HandKey, std::pair<double, double>, KeyHash>
         winAggCache_;
+    std::unordered_map<HandKey, std::vector<SwapOption>, KeyHash>
+        swapCache_;
 };
 
 } // namespace
@@ -591,14 +786,31 @@ int shantenFast(const Counts& c) {
     int total = 0;
     for (int v : c) total += v;
     if (total != 13 && total != 14) return shanten(c);
-    // Full-hand memo (pure function; shared across evaluations).
-    static std::unordered_map<HandKey, int, KeyHash> cache;
+    // Bounded full-hand memo (pure function; shared across
+    // evaluations). Direct-mapped with 2^18 entries: on a collision
+    // the new entry simply overwrites, and a lookup whose key does
+    // not match recomputes -- so a returned value is always the
+    // exact shanten; the memo only ever costs or saves time, never
+    // correctness. (The previous unbounded unordered_map grew past
+    // 2.6 GiB of RSS on wide high-shanten evaluations. The table
+    // computation underneath costs only ~2.5 us/call, so the memo
+    // earns its keep on repeated hands, but a modest bounded one is
+    // the right size: 2^18 x 32 B = 8 MiB.)
+    struct MemoEntry {
+        HandKey key;
+        int8_t value;
+        bool valid;
+    };
+    static MemoEntry memo[1 << 18];
     const HandKey key = packHand(c);
-    auto it = cache.find(key);
-    if (it != cache.end()) return it->second;
-    int s = std::min(
+    MemoEntry& slot =
+        memo[static_cast<size_t>(hash128(key)) & ((1 << 18) - 1)];
+    if (slot.valid && slot.key == key) return slot.value;
+    const int s = std::min(
         {fastStandard(c), shantenChiitoi(c), shantenKokushi(c)});
-    cache.emplace(key, s);
+    slot.key = key;
+    slot.value = static_cast<int8_t>(s);
+    slot.valid = true;
     return s;
 }
 
@@ -634,12 +846,60 @@ std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,
                                           const EvParams& params,
                                           int turns, EvStats* stats) {
     Evaluator ev(visible, ctx, params);
+    // Shanten of every resulting hand and the minimum over discards.
+    int sh13[kTileTypes];
+    int minSh = kTileTypes;
+    for (int d = 0; d < kTileTypes; ++d) {
+        sh13[d] = -1;
+        if (hand[d] == 0) continue;
+        Counts h13 = hand;
+        h13[d]--;
+        sh13[d] = shantenFast(h13);
+        if (sh13[d] < minSh) minSh = sh13[d];
+    }
+    // Root-only shanten-back (consult Q3): a discard landing at
+    // minSh + 1 also gets evaluated (it already was -- every discard
+    // is returned), but when at least one such discard plausibly
+    // buys wait width or hand value, BOTH the min-shanten group and
+    // the back group are compared at one fair horizon instead of
+    // their unequal tier caps: cmpTurns = min(turns, 9) for a
+    // 0-vs-1 comparison, min(turns, 6) for 1-vs-2 (with the tier
+    // caps at 9 / 6 the two groups then share the same effective
+    // horizon). A back candidate must not discard a dora tile, and
+    // must either widen the wait beyond the best min-shanten
+    // discard's ukeire or leave a hand with value potential
+    // (chiitoi / honitsu / yakuhai lines). The gate is root-only:
+    // inside the DP a shanten-back step would cycle and explode the
+    // state space, while the root has at most 14 discards. When no
+    // back candidate qualifies, behavior is exactly as before.
+    bool anyBack = false;
+    if (minSh <= 1 && turns >= minSh + 4) {
+        bool isDora[kTileTypes] = {};
+        for (int ind : ctx.doraIndicators) isDora[nextDoraTile(ind)] = true;
+        int bestMinUkeire = -1;
+        for (int d = 0; d < kTileTypes; ++d) {
+            if (sh13[d] != minSh) continue;
+            Counts h13 = hand;
+            h13[d]--;
+            bestMinUkeire = std::max(bestMinUkeire, ukeireFastImpl(h13));
+        }
+        for (int d = 0; d < kTileTypes && !anyBack; ++d) {
+            if (sh13[d] != minSh + 1 || isDora[d]) continue;
+            Counts h13 = hand;
+            h13[d]--;
+            anyBack = ukeireFastImpl(h13) > bestMinUkeire ||
+                      hasValuePotential(h13, ctx);
+        }
+    }
+    const int cmpTurns =
+        (minSh == 0) ? std::min(turns, 9) : std::min(turns, 6);
+    const int baseTurns = anyBack ? cmpTurns : turns;
     std::vector<DiscardEv> out;
     for (int d = 0; d < kTileTypes; ++d) {
         if (hand[d] == 0) continue;
         Counts h13 = hand;
         h13[d]--;
-        EvPair r = ev.value(h13, tierTurns(shantenFast(h13), turns, params));
+        EvPair r = ev.value(h13, tierTurns(sh13[d], baseTurns, params));
         out.push_back({d, r.ev, r.wp});
     }
     if (stats) ev.fillStats(*stats);

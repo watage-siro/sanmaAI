@@ -226,6 +226,43 @@ int main() {
               mismatches == 0, std::to_string(mismatches) + " mismatches");
     }
 
+    // ---- Tenpai sideways: shanpon -> ryanmen swap ----------------------
+    // Hand: 222p 345p 678p 5s5s 6s6s -- shanpon tenpai (tanyao),
+    // winning copies 5s x2 + 6s x2 out of a 123-tile pool. The pure
+    // closed form (every non-winning draw tsumogiri'd) is computed
+    // here from scoreHand; the evaluator must beat it, because
+    // drawing 4s (discard a 5s) or 7s (discard a 6s) swaps into a
+    // 6-copy wait (3s/6s resp. 5s/8s) for the remaining turns.
+    {
+        Counts h = hand({"2p", "2p", "2p", "3p", "4p", "5p", "6p",
+                         "7p", "8p", "5s", "5s", "6s", "6s"});
+        check("sideways fixture is tenpai", shanten(h) == 0);
+        ScoreContext sc;
+        sc.seatWind = 28;
+        sc.roundWind = 27;
+        sc.tsumo = true;
+        ScoreResult w5 = scoreHand(h, {}, tileIndex("5s"), sc);
+        ScoreResult w6 = scoreHand(h, {}, tileIndex("6s"), sc);
+        check("sideways fixture wins have yaku", w5.win && w6.win);
+        if (w5.win && w6.win) {
+            const double q0 = 4.0 / 123.0;
+            const double a0 = (2.0 * w5.totalPoints +
+                               2.0 * w6.totalPoints) / 123.0;
+            const int T = 6;
+            const double closedWp = 1.0 - std::pow(1.0 - q0, T);
+            const double closedEv = a0 * (closedWp / q0);
+            EvResult r = evaluateHand(h, zero, ctx(false), params, T);
+            check("tenpai sideways ev beats closed form",
+                  r.ev > closedEv * 1.02,
+                  "ev " + std::to_string(r.ev) + " vs closed " +
+                      std::to_string(closedEv));
+            check("tenpai sideways wp beats closed form",
+                  r.winProb > closedWp + 0.004,
+                  "wp " + std::to_string(r.winProb) + " vs closed " +
+                      std::to_string(closedWp));
+        }
+    }
+
     // ---- Timing (printed, not asserted) -------------------------------
     {
         Counts shanten1 = hand({"3p", "4p", "5p", "6p", "7p", "8p", "2s",

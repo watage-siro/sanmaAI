@@ -25,9 +25,10 @@ struct EvParams {
 
     // Discard-side Top-K pruning (approximation): inside the DP, at
     // states whose shanten is >= topKFromShanten, only the topK
-    // discards -- ranked by ukeire of the resulting hand, ties by
-    // lower tile index -- among those achieving the minimum shanten
-    // are expanded. topK <= 0 disables pruning.
+    // discards -- ranked by a keep-score (ukeire x100 plus dora /
+    // yakuhai holding bonuses), ties by ukeire then lower tile
+    // index -- among those achieving the minimum shanten are
+    // expanded. topK <= 0 disables pruning.
     int topK = 3;
     int topKFromShanten = 2;
 
@@ -37,8 +38,11 @@ struct EvParams {
     //   shanten 1:         T <= tierCapShanten1
     //   shanten 2:         T <= tierCapShanten2
     //   shanten >= 3:      T <= shanten + tierHighSlack (shallow DP)
-    int tierCapShanten1 = 8;
-    int tierCapShanten2 = 5;
+    // The 1-/2-shanten caps double as the fair comparison horizons
+    // for root shanten-back candidates (see evaluateDiscardsEv):
+    // 0-vs-1 compares at T <= 9, 1-vs-2 at T <= 6.
+    int tierCapShanten1 = 9;
+    int tierCapShanten2 = 6;
     int tierHighSlack = 2;
 
     // Bounded flat DP memo: 2^cachePow2 entries, ~32 B each
@@ -96,8 +100,13 @@ EvResult evaluateHand(const Counts& hand, const Counts& visible,
 
 // Value of every legal discard of a 3n+2 hand (the `turns` draws are
 // still ahead after the discard; each resulting hand is subject to
-// the EvParams tier cap for its own shanten). Sorted by ev desc,
-// then winProb desc, then tile index asc (deterministic).
+// the EvParams tier cap for its own shanten). Root-only shanten-back:
+// when a discard landing one shanten above the minimum plausibly
+// buys wait width or hand value (see the implementation), the
+// minimum-shanten group and the back group are compared at one fair
+// horizon (min(turns, 9) from tenpai, min(turns, 6) from 1-shanten)
+// instead of their unequal tier caps. Sorted by ev desc, then
+// winProb desc, then tile index asc (deterministic).
 std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,
                                           const Counts& visible,
                                           const EvContext& ctx,

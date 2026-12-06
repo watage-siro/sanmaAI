@@ -19,7 +19,7 @@ IMPORTANT: the dataset contains ONLY positions where the human disagreed with Ba
 | bot | agree with Baseline top | mean pi of pick |
 |---|---|---|
 | v0 (shanten/ukeire) | 31.4% (89/283) | 26.26 |
-| v1 (EV) | 27.6% (78/283) | 24.44 |
+| v1 (EV) | 29.0% (82/283) | 25.13 |
 | human (reference) | 0.0% (by construction) | 22.81 |
 
 ## Blunder positions only (悪手 + 大悪手, n=42)
@@ -27,15 +27,15 @@ IMPORTANT: the dataset contains ONLY positions where the human disagreed with Ba
 | bot | avoids the human's pick | matches Baseline top |
 |---|---|---|
 | v0 | 66.7% | 19.0% |
-| v1 | 66.7% | 23.8% |
+| v1 | 69.0% | 28.6% |
 
 ## By severity
 
 | severity | n | v0 top | v1 top | v0 mean pi | v1 mean pi | human mean pi |
 |---|---|---|---|---|---|---|
-| 微差 | 153 | 32.0% | 27.5% | 26.40 | 23.87 | 30.17 |
-| 緩手 | 88 | 36.4% | 29.5% | 27.77 | 25.80 | 18.41 |
-| 悪手 | 35 | 20.0% | 22.9% | 21.63 | 22.53 | 6.17 |
+| 微差 | 153 | 32.0% | 27.5% | 26.40 | 23.92 | 30.17 |
+| 緩手 | 88 | 36.4% | 31.8% | 27.77 | 26.57 | 18.41 |
+| 悪手 | 35 | 20.0% | 28.6% | 21.63 | 25.98 | 6.17 |
 | 大悪手 | 7 | 14.3% | 28.6% | 27.32 | 29.17 | 0.64 |
 
 ## Sanity check (recorded shanten vs engine)
@@ -47,13 +47,13 @@ Engine shanten of the 13-tile hand before the draw (tehai minus the tsumo tile) 
 - review 146e54b0338315b2 move 11 (南1局, turn 1, 大悪手): human & v1 pick W, Baseline top 9m
 - review 146e54b0338315b2 move 18 (南2局, turn 2, 悪手): human & v1 pick W, Baseline top 9m
 - review 22b403acfb96a3be move 1 (東1局, turn 4, 悪手): human & v1 pick 1s, Baseline top P
-- review 43617a737402d18d move 3 (東1局, turn 8, 悪手): human & v1 pick 4p, Baseline top 8p
 - review 51edce21829cfbb2 move 12 (東2局1本場, turn 8, 悪手): human & v1 pick 8s, Baseline top 4p
 - review 51edce21829cfbb2 move 24 (東3局, turn 11, 悪手): human & v1 pick 8p, Baseline top 2s
 - review 51edce21829cfbb2 move 33 (南1局2本場, turn 16, 悪手): human & v1 pick 3p, Baseline top 4s
 - review 51edce21829cfbb2 move 36 (南2局3本場, turn 17, 悪手): human & v1 pick 5p, Baseline top P
 - review 81ced4b28eb6de9c move 5 (東2局, turn 6, 大悪手): human & v1 pick 8s, Baseline top 7s
 - review 81ced4b28eb6de9c move 7 (東3局, turn 7, 大悪手): human & v1 pick 4p, Baseline top S
+- review e2c58f65615fb52d move 13 (東2局2本場, turn 7, 悪手): human & v1 pick 4p, Baseline top C
 
 ## Approximations
 
