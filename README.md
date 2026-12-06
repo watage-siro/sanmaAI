@@ -66,6 +66,17 @@ v0 の戦略（門前のみ・三麻）:
 `bot/smoke_input.jsonl` は start_game → start_kyoku（固定の13枚）→
 自摸 の短い列で、最後の行に対して bot が dahai を返す。
 
+## References
+
+- [Cryolite/nyanten](https://github.com/Cryolite/nyanten) — 高速向聴数
+  計算ライブラリ（MIT）。テーブル駆動方式の参考。
+- [nekobean/mahjong-cpp](https://github.com/nekobean/mahjong-cpp) —
+  向聴数・点数計算・期待値計算ライブラリ（GPLv3）。アルゴリズムと
+  テストデータの参考（コード・データの複製はしていない）。
+
+両ライブラリの調査結果・自前エンジンとの照合結果は
+[docs/references.md](docs/references.md) にまとめた。
+
 ## TODO / 簡略化している点
 
 - ロンのフリテン未チェック

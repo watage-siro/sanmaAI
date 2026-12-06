@@ -143,6 +143,55 @@ int main() {
                   !isRedFive("5s"));
     }
 
+    // --- reference cross-checks (see docs/references.md) -------------------
+    // Chiitoi with a four-of-a-kind: the quad counts as ONE pair and ONE
+    // kind (same formula as nyanten and mahjong-cpp: 6 - pairs + (7-kinds)).
+    // 14 tiles: pairs=6 (incl. the 1m quad), kinds=6 -> 6-6+(7-6) = 1.
+    check("chiitoi with quad (14 tiles) == 1",
+          shantenChiitoi(countsFromTiles(
+              {"1m","1m","1m","1m","2p","2p","3p","3p","4s","4s","5s","5s","6s","6s"})) == 1);
+    // Overall this hand is actually standard-form tenpai:
+    // 111m + 456s + 456s + 22p pair + 33p taatsu (+ floating 1m)
+    // scores 2*3 + 1 + 1 = 8 -> shanten 0. (An earlier draft of this
+    // test wrongly expected 1; the double sequence in 44s55s66s is easy
+    // to miss by hand.)
+    expectShanten("chiitoi with quad: overall -> 0 (standard tenpai)",
+                  {"1m","1m","1m","1m","2p","2p","3p","3p","4s","4s","5s","5s","6s","6s"}, 0);
+    // 13 tiles: pairs=5, kinds=6 -> 6-5+(7-6) = 2.
+    check("chiitoi with quad (13 tiles) == 2",
+          shantenChiitoi(countsFromTiles(
+              {"1m","1m","1m","1m","2p","2p","3p","3p","4s","4s","5s","5s","6s"})) == 2);
+    // Kokushi 13-wait: all 13 kinds, no pair -> 0.
+    expectShanten("kokushi 13-wait -> 0",
+                  {"1m","9m","1p","9p","1s","9s","E","S","W","N","P","F","C"}, 0);
+    check("kokushi 13-wait via shantenKokushi",
+          shantenKokushi(countsFromTiles(
+              {"1m","9m","1p","9p","1s","9s","E","S","W","N","P","F","C"})) == 0);
+    // Kokushi complete: 13 kinds + a pair -> -1 (standard form cannot be -1
+    // here, so this also proves the min() picks kokushi).
+    expectShanten("kokushi complete -> -1",
+                  {"1m","9m","1p","9p","1s","9s","E","S","W","N","P","F","C","C"}, -1);
+    // Kokushi 1-shanten: 12 kinds, no pair, one off-suit tile (5p).
+    check("kokushi no-pair 12 kinds == 1",
+          shantenKokushi(countsFromTiles(
+              {"1m","9m","1p","9p","1s","9s","E","S","W","N","P","F","5p"})) == 1);
+    // Triplet-heavy one-suit hand: 333/444/555/666 + floating 6m.
+    // 4 mentsu + 1 float, no pair -> standard shanten 0.
+    expectShanten("3334445556666m -> 0",
+                  {"3m","3m","3m","4m","4m","4m","5m","5m","5m","6m","6m","6m","6m"}, 0);
+    // Four-of-a-kind in standard form: 555p triplet + floating 5p,
+    // plus 234m, 678s, EEE -> 4 mentsu + float -> 0.
+    expectShanten("quad as triplet+float -> 0",
+                  {"5p","5p","5p","5p","2m","3m","4m","6s","7s","8s","E","E","E"}, 0);
+    // Sanma-shaped hand (manzu only 1m/9m): 111m, 99m pair, 345p, 345s,
+    // 67s taatsu -> tenpai.
+    expectShanten("sanma-shaped tenpai -> 0",
+                  {"1m","1m","1m","9m","9m","3p","4p","5p","3s","4s","5s","6s","7s"}, 0);
+    // Double sequences: standard (123m x2, 456p x2, tanki 7s) and
+    // chiitoi (6 pairs + single) agree on 0.
+    expectShanten("112233m445566p7s -> 0",
+                  {"1m","1m","2m","2m","3m","3m","4p","4p","5p","5p","6p","6p","7s"}, 0);
+
     std::cout << "\n"
               << g_pass << " passed, " << g_fail << " failed\n";
     return g_fail == 0 ? 0 : 1;
