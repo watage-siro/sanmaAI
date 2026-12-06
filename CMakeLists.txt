@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_compile_options(-O2 -Wall)
 
-add_library(engine engine/shanten.cpp engine/score.cpp)
+add_library(engine engine/shanten.cpp engine/score.cpp engine/ev.cpp)
 target_include_directories(engine PUBLIC engine)
 
 add_executable(test_shanten tests/test_shanten.cpp)
@@ -13,6 +13,9 @@ target_link_libraries(test_shanten PRIVATE engine)
 
 add_executable(test_score tests/test_score.cpp)
 target_link_libraries(test_score PRIVATE engine)
+
+add_executable(test_ev tests/test_ev.cpp)
+target_link_libraries(test_ev PRIVATE engine)
 
 add_executable(sanma_bot bot/main.cpp)
 target_link_libraries(sanma_bot PRIVATE engine)
@@ -25,3 +28,4 @@ target_link_libraries(bench_bestdiscard PRIVATE engine)
 enable_testing()
 add_test(NAME shanten COMMAND test_shanten)
 add_test(NAME score COMMAND test_score)
+add_test(NAME ev COMMAND test_ev)

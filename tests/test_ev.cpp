@@ -1,0 +1,252 @@
+// EV evaluator tests: analytic values, ordering, value sensitivity,
+// sanity, determinism. Timings for T=10 evaluations are printed.
+
+#include "ev.h"
+
+#include <chrono>
+#include <cmath>
+#include <iostream>
+#include <string>
+#include <vector>
+
+namespace {
+
+int g_pass = 0, g_fail = 0;
+
+void check(const std::string& name, bool ok, const std::string& detail = "") {
+    if (ok) {
+        g_pass++;
+        std::cout << "PASS " << name << "\n";
+    } else {
+        g_fail++;
+        std::cout << "FAIL " << name << (detail.empty() ? "" : " : " + detail)
+                  << "\n";
+    }
+}
+
+bool near(double a, double b, double tol) { return std::fabs(a - b) <= tol; }
+
+sanma::Counts hand(std::vector<std::string> tiles) {
+    return sanma::countsFromTiles(tiles);
+}
+
+const sanma::DiscardEv* findEv(const std::vector<sanma::DiscardEv>& v,
+                               int tile) {
+    for (const auto& e : v)
+        if (e.tile == tile) return &e;
+    return nullptr;
+}
+
+sanma::EvContext ctx(bool dealer) {
+    sanma::EvContext c;
+    c.seatWind = dealer ? 27 : 28; // E (dealer) or S
+    c.roundWind = 27;
+    return c;
+}
+
+double elapsedMs(std::chrono::steady_clock::time_point a,
+                 std::chrono::steady_clock::time_point b) {
+    return std::chrono::duration<double, std::milli>(b - a).count();
+}
+
+} // namespace
+
+int main() {
+    using namespace sanma;
+    const Counts zero{}; // no visible tiles
+    const EvParams params;
+
+    // ---- Analytic tenpai (tanki) case ---------------------------------
+    // Hand: 111p 222p 333s 444s + 5p (tanki). Tsumo on 5p completes
+    // suuankou tanki = double yakuman; non-dealer tsumo total is
+    // 16000 (from non-dealer) + 32000 (from dealer) = 48000.
+    // Visible is set so the only drawable tiles are 5p (3 copies) and
+    // North (1 copy, always tsumogiri'd): p(win per draw) = 3/4, the
+    // hand never changes otherwise, no improvement path exists, so
+    // EV(T) = 48000 * (1 - (1/4)^T) exactly under the DP model
+    // (pool recomputed from the unchanged hand each turn).
+    {
+        Counts h = hand({"1p", "1p", "1p", "2p", "2p", "2p", "3s", "3s",
+                         "3s", "4s", "4s", "4s", "5p"});
+        Counts vis{};
+        for (int t = 0; t < kTileTypes; ++t) vis[t] = 4 - h[t];
+        vis[tileIndex("5p")] = 0;  // 3 copies remain (1 in hand)
+        vis[kNorth] = 3;           // 1 copy remains
+        EvResult r1 = evaluateHand(h, vis, ctx(false), params, 1);
+        check("analytic tanki T=1 ev", near(r1.ev, 36000.0, 0.01),
+              "got " + std::to_string(r1.ev));
+        check("analytic tanki T=1 wp", near(r1.winProb, 0.75, 1e-9),
+              "got " + std::to_string(r1.winProb));
+        EvResult r4 = evaluateHand(h, vis, ctx(false), params, 4);
+        check("analytic tanki T=4 ev", near(r4.ev, 47812.5, 0.01),
+              "got " + std::to_string(r4.ev));
+        check("analytic tanki T=4 wp", near(r4.winProb, 255.0 / 256.0, 1e-9),
+              "got " + std::to_string(r4.winProb));
+    }
+
+    // ---- Riichi mode beats dama on a pinfu ryanmen tenpai -------------
+    // Hand A: 234p 567p 345s 67s 99s, waits 5s/8s (7 copies).
+    {
+        Counts hA = hand({"2p", "3p", "4p", "5p", "6p", "7p", "3s", "4s",
+                          "5s", "6s", "7s", "9s", "9s"});
+        EvResult dama = evaluateHand(hA, zero, ctx(false), params, 8);
+        EvContext rc = ctx(false);
+        rc.riichi = true;
+        EvResult ri = evaluateHand(hA, zero, rc, params, 8);
+        check("riichi ev > dama ev", ri.ev > dama.ev,
+              "riichi " + std::to_string(ri.ev) + " vs dama " +
+                  std::to_string(dama.ev));
+        check("riichi wp in range", ri.winProb > 0.2 && ri.winProb < 0.6,
+              "got " + std::to_string(ri.winProb));
+    }
+
+    // ---- Ordering: better discard wins --------------------------------
+    // 14 tiles: 345p 678p 234s 67s 9s E + 1m. Discarding 1m leaves a
+    // 1-shanten hand (ukeire 5s/8s/9s/E, 14 copies); discarding 6s
+    // breaks the only taatsu and leaves 2-shanten.
+    {
+        Counts h14 = hand({"3p", "4p", "5p", "6p", "7p", "8p", "2s", "3s",
+                           "4s", "6s", "7s", "9s", "E", "1m"});
+        auto evs = evaluateDiscardsEv(h14, zero, ctx(false), params, 8);
+        const DiscardEv* e1m = findEv(evs, tileIndex("1m"));
+        const DiscardEv* e6s = findEv(evs, tileIndex("6s"));
+        check("ordering entries exist", e1m != nullptr && e6s != nullptr);
+        if (e1m && e6s) {
+            check("ordering ev(1m) > ev(6s)", e1m->ev > e6s->ev,
+                  std::to_string(e1m->ev) + " vs " + std::to_string(e6s->ev));
+            check("ordering wp(1m) > wp(6s)",
+                  e1m->winProb > e6s->winProb,
+                  std::to_string(e1m->winProb) + " vs " +
+                      std::to_string(e6s->winProb));
+        }
+        // Wide vs narrow 1-shanten (13 tiles): same skeleton, but in
+        // the narrow hand the pair-floats E/S have only 0 copies left
+        // in the wall (visible), halving the effective ukeire.
+        Counts wide = hand({"3p", "4p", "5p", "6p", "7p", "8p", "2s",
+                            "3s", "4s", "6s", "7s", "9s", "E"});
+        Counts narrow = hand({"3p", "4p", "5p", "6p", "7p", "8p", "2s",
+                              "3s", "4s", "6s", "7s", "9s", "S"});
+        Counts visN = zero;
+        visN[tileIndex("S")] = 3; // only the in-hand copy is "left"
+        EvResult vw = evaluateHand(wide, zero, ctx(false), params, 8);
+        EvResult vn = evaluateHand(narrow, visN, ctx(false), params, 8);
+        check("ordering wide ukeire > narrow ukeire", vw.ev > vn.ev,
+              std::to_string(vw.ev) + " vs " + std::to_string(vn.ev));
+    }
+
+    // ---- Keeping tenpai beats breaking it -----------------------------
+    // 14 tiles: tenpai (345p 678p 456s 78s 99s, waits 6s/9s) + 1m.
+    {
+        Counts h14 = hand({"3p", "4p", "5p", "6p", "7p", "8p", "4s", "5s",
+                           "6s", "7s", "8s", "9s", "9s", "1m"});
+        auto evs = evaluateDiscardsEv(h14, zero, ctx(false), params, 6);
+        const DiscardEv* e1m = findEv(evs, tileIndex("1m"));
+        const DiscardEv* e9s = findEv(evs, tileIndex("9s"));
+        check("tenpai entries exist", e1m != nullptr && e9s != nullptr);
+        if (e1m && e9s) {
+            check("tenpai keep ev > break ev", e1m->ev > e9s->ev,
+                  std::to_string(e1m->ev) + " vs " + std::to_string(e9s->ev));
+            check("tenpai keep wp > break wp",
+                  e1m->winProb > e9s->winProb,
+                  std::to_string(e1m->winProb) + " vs " +
+                      std::to_string(e9s->winProb));
+        }
+    }
+
+    // ---- Value sensitivity at equal waits ----------------------------
+    // Hand B replaces a sequence of hand A with a closed chun
+    // triplet: same 5s/8s waits (7 copies), but a tsumo win is
+    // yakuhai+tsumo 2han30fu (1500) instead of pinfu+tsumo (1100).
+    {
+        Counts hA = hand({"2p", "3p", "4p", "5p", "6p", "7p", "3s", "4s",
+                          "5s", "6s", "7s", "9s", "9s"});
+        Counts hB = hand({"C", "C", "C", "5p", "6p", "7p", "3s", "4s",
+                          "5s", "6s", "7s", "9s", "9s"});
+        EvResult va = evaluateHand(hA, zero, ctx(false), params, 8);
+        EvResult vb = evaluateHand(hB, zero, ctx(false), params, 8);
+        check("value sensitivity ev(B) > ev(A)", vb.ev > va.ev,
+              std::to_string(vb.ev) + " vs " + std::to_string(va.ev));
+        check("value sensitivity both can win",
+              va.winProb > 0.2 && vb.winProb > 0.2,
+              std::to_string(va.winProb) + " / " + std::to_string(vb.winProb));
+    }
+
+    // ---- Sanity + determinism -----------------------------------------
+    {
+        Counts h14 = hand({"3p", "4p", "5p", "6p", "7p", "8p", "2s", "3s",
+                           "4s", "6s", "7s", "9s", "E", "1m"});
+        auto a = evaluateDiscardsEv(h14, zero, ctx(false), params, 8);
+        auto b = evaluateDiscardsEv(h14, zero, ctx(false), params, 8);
+        bool sane = !a.empty();
+        for (const auto& e : a) {
+            if (e.winProb < 0.0 || e.winProb > 1.0) sane = false;
+            if (e.ev < 0.0) sane = false;
+            if (e.ev > e.winProb * 144000.0 + 1e-9) sane = false;
+        }
+        check("sanity ranges", sane);
+        bool same = a.size() == b.size();
+        if (same)
+            for (size_t i = 0; i < a.size(); ++i)
+                if (a[i].tile != b[i].tile || a[i].ev != b[i].ev ||
+                    a[i].winProb != b[i].winProb)
+                    same = false;
+        check("determinism", same);
+    }
+
+    // ---- shantenFast cross-validation vs shanten() --------------------
+    // Seeded random 13/14-tile hands from the full wall and the
+    // sanma wall (manzu only 1m/9m). Must match shanten() exactly.
+    {
+        unsigned rng = 12345;
+        auto nextRand = [&]() {
+            rng = rng * 1664525u + 1013904223u;
+            return (rng >> 16) & 0x7fff;
+        };
+        int mismatches = 0;
+        for (int wallKind = 0; wallKind < 2; ++wallKind) {
+            std::vector<int> wall;
+            for (int t = 0; t < kTileTypes; ++t) {
+                if (wallKind == 1 && t >= 1 && t <= 7) continue; // sanma
+                for (int k = 0; k < 4; ++k) wall.push_back(t);
+            }
+            for (int iter = 0; iter < 20000; ++iter) {
+                // partial Fisher-Yates for the first 14 tiles
+                for (int i = 0; i < 14; ++i) {
+                    int j = i + nextRand() % (static_cast<int>(wall.size()) - i);
+                    std::swap(wall[i], wall[j]);
+                }
+                Counts c{};
+                c.fill(0);
+                const int n = (iter % 2 == 0) ? 13 : 14;
+                for (int i = 0; i < n; ++i) c[wall[i]]++;
+                if (shantenFast(c) != shanten(c)) mismatches++;
+            }
+        }
+        check("shantenFast == shanten on 40000 random hands",
+              mismatches == 0, std::to_string(mismatches) + " mismatches");
+    }
+
+    // ---- Timing (printed, not asserted) -------------------------------
+    {
+        Counts shanten1 = hand({"3p", "4p", "5p", "6p", "7p", "8p", "2s",
+                                "3s", "4s", "6s", "7s", "9s", "E", "1m"});
+        auto t0 = std::chrono::steady_clock::now();
+        auto r = evaluateDiscardsEv(shanten1, zero, ctx(false), params, 10);
+        auto t1 = std::chrono::steady_clock::now();
+        std::cout << "TIME 1-shanten 14 tiles, T=10, all discards: "
+                  << elapsedMs(t0, t1) << " ms (top ev " << r.front().ev
+                  << ")\n";
+        Counts tenpai = hand({"2p", "3p", "4p", "5p", "6p", "7p", "3s",
+                              "4s", "5s", "6s", "7s", "9s", "9s", "1m"});
+        t0 = std::chrono::steady_clock::now();
+        auto r2 = evaluateDiscardsEv(tenpai, zero, ctx(false), params, 10);
+        t1 = std::chrono::steady_clock::now();
+        std::cout << "TIME tenpai 14 tiles, T=10, all discards: "
+                  << elapsedMs(t0, t1) << " ms (top ev " << r2.front().ev
+                  << ")\n";
+    }
+
+    std::cout << "test_ev: " << g_pass << " passed, " << g_fail
+              << " failed\n";
+    return g_fail == 0 ? 0 : 1;
+}
