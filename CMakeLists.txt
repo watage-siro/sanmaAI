@@ -40,6 +40,11 @@ add_executable(regret EXCLUDE_FROM_ALL tools/regret.cpp)
 target_link_libraries(regret PRIVATE engine)
 target_include_directories(regret PRIVATE third_party)
 
+# Calibration of gamma / ron alpha vs real game logs; not built by default.
+add_executable(calibrate EXCLUDE_FROM_ALL tools/calibrate.cpp)
+target_link_libraries(calibrate PRIVATE engine)
+target_include_directories(calibrate PRIVATE third_party)
+
 enable_testing()
 add_test(NAME shanten COMMAND test_shanten)
 add_test(NAME score COMMAND test_score)
