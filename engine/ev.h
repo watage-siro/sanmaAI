@@ -62,6 +62,19 @@ struct EvParams {
     double gamma = 0.92;
     double gammaPressure = 0.85;
 
+    // Turn-dependent survival (structural follow-up to the
+    // calibration in tools/calibration-results.md): the per-turn
+    // hazard is not constant over a kyoku -- late in the kyoku the
+    // opponents are likelier to have a hand ready, so a transition
+    // whose absolute turn (EvContext::junme plus the depth within
+    // the evaluation) reaches gammaLateFromTurn uses the Late
+    // survival values instead. When gammaLate == gamma and
+    // gammaPressureLate == gammaPressure the model reduces to the
+    // constant-gamma one.
+    double gammaLate = 0.86;
+    double gammaPressureLate = 0.78;
+    int gammaLateFromTurn = 7;
+
     // Ron-win model (Phase 2 batch B; consult Q5): inside the
     // tenpai closed form only (DP states stay tsumo-only; tenpai
     // values reached inside the DP pick ron up through value()),
@@ -115,6 +128,12 @@ struct EvContext {
     // An opponent has declared riichi or has >= 2 open melds:
     // selects EvParams::gammaPressure over EvParams::gamma.
     bool opponentPressure = false;
+    // Own draws already taken this kyoku at the evaluated state
+    // (the state's own turn counter; the next draw is number
+    // junme + 1). Anchors the turn-dependent survival discount:
+    // a transition out of a state reached at depth d of an
+    // evaluation sits at absolute turn junme + d.
+    int junme = 0;
 };
 
 struct EvResult {

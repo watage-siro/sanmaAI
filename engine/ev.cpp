@@ -396,6 +396,9 @@ public:
     Evaluator(const Counts& visible, const EvContext& ctx,
               const EvParams& params)
         : visible_(visible), ctx_(ctx), params_(params),
+          junme_(ctx.junme),
+          turnDependent_(params.gammaLate != params.gamma ||
+                         params.gammaPressureLate != params.gammaPressure),
           memo_(params.cachePow2) {
         dealer_ = (ctx.seatWind == 27);
     }
@@ -403,12 +406,20 @@ public:
     // Value of a 3n+1 hand with `turns` own draws remaining.
     EvPair value(const Counts& hand, int turns) {
         if (turns <= 0) return {};
-        const HandKey key = packHand(hand) * 32 + turns;
+        const HandKey key = keyOf(hand, turns);
         EvPair hit;
         if (memo_.find(key, hit)) return hit;
         EvPair r = compute(hand, turns);
         memo_.insert(key, r);
         return r;
+    }
+
+    // Entry point for one evaluation root: records the root
+    // horizon so the turn-dependent survival discount can place
+    // every transition at its absolute turn (see gammaForTurns).
+    EvPair valueRoot(const Counts& hand, int turns) {
+        rootTurns_ = turns;
+        return value(hand, turns);
     }
 
     void fillStats(EvStats& st) const { memo_.fillStats(st); }
@@ -418,28 +429,71 @@ private:
 
     int ukeireFast(const Counts& c) { return ukeireFastImpl(c); }
 
-    // Survival discount for one passed turn (consult Q4).
-    double gammaEff() const {
-        return ctx_.opponentPressure ? params_.gammaPressure
-                                      : params_.gamma;
+    // Memo key. With constant gamma a state's value depends only
+    // on (hand, turns) and the key is the historical one. With
+    // turn-dependent gamma the value also depends on the absolute
+    // turn the state is reached at, which within one evaluation is
+    // fixed by the root horizon (junme + rootTurns - turns), so
+    // the root horizon joins the key; the low 5 bits stay `turns`,
+    // which the cache's depth-preferred eviction reads.
+    HandKey keyOf(const Counts& hand, int turns) const {
+        if (turnDependent_)
+            return packHand(hand) * 1024 + rootTurns_ * 32 + turns;
+        return packHand(hand) * 32 + turns;
+    }
+
+    // Survival discount for a transition whose absolute turn
+    // (own draws already taken when it starts) is `absTurn`.
+    double gammaAt(int absTurn) const {
+        const bool late = absTurn >= params_.gammaLateFromTurn;
+        if (ctx_.opponentPressure)
+            return late ? params_.gammaPressureLate : params_.gammaPressure;
+        return late ? params_.gammaLate : params_.gamma;
+    }
+
+    // Survival discount for the transition that takes a state with
+    // `turns` draws remaining to turns-1: the state sits at depth
+    // rootTurns_ - turns of this evaluation, i.e. at absolute turn
+    // junme + (rootTurns_ - turns).
+    double gammaForTurns(int turns) const {
+        return gammaAt(junme_ + (rootTurns_ - turns));
     }
 
     // Closed-form value of a locked hand with per-turn aggregate
     // (a, q) over `turns` draws: E = a + gamma*(1-q) * E(turns-1)
-    // unrolls to a * (1 - r^T) / (1 - r) with r = gamma * (1 - q),
-    // and P(win) = q * (1 - r^T) / (1 - r). At gamma == 1 this is
-    // algebraically a * (1 - (1-q)^T) / q; the gamma == 1 case keeps
-    // the exact pre-gamma expression so results stay bit-identical.
+    // unrolls to a * S and q * S with S = sum_k prod_{i<k} r_i,
+    // r_i = gamma_i * (1 - q), gamma_i the survival discount of
+    // the i-th turn from here. When gamma is constant over the
+    // span, S = (1 - r^T) / (1 - r); at gamma == 1 that is
+    // algebraically a * (1 - (1-q)^T) / q, and the gamma == 1 case
+    // keeps the exact pre-gamma expression so results stay
+    // bit-identical. With a turn-dependent gamma (at most one
+    // early/late boundary inside the span) S is summed directly.
     EvPair closedForm(double a, double q, int turns) const {
         if (turns <= 0 || q <= 0.0) return {};
-        const double g = gammaEff();
-        if (g == 1.0) {
-            const double wp = 1.0 - std::pow(1.0 - q, turns);
-            return {a * (wp / q), wp};
+        const int j0 = junme_ + (rootTurns_ - turns);
+        const double g0 = gammaAt(j0);
+        bool constant = true;
+        for (int k = 1; k < turns; ++k)
+            if (gammaAt(j0 + k) != g0) {
+                constant = false;
+                break;
+            }
+        if (constant) {
+            if (g0 == 1.0) {
+                const double wp = 1.0 - std::pow(1.0 - q, turns);
+                return {a * (wp / q), wp};
+            }
+            const double r = g0 * (1.0 - q);
+            const double geom = (1.0 - std::pow(r, turns)) / (1.0 - r);
+            return {a * geom, q * geom};
         }
-        const double r = g * (1.0 - q);
-        const double geom = (1.0 - std::pow(r, turns)) / (1.0 - r);
-        return {a * geom, q * geom};
+        double s = 0.0, prod = 1.0;
+        for (int k = 0; k < turns; ++k) {
+            s += prod;
+            prod *= gammaAt(j0 + k) * (1.0 - q);
+        }
+        return {a * s, q * s};
     }
 
     // Cheap keep-score for the internal Top-K ranking (consult
@@ -717,7 +771,7 @@ private:
             total += rem[t];
         }
         if (total <= 0) return false;
-        const double g = gammaEff(); // discount for the passing turn
+        const double g = gammaForTurns(turns); // this turn's discount
         const EvPair stay = value(hand, turns - 1);
         // Staying branch for one round: this round's ron phase with
         // the unchanged hand's waits, then the continuation, which
@@ -817,6 +871,9 @@ private:
         if (total <= 0) return {};
         EvPair out;
         double selfMass = 0.0; // draws folded into value(hand, turns-1)
+        // Survival discount of this state's transition (absolute
+        // turn junme + depth), applied to every continuation below.
+        const double g = gammaForTurns(turns);
         Counts h14 = hand;
         Counts h13;
         for (int t = 0; t < kTileTypes; ++t) {
@@ -905,13 +962,13 @@ private:
             // The branch value sits one turn in the future: the
             // opponents get their actions first, and the kyoku may
             // end there (survival discount gamma).
-            out.ev += p * gammaEff() * best.ev;
-            out.wp += p * gammaEff() * best.wp;
+            out.ev += p * g * best.ev;
+            out.wp += p * g * best.wp;
         }
         if (selfMass > 0.0) {
             EvPair self = value(hand, turns - 1);
-            out.ev += selfMass * gammaEff() * self.ev;
-            out.wp += selfMass * gammaEff() * self.wp;
+            out.ev += selfMass * g * self.ev;
+            out.wp += selfMass * g * self.wp;
         }
         return out;
     }
@@ -920,6 +977,9 @@ private:
     EvContext ctx_;
     EvParams params_;
     bool dealer_ = false;
+    int rootTurns_ = 0; // horizon of the current valueRoot() call
+    int junme_ = 0;     // ctx.junme, cached
+    bool turnDependent_ = false; // gamma varies with absolute turn
     FlatEvCache memo_;
     std::unordered_map<HandKey, double, KeyHash> winCache_;
     std::unordered_map<HandKey, double, KeyHash> winRonCache_;
@@ -988,7 +1048,7 @@ EvResult evaluateHand(const Counts& hand, const Counts& visible,
     // finding 6 note). Real horizons are <= ~18.
     turns = std::min(turns, 31);
     Evaluator ev(visible, ctx, params);
-    EvPair r = ev.value(hand, tierTurns(shantenFast(hand), turns, params));
+    EvPair r = ev.valueRoot(hand, tierTurns(shantenFast(hand), turns, params));
     if (stats) ev.fillStats(*stats);
     return {r.ev, r.wp};
 }
@@ -1058,7 +1118,7 @@ std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,
         if (hand[d] == 0) continue;
         Counts h13 = hand;
         h13[d]--;
-        EvPair r = ev.value(h13, tierTurns(sh13[d], baseTurns, params));
+        EvPair r = ev.valueRoot(h13, tierTurns(sh13[d], baseTurns, params));
         out.push_back({d, r.ev, r.wp});
     }
     if (stats) ev.fillStats(*stats);

@@ -1,0 +1,183 @@
+// sim_run: hanchan runner + stats.
+//   --games N              hanchan count (with --crn: wall-seed sets)
+//   --ev-seat-profile P    live | sim | none (default sim)
+//   --ev-seat K            EV seat when not using --crn (default 0)
+//   --seed S               base seed (default 1)
+//   --crn                  common random numbers: per seed, 3 hanchan
+//                          rotating the EV seat through all seats on
+//                          identical per-kyoku wall seeds
+//   --log PATH             write mjai JSONL for every hanchan
+//   --validate             run the invariant checker after every event
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <string>
+
+#include "engine.h"
+#include "players.h"
+
+using namespace sim;
+
+namespace {
+
+struct RoleStats {
+    long hanchan = 0;
+    long placeCount[4] = {0, 0, 0, 0};
+    double placeSum = 0.0;
+    double danPtSum = 0.0;
+    long kyoku = 0;
+    long wins = 0;
+    long winPoints = 0;
+    long dealIns = 0;
+    long riichi = 0;
+
+    void addHanchan(int place, int finalScore) {
+        static const double kBase[4] = {0, 175, 0, -205}; // Gou-2 table
+        ++hanchan;
+        placeCount[place]++;
+        placeSum += place;
+        danPtSum += kBase[place] + (finalScore - 35000) / 1000.0;
+    }
+    void addKyoku(const KyokuOutcome& o, int seat) {
+        ++kyoku;
+        wins += o.wins[seat];
+        winPoints += o.winHandPoints[seat];
+        dealIns += o.dealIn[seat];
+        riichi += o.riichiDeclared[seat];
+    }
+    void print(const char* label) const {
+        std::printf(
+            "%-12s hanchan=%-5ld avgPlace=%.3f  E[danPt]=%+.2f  "
+            "winRate=%.3f dealIn=%.3f riichi=%.3f avgWin=%ld\n",
+            label, hanchan, hanchan ? placeSum / hanchan : 0.0,
+            hanchan ? danPtSum / hanchan : 0.0,
+            kyoku ? double(wins) / kyoku : 0.0,
+            kyoku ? double(dealIns) / kyoku : 0.0,
+            kyoku ? double(riichi) / kyoku : 0.0,
+            wins ? winPoints / wins : 0L);
+    }
+};
+
+std::array<int, 3> placementsOf(const std::array<int, 3>& scores) {
+    std::array<int, 3> idx{0, 1, 2};
+    std::sort(idx.begin(), idx.end(), [&](int a, int b) {
+        if (scores[a] != scores[b]) return scores[a] > scores[b];
+        return a < b; // ties: earlier seat from the first dealer wins
+    });
+    std::array<int, 3> pl{};
+    for (int r = 0; r < 3; ++r) pl[idx[r]] = r + 1;
+    return pl;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    long games = 30;
+    uint64_t seed = 1;
+    std::string profile = "sim";
+    int evSeat = 0;
+    bool crn = false;
+    bool validate = false;
+    std::string logPath;
+    for (int i = 1; i < argc; ++i) {
+        if (!std::strcmp(argv[i], "--games") && i + 1 < argc)
+            games = std::atol(argv[++i]);
+        else if (!std::strcmp(argv[i], "--seed") && i + 1 < argc)
+            seed = std::strtoull(argv[++i], nullptr, 10);
+        else if (!std::strcmp(argv[i], "--ev-seat-profile") && i + 1 < argc)
+            profile = argv[++i];
+        else if (!std::strcmp(argv[i], "--ev-seat") && i + 1 < argc)
+            evSeat = std::atoi(argv[++i]);
+        else if (!std::strcmp(argv[i], "--crn"))
+            crn = true;
+        else if (!std::strcmp(argv[i], "--validate"))
+            validate = true;
+        else if (!std::strcmp(argv[i], "--log") && i + 1 < argc)
+            logPath = argv[++i];
+    }
+    if (profile != "live" && profile != "sim" && profile != "none") {
+        std::fprintf(stderr, "unknown --ev-seat-profile: %s\n",
+                     profile.c_str());
+        return 2;
+    }
+    std::ofstream logFile;
+    EngineOptions opt;
+    opt.validate = validate;
+    if (!logPath.empty()) {
+        logFile.open(logPath);
+        opt.log = &logFile;
+    }
+    HeuristicPlayer heur;
+    EvPlayer evLive(evLiveProfile());
+    EvPlayer evSim(evSimProfile());
+    RoleStats evStats, heurStats;
+    RoleStats seatStats[3];
+    long totalHanchan = 0, totalViolations = 0, totalFallbacks = 0;
+    const auto t0 = std::chrono::steady_clock::now();
+
+    auto runOne = [&](std::array<Player*, 3> lineup, int evSeatIdx,
+                      uint64_t seedBase) {
+        HanchanResult res = playHanchan(lineup, seedBase, opt);
+        totalViolations += res.violations;
+        totalFallbacks += res.fallbacks;
+        ++totalHanchan;
+        const auto pl = placementsOf(res.finalScores);
+        for (int s = 0; s < 3; ++s) {
+            seatStats[s].addHanchan(pl[s], res.finalScores[s]);
+            RoleStats& rs = (s == evSeatIdx) ? evStats : heurStats;
+            rs.addHanchan(pl[s], res.finalScores[s]);
+            for (const auto& o : res.kyoku) {
+                rs.addKyoku(o, s);
+                seatStats[s].addKyoku(o, s);
+            }
+        }
+    };
+
+    if (profile == "none") {
+        for (long i = 0; i < games; ++i)
+            runOne({&heur, &heur, &heur}, -1, seed + i * 7919ULL);
+    } else if (crn) {
+        Player* ev = (profile == "live") ? static_cast<Player*>(&evLive)
+                                         : static_cast<Player*>(&evSim);
+        for (long i = 0; i < games; ++i) {
+            const uint64_t base = seed + i * 7919ULL;
+            for (int rot = 0; rot < 3; ++rot) {
+                std::array<Player*, 3> lineup{&heur, &heur, &heur};
+                lineup[rot] = ev;
+                runOne(lineup, rot, base);
+            }
+        }
+    } else {
+        Player* ev = (profile == "live") ? static_cast<Player*>(&evLive)
+                                         : static_cast<Player*>(&evSim);
+        for (long i = 0; i < games; ++i) {
+            std::array<Player*, 3> lineup{&heur, &heur, &heur};
+            lineup[evSeat] = ev;
+            runOne(lineup, evSeat, seed + i * 7919ULL);
+        }
+    }
+
+    const auto t1 = std::chrono::steady_clock::now();
+    const double secs = std::chrono::duration<double>(t1 - t0).count();
+    std::printf("games=%ld profile=%s crn=%d seed=%llu  %.2fs  %.2f hanchan/s"
+                "  violations=%ld fallbacks=%ld\n",
+                totalHanchan, profile.c_str(), crn ? 1 : 0,
+                (unsigned long long)seed, secs,
+                secs > 0 ? totalHanchan / secs : 0.0, totalViolations,
+                totalFallbacks);
+    if (profile != "none") {
+        evStats.print(profile == "live" ? "ev-live" : "ev-sim");
+        heurStats.print("heuristic");
+    }
+    for (int s = 0; s < 3; ++s) {
+        char label[32];
+        std::snprintf(label, sizeof label, "seat %d", s);
+        seatStats[s].print(label);
+    }
+    return 0;
+}

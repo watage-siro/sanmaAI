@@ -1,12 +1,16 @@
-# EV model calibration vs real game logs (consult Q6-1)
+# EV model calibration vs real game logs -- v2 (turn-dependent gamma)
 
 Tool: `tools/calibrate.cpp` (`make calibrate`). Data: mjai logs fetched from the 12 Gokujan reviews (`~/workspace/gokujan/logs/`). Every state where the reviewed player is menzen tenpai right after their own discard is sampled; the model's `evaluateHand` prediction at the actual remaining own-draw count T (capped at 12) is compared with the realized outcome of that kyoku (win within those T draws; realized points exclude honba and kyotaku gains).
+
+Method changes vs v1: (1) predictions carry the real absolute turn (`ctx.junme` = own draws already taken at the sampled state), so the turn-dependent survival discount (gammaLate from absolute turn gammaLateFromTurn) is exercised as the bot exercises it; (2) headline metrics are computed on the first-tenpai-per-kyoku subset (one sample per kyoku), removing the within-kyoku correlation that inflated the v1 sample count; (3) T=0 samples are excluded from the headline (they sit outside the model's contract) and reported separately; all-sample T>=1 metrics are secondary.
 
 ## Samples
 
 - Reviews replayed: 12, kyoku: 116
 - Total samples (menzen-tenpai discard states): 243
 - Realized wins: 103 (42.4%)
+- Headline set (first tenpai per kyoku, T>=1): 43 samples (7 kyoku dropped: their first tenpai sample was T=0)
+- Secondary set (all samples, T>=1): 205; T=0 samples: 38
 
 | review | player | samples |
 |---|---|---|
@@ -23,18 +27,83 @@ Tool: `tools/calibrate.cpp` (`make calibrate`). Data: mjai logs fetched from the
 | e2c58f65615fb52d | わたげのしろ | 13 |
 | f4d7344917929741 | わたげのしろ | 44 |
 
-## Headline at shipped defaults (gamma 0.92 / pressure 0.85, alpha scale 1.0)
+## Headline results (first-tenpai set, n = 43)
 
-| metric | value |
-|---|---|
-| Brier score | 0.315 |
-| mean predicted winProb | 0.337 |
-| empirical win rate | 0.424 |
-| mean predicted EV | 3660.5 |
-| mean realized points | 3308.6 |
-| EV bias (pred - realized) | 351.9 |
+| config | Brier | EV bias | mean pred winProb | win rate | mean pred EV | mean realized |
+|---|---|---|---|---|---|---|
+| pre-v2 shipped defaults (constant gamma 0.92, alpha 1.0) | 0.284 | -43.6 | 0.394 | 0.512 | 3814.5 | 3858.1 |
+| best constant-gamma (gamma 0.880, alpha scale 1.25) | 0.272 | 80.9 | 0.405 | 0.512 | 3939.0 | 3858.1 |
+| best turn-dependent (gamma 0.880, gammaLate 0.780, alpha scale 1.25) | 0.269 | -277.1 | 0.368 | 0.512 | 3581.0 | 3858.1 |
 
-### By remaining draws T (at defaults)
+## Grid fit on the headline set: Brier score
+
+gammaPressure = gamma - 0.07, gammaPressureLate = gammaLate - 0.08 throughout.
+
+| gamma | gammaLate | alpha 0.75 | alpha 1.0 | alpha 1.25 |
+|---|---|---|---|---|
+| 0.880 | 0.780 | 0.296 | 0.279 | 0.269 |
+| 0.880 | 0.820 | 0.294 | 0.278 | 0.269 |
+| 0.880 | 0.860 | 0.293 | 0.279 | 0.271 |
+| 0.880 | 0.880 | 0.292 | 0.279 | 0.272 |
+| 0.880 | 0.900 | 0.293 | 0.280 | 0.274 |
+| 0.900 | 0.780 | 0.296 | 0.279 | 0.270 |
+| 0.900 | 0.820 | 0.294 | 0.279 | 0.270 |
+| 0.900 | 0.860 | 0.293 | 0.279 | 0.272 |
+| 0.900 | 0.900 | 0.293 | 0.281 | 0.275 |
+| 0.920 | 0.780 | 0.296 | 0.280 | 0.270 |
+| 0.920 | 0.820 | 0.294 | 0.279 | 0.271 |
+| 0.920 | 0.860 | 0.293 | 0.280 | 0.273 |
+| 0.920 | 0.900 | 0.294 | 0.282 | 0.277 |
+| 0.920 | 0.920 | 0.295 | 0.284 | 0.279 |
+| 0.940 | 0.780 | 0.296 | 0.280 | 0.271 |
+| 0.940 | 0.820 | 0.294 | 0.280 | 0.272 |
+| 0.940 | 0.860 | 0.294 | 0.281 | 0.274 |
+| 0.940 | 0.900 | 0.295 | 0.284 | 0.278 |
+| 0.940 | 0.940 | 0.298 | 0.289 | 0.285 |
+| 0.960 | 0.780 | 0.296 | 0.281 | 0.273 |
+| 0.960 | 0.820 | 0.295 | 0.281 | 0.274 |
+| 0.960 | 0.860 | 0.295 | 0.282 | 0.276 |
+| 0.960 | 0.900 | 0.296 | 0.285 | 0.280 |
+| 0.960 | 0.960 | 0.302 | 0.295 | 0.291 |
+
+## Grid fit on the headline set: EV bias (points)
+
+| gamma | gammaLate | alpha 0.75 | alpha 1.0 | alpha 1.25 |
+|---|---|---|---|---|
+| 0.880 | 0.780 | -1127.0 | -655.4 | -277.1 |
+| 0.880 | 0.820 | -1004.8 | -526.1 | -144.6 |
+| 0.880 | 0.860 | -867.8 | -382.2 | 1.9 |
+| 0.880 | 0.880 | -793.0 | -304.2 | 80.9 |
+| 0.880 | 0.900 | -713.4 | -221.6 | 164.3 |
+| 0.900 | 0.780 | -1093.6 | -618.2 | -237.7 |
+| 0.900 | 0.820 | -969.8 | -487.2 | -103.6 |
+| 0.900 | 0.860 | -831.0 | -341.5 | 44.6 |
+| 0.900 | 0.900 | -674.4 | -178.8 | 209.0 |
+| 0.920 | 0.780 | -1059.2 | -579.9 | -197.2 |
+| 0.920 | 0.820 | -933.8 | -447.3 | -61.5 |
+| 0.920 | 0.860 | -793.0 | -299.6 | 88.6 |
+| 0.920 | 0.900 | -634.2 | -134.6 | 255.1 |
+| 0.920 | 0.920 | -547.1 | -44.7 | 345.5 |
+| 0.940 | 0.780 | -1023.8 | -540.5 | -155.6 |
+| 0.940 | 0.820 | -896.6 | -406.1 | -18.2 |
+| 0.940 | 0.860 | -753.9 | -256.5 | 133.8 |
+| 0.940 | 0.900 | -592.7 | -89.2 | 302.5 |
+| 0.940 | 0.940 | -410.2 | 98.7 | 490.9 |
+| 0.960 | 0.780 | -987.4 | -500.0 | -112.8 |
+| 0.960 | 0.820 | -858.4 | -363.8 | 26.4 |
+| 0.960 | 0.860 | -713.5 | -212.1 | 180.3 |
+| 0.960 | 0.900 | -550.0 | -42.4 | 351.3 |
+| 0.960 | 0.960 | -262.6 | 252.5 | 646.1 |
+
+## Secondary: all T>=1 samples (n = 205)
+
+| config | Brier | EV bias | mean pred winProb | win rate |
+|---|---|---|---|---|
+| pre-v2 shipped defaults (constant gamma 0.92) | 0.296 | 990.3 | 0.400 | 0.424 |
+| best constant-gamma | 0.284 | 1172.5 | 0.414 | 0.424 |
+| best turn-dependent | 0.268 | 666.6 | 0.369 | 0.424 |
+
+### By remaining draws T (baseline, all samples)
 
 | bucket | n | Brier | mean pred winProb | win rate | EV bias |
 |---|---|---|---|---|---|
@@ -43,63 +112,22 @@ Tool: `tools/calibrate.cpp` (`make calibrate`). Data: mjai logs fetched from the
 | T=4-6 | 49 | 0.231 | 0.471 | 0.449 | 1621.9 |
 | T=7+ | 54 | 0.324 | 0.632 | 0.259 | 4708.4 |
 
-## Grid fit: Brier score (rows: gamma, cols: alpha scale)
+## T=0 artifact note
 
-| gamma \ alpha | 0.5 | 0.75 | 1 | 1.25 | 1.5 |
-|---|---|---|---|---|---|
-| 0.850 | 0.312 | 0.305 | 0.301 | 0.300 | 0.300 |
-| 0.880 | 0.314 | 0.308 | 0.306 | 0.306 | 0.307 |
-| 0.900 | 0.315 | 0.311 | 0.310 | 0.311 | 0.313 |
-| 0.920 | 0.317 | 0.315 | 0.315 | 0.318 | 0.320 |
-| 0.940 | 0.321 | 0.320 | 0.322 | 0.325 | 0.328 |
-| 0.960 | 0.325 | 0.326 | 0.329 | 0.334 | 0.337 |
-| 0.980 | 0.330 | 0.333 | 0.339 | 0.344 | 0.348 |
-| 1.000 | 0.337 | 0.343 | 0.350 | 0.356 | 0.361 |
+38 samples have T=0 (the sampled discard was the player's last draw of the kyoku). The model is queried with zero own draws and predicts winProb = 0 by construction, but the rest of the round still contains both opponents' discards: 16 of them are realized wins, 16 by ron. They are outside the model's contract, carry no information about (gamma, gammaLate, alpha), and are excluded from every v2 metric except this note.
 
-## Grid fit: EV bias in points (same layout)
+## Decision
 
-| gamma \ alpha | 0.5 | 0.75 | 1 | 1.25 | 1.5 |
-|---|---|---|---|---|---|
-| 0.850 | -1043.8 | -506.6 | -35.8 | 350.9 | 670.5 |
-| 0.880 | -915.7 | -361.3 | 120.2 | 512.6 | 834.9 |
-| 0.900 | -822.5 | -256.2 | 232.4 | 628.5 | 952.2 |
-| 0.920 | -722.5 | -143.9 | 351.9 | 751.5 | 1076.3 |
-| 0.940 | -614.8 | -23.6 | 479.3 | 882.2 | 1207.7 |
-| 0.960 | -498.9 | 105.5 | 615.4 | 1021.2 | 1347.0 |
-| 0.980 | -373.9 | 244.0 | 761.0 | 1169.4 | 1494.8 |
-| 1.000 | -238.8 | 393.0 | 917.0 | 1327.4 | 1652.1 |
+Rule fixed in advance: adopt the best turn-dependent combo as the new shipped defaults only if it improves the headline Brier by >= 0.01 over the best constant-gamma combo AND does not worsen |EV bias| on the headline set.
 
-## Best fit
+- Best constant-gamma: gamma 0.880 (pressure 0.810), alpha scale 1.25 -> Brier 0.272, EV bias 80.9
+- Best turn-dependent: gamma 0.880, gammaLate 0.780 (pressure 0.810 / pressure-late 0.700), alpha scale 1.25 -> Brier 0.269, EV bias -277.1
+- Brier gain from turn-dependence: 0.003 (threshold 0.01); |EV bias| 80.9 (constant) vs 277.1 (turn-dependent)
 
-- Best by Brier: gamma = 0.850 (pressure 0.780), alpha scale = 1.25 (ronAlpha 0.069 / ronAlphaRiichi 0.035)
-- At best fit: Brier 0.300 (defaults 0.315), EV bias 350.9 (defaults 351.9), mean pred winProb 0.335 vs win rate 0.424
-- Gamma slice at alpha scale 1.0 (Brier): 0.850->0.301 0.880->0.306 0.900->0.310 0.920->0.315 0.940->0.322 0.960->0.329 0.980->0.339 1.000->0.350
-- Alpha slice at gamma 0.92 (Brier): 0.5->0.317 0.75->0.315 1->0.315 1.25->0.318 1.5->0.320
-- Reference: predicting the constant base rate (0.424) for every sample gives Brier 0.244.
-
-## Sensitivity analyses
-
-Two structural effects are visible in the buckets and are quantified here so the fit above is not read naively.
-
-**(a) T=0 phase artifact.** At T=0 the model is queried with zero remaining draws and predicts winProb = 0 by construction, but the realized window still contains the rest of the current round (both opponents' discards after the sampled discard), so ron wins do occur: 16 of 38 T=0 samples are wins, 16 of them by ron. These samples add the same constant to every grid cell and cannot inform (gamma, alpha), so the grid was re-run without them:
-
-- T>=1 subset: n = 205, defaults Brier 0.296 / EV bias 990.3; best fit gamma = 0.850, alpha scale = 1.25 with Brier 0.278 / EV bias 989.1.
-
-**(b) Within-kyoku correlation.** A tenpai hand is re-sampled on consecutive turns (a riichi that never wins contributes a whole block of losing samples; the T>=7 bucket's 54 samples come from only 12 kyoku). Restricting to the first tenpai sample of each kyoku (n = 50): defaults Brier 0.345 / EV bias -855.5 / mean pred winProb 0.339 vs win rate 0.540; at the all-sample best fit: Brier 0.332 / EV bias -900.8.
-
-**(c) Unseen is not drawable.** The DP draws from every unseen copy (visible = discards + indicators), but copies sitting in opponents' hands or the dead wall can never be drawn or discarded. For early-tenpai states (T>=7 bucket) this makes the model's winProb systematically optimistic (defaults: mean pred 0.632 vs win rate 0.259); gamma can only partially absorb this, which is why the Brier surface keeps decreasing toward the low-gamma / high-alpha corner of the grid instead of showing an interior minimum.
-
-## Recommendation
-
-**Keep the shipped defaults (gamma 0.92 / pressure 0.85, ronAlpha 0.055 / ronAlphaRiichi 0.028).** Reasoning:
-
-1. The pooled best fit (gamma 0.85, alpha scale 1.25-1.5) improves Brier only from 0.315 to 0.300, and gamma's minimum sits on the grid boundary (0.85 is the lowest value offered) -- extrapolating a boundary minimum from 243 samples that come from only 116 kyoku (the T>=7 bucket alone is 12 kyoku) is overfitting, not calibration.
-2. The subsets disagree in sign: on T>=1 samples the model overpredicts EV (bias 990.3), on first-tenpai-per-kyoku samples it underpredicts (bias -855.5). No single (gamma, alpha) can fix both directions; the dominant errors are structural (the T=0 phase artifact, unseen-but-undrawable copies, repeated sampling of the same dying waits), not parametric.
-3. EV bias is nearly invariant across the whole grid (e.g. on T>=1 it stays at 989.1 even at the Brier-best point), so the secondary criterion gives the fit no support either.
-4. What would actually move the needle: more logs (more kyoku, more players), a draw model that discounts copies likely sitting in opponents' hands / the dead wall, and deduplicated (first-tenpai) sampling as the primary calibration set. Until then the defaults -- chosen from the consult's reasoning, not from data -- remain as good as anything this sample size can justify.
+**Not adopted -- shipped defaults kept.** The Brier gain 0.003 is below the 0.01 threshold. The turn-dependent best also worsens |EV bias| (-277.1 vs 80.9). With 43 first-tenpai samples the turn-dependent step is not identifiable beyond noise at the pre-set threshold; the shipped defaults stay as they are (gamma 0.92 / gammaPressure 0.85, gammaLate 0.86 / gammaPressureLate 0.78 from turn 7, alpha scale 1.0).
 
 ## Caveats
 
-- Samples from the same kyoku are correlated (a tenpai hand is re-sampled on consecutive turns), and all games come from essentially one player's logs (plus one Tenhou AI-dispatch game); treat the fit as indicative, not definitive.
-- visible excludes opponents' meld tiles and nukied Norths; own ankan is folded into the evaluated hand.
+- The headline set is one sample per kyoku by construction, but all games still come from essentially one player's logs (plus one Tenhou AI-dispatch game); treat the fit as indicative, not definitive.
+- The v1 structural caveats still apply: unseen copies are not all drawable (opponents' hands and the dead wall hold some), which a per-turn hazard can only partially absorb; visible excludes opponents' meld tiles and nukied Norths; own ankan is folded into the evaluated hand.
 - Realized points rely on hora deltas minus mechanical honba/kyotaku parts; double-ron kyotaku attribution follows the nearest-winner rule.

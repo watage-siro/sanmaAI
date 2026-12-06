@@ -108,6 +108,9 @@ struct Bot {
         for (int p = 0; p < 3; ++p)
             if (p != id && (oppRiichi[p] || oppMelds[p] >= 2))
                 c.opponentPressure = true;
+        // Own draws already taken (incl. the tile just drawn):
+        // anchors the turn-dependent survival discount.
+        c.junme = ownDrawCount;
         return c;
     }
 

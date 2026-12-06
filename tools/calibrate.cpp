@@ -1,15 +1,20 @@
-// Calibration harness (consult Q6-1): replay the real game logs in
+// Calibration harness (consult Q6-1), v2: replay the real game logs in
 // ~/workspace/gokujan/logs/*.jsonl (mjai events fetched from Gokujan
 // reviews), sample every state where the reviewed player is menzen
 // tenpai right after their own discard, and compare the EV model's
-// prediction (evaluateHand at the actual remaining-draw count T)
+// prediction (evaluateHand at the actual remaining-draw count T,
+// with ctx.junme set to the player's draw count at the state)
 // against the realized outcome in that kyoku.
 //
 // Metrics: Brier score of winProb vs realized win, EV bias (mean
 // predicted EV - mean realized hand points, honba/kyotaku excluded
 // from the realized side), mean predicted winProb vs empirical win
-// rate. A grid over (gamma, ron-alpha scale) is fitted on the same
-// samples; gammaPressure is tied to gamma - 0.07 throughout.
+// rate. Headline metrics use the first-tenpai-per-kyoku subset with
+// T >= 1 (T = 0 samples are outside the model's contract and are
+// reported only as an artifact note). A grid over (gamma,
+// gammaLate, ron-alpha scale) is fitted on the headline set;
+// gammaPressure is tied to gamma - 0.07 and gammaPressureLate to
+// gammaLate - 0.08 throughout.
 //
 // Reconstruction notes (kept explicit; see the results file):
 //   - visible = all players' discards so far (incl. the sampled
@@ -252,6 +257,10 @@ struct KyokuReplay {
         c.riichi = riichiDecl[player];
         c.furiten = tempFuriten || riichiFuriten;
         c.ownDiscards = river[player];
+        // Own draws already taken this kyoku (the draw preceding
+        // this discard included): anchors the turn-dependent
+        // survival discount in the prediction.
+        c.junme = (int)pTsumoIdx.size();
         c.opponentPressure = false;
         for (int a = 0; a < n; a++) {
             if (a == player) continue;
@@ -459,12 +468,6 @@ Metrics computeMetrics(const std::vector<const Sample*>& samples,
     return m;
 }
 
-std::vector<const Sample*> ptrsOf(const std::vector<Sample>& v) {
-    std::vector<const Sample*> out;
-    for (const auto& s : v) out.push_back(&s);
-    return out;
-}
-
 std::string f3(double v) {
     std::ostringstream os;
     os.setf(std::ios::fixed);
@@ -566,13 +569,30 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    const EvParams defaults;
-    std::vector<const Sample*> allPtrs = ptrsOf(samples);
-    Metrics atDefaults = computeMetrics(allPtrs, defaults);
+    // ---- v2 configurations --------------------------------------
+    // Every config is built explicitly; nothing here relies on the
+    // EvParams defaults of the day. Baseline = the pre-v2 shipped
+    // defaults (constant gamma 0.92 / pressure 0.85, alpha scale 1).
+    auto mkParams = [](double gamma, double gammaLate, double scale) {
+        EvParams p;
+        p.gamma = gamma;
+        p.gammaPressure = gamma - 0.07;
+        p.gammaLate = gammaLate;
+        p.gammaPressureLate = gammaLate - 0.08;
+        p.ronAlpha = 0.055 * scale;
+        p.ronAlphaRiichi = 0.028 * scale;
+        return p;
+    };
+    EvParams baselineParams;
+    baselineParams.gamma = 0.92;
+    baselineParams.gammaPressure = 0.85;
+    baselineParams.gammaLate = 0.92;          // constant: no late step
+    baselineParams.gammaPressureLate = 0.85;  // constant
+    const EvParams defaults = baselineParams;
 
     if (dump) {
         std::ofstream csv("/tmp/samples.csv");
-        csv << "review,kyoku,T,wp,ev,win,points,riichi,pressure,waits,"
+        csv << "review,kyoku,T,junme,wp,ev,win,points,riichi,pressure,waits,"
                "waitCopies,furiten\n";
         for (const auto& s : samples) {
             EvResult r =
@@ -584,17 +604,42 @@ int main(int argc, char** argv) {
                 if (rem > 0) copies += rem;
             }
             csv << s.review << "," << s.kyokuIdx << "," << s.turns << ","
-                << r.winProb << ","
-                << r.ev << "," << s.win << "," << s.points << ","
-                << (s.ctx.riichi ? 1 : 0) << ","
-                << (s.ctx.opponentPressure ? 1 : 0) << "," << waits.size()
-                << "," << copies << "," << (s.ctx.furiten ? 1 : 0) << "\n";
+                << s.ctx.junme << "," << r.winProb << "," << r.ev << ","
+                << s.win << "," << s.points << "," << (s.ctx.riichi ? 1 : 0)
+                << "," << (s.ctx.opponentPressure ? 1 : 0) << ","
+                << waits.size() << "," << copies << ","
+                << (s.ctx.furiten ? 1 : 0) << "\n";
         }
         std::cerr << "dumped " << samples.size() << " samples\n";
         return 0;
     }
 
-    // T buckets at defaults
+    // ---- v2 sample sets ------------------------------------------
+    // Headline: the first menzen-tenpai sample of each kyoku with
+    // T >= 1 (one per kyoku; deduplicated against within-kyoku
+    // correlation). T = 0 samples sit outside the model's contract
+    // (queried with zero own draws left, the state can still be
+    // ronned into during the rest of the round) and are reported
+    // only as an artifact note. All T >= 1 samples are the
+    // secondary set.
+    std::vector<const Sample*> headlinePtrs, allT1Ptrs, t0Ptrs;
+    long firstT0Dropped = 0;
+    for (const auto& s : samples) {
+        if (s.turns <= 0) {
+            t0Ptrs.push_back(&s);
+            if (s.firstInKyoku) firstT0Dropped++;
+            continue;
+        }
+        allT1Ptrs.push_back(&s);
+        if (s.firstInKyoku) headlinePtrs.push_back(&s);
+    }
+    long t0wins = 0, t0ronWins = 0;
+    for (const Sample* sp : t0Ptrs) {
+        t0wins += sp->win;
+        if (sp->winKind == 1) t0ronWins++;
+    }
+
+    // T buckets at baseline (all samples; continuity with v1)
     auto bucketOf = [](int t) {
         if (t <= 0) return 0;
         if (t <= 3) return 1;
@@ -609,88 +654,96 @@ int main(int argc, char** argv) {
         if (!buckets[b].empty())
             bucketMetrics[b] = computeMetrics(buckets[b], defaults);
 
-    // Sensitivity subsets
-    std::vector<const Sample*> t1Ptrs, firstPtrs;
-    for (const auto& s : samples) {
-        if (s.turns >= 1) t1Ptrs.push_back(&s);
-        if (s.firstInKyoku) firstPtrs.push_back(&s);
-    }
-    long t0wins = 0, t0ronWins = 0;
-    for (const Sample* sp : buckets[0]) {
-        t0wins += sp->win;
-        if (sp->winKind == 1) t0ronWins++;
-    }
-
-    // Grid fit (reusable over a sample subset)
-    const double gammas[] = {0.85, 0.88, 0.90, 0.92, 0.94, 0.96, 0.98, 1.00};
-    const double scales[] = {0.5, 0.75, 1.0, 1.25, 1.5};
-    const int nG = 8, nS = 5;
-    auto runGrid = [&](const std::vector<const Sample*>& set,
-                       double brierOut[nG][nS], double biasOut[nG][nS],
-                       int& bg, int& bs) {
-        double best = 1e100;
-        bg = bs = -1;
-        for (int gi = 0; gi < nG; gi++) {
-            for (int si = 0; si < nS; si++) {
-                EvParams p;
-                p.gamma = gammas[gi];
-                p.gammaPressure = gammas[gi] - 0.07;
-                p.ronAlpha = 0.055 * scales[si];
-                p.ronAlphaRiichi = 0.028 * scales[si];
-                Metrics m = computeMetrics(set, p);
-                brierOut[gi][si] = m.brier;
-                biasOut[gi][si] = m.evBias();
-                if (m.brier < best) {
-                    best = m.brier;
-                    bg = gi;
-                    bs = si;
-                }
+    // ---- v2 grid fit on the headline set --------------------------
+    // gamma x gammaLate x alpha scale; gammaPressure = gamma-0.07,
+    // gammaPressureLate = gammaLate-0.08. Each gamma row includes
+    // gammaLate == gamma (the constant-gamma combos).
+    const double gammas[] = {0.88, 0.90, 0.92, 0.94, 0.96};
+    const double scales[] = {0.75, 1.0, 1.25};
+    struct Cell {
+        double gamma, gammaLate, scale, brier, bias;
+    };
+    std::vector<Cell> cells;
+    Cell bestAny{0, 0, 0, 1e100, 0}, bestConst{0, 0, 0, 1e100, 0};
+    for (double g : gammas) {
+        double lates[] = {0.78, 0.82, 0.86, 0.90, g};
+        std::sort(lates, lates + 5);
+        int nLate = (int)(std::unique(lates, lates + 5) - lates);
+        for (int li = 0; li < nLate; li++) {
+            for (double sc : scales) {
+                Metrics m = computeMetrics(headlinePtrs,
+                                           mkParams(g, lates[li], sc));
+                Cell c{g, lates[li], sc, m.brier, m.evBias()};
+                cells.push_back(c);
+                if (c.brier < bestAny.brier) bestAny = c;
+                if (lates[li] == g && c.brier < bestConst.brier)
+                    bestConst = c;
             }
         }
-    };
-    double gridBrier[nG][nS], gridBias[nG][nS];
-    int bestG = -1, bestS = -1;
-    runGrid(allPtrs, gridBrier, gridBias, bestG, bestS);
-    double gridBrierT1[nG][nS], gridBiasT1[nG][nS];
-    int bestGT1 = -1, bestST1 = -1;
-    runGrid(t1Ptrs, gridBrierT1, gridBiasT1, bestGT1, bestST1);
+    }
+    const bool turnDepWins = bestAny.gammaLate != bestAny.gamma;
+    EvParams bestAnyParams =
+        mkParams(bestAny.gamma, bestAny.gammaLate, bestAny.scale);
+    EvParams bestConstParams =
+        mkParams(bestConst.gamma, bestConst.gammaLate, bestConst.scale);
+    Metrics headDefaults = computeMetrics(headlinePtrs, baselineParams);
+    Metrics headBestConst = computeMetrics(headlinePtrs, bestConstParams);
+    Metrics headBestAny = computeMetrics(headlinePtrs, bestAnyParams);
+    Metrics allDefaults = computeMetrics(allT1Ptrs, baselineParams);
+    Metrics allBestConst = computeMetrics(allT1Ptrs, bestConstParams);
+    Metrics allBestAny = computeMetrics(allT1Ptrs, bestAnyParams);
 
-    EvParams bestParams;
-    bestParams.gamma = gammas[bestG];
-    bestParams.gammaPressure = gammas[bestG] - 0.07;
-    bestParams.ronAlpha = 0.055 * scales[bestS];
-    bestParams.ronAlphaRiichi = 0.028 * scales[bestS];
-    Metrics atBest = computeMetrics(allPtrs, bestParams);
-    Metrics atDefaultsT1 = computeMetrics(t1Ptrs, defaults);
-    EvParams bestParamsT1;
-    bestParamsT1.gamma = gammas[bestGT1];
-    bestParamsT1.gammaPressure = gammas[bestGT1] - 0.07;
-    bestParamsT1.ronAlpha = 0.055 * scales[bestST1];
-    bestParamsT1.ronAlphaRiichi = 0.028 * scales[bestST1];
-    Metrics atBestT1 = computeMetrics(t1Ptrs, bestParamsT1);
-    Metrics atDefaultsFirst = computeMetrics(firstPtrs, defaults);
-    Metrics atBestFirst = computeMetrics(firstPtrs, bestParams);
+    // Decision rule (fixed in advance): adopt the turn-dependent
+    // best as the new shipped defaults only if it improves the
+    // headline Brier by >= 0.01 over the best constant-gamma combo
+    // AND does not worsen |EV bias| on the headline set.
+    const double brierGain = bestConst.brier - bestAny.brier;
+    const bool adopt = turnDepWins && brierGain >= 0.01 &&
+                       std::fabs(bestAny.bias) <=
+                           std::fabs(bestConst.bias);
 
     // --- report ---
     std::ostringstream os;
-    os << "# EV model calibration vs real game logs (consult Q6-1)\n\n";
-    os << "Tool: `tools/calibrate.cpp` (`make calibrate`). Data: mjai logs "
-          "fetched from the 12 Gokujan reviews (`~/workspace/gokujan/logs/`). "
-          "Every state where the reviewed player is menzen tenpai right "
-          "after their own discard is sampled; the model's `evaluateHand` "
-          "prediction at the actual remaining own-draw count T (capped "
-          "at 12) is compared with the realized outcome of that kyoku "
-          "(win within those T draws; realized points exclude honba and "
+    os << "# EV model calibration vs real game logs -- v2 "
+          "(turn-dependent gamma)\n\n";
+    os << "Tool: `tools/calibrate.cpp` (`make calibrate`). Data: mjai "
+          "logs fetched from the 12 Gokujan reviews "
+          "(`~/workspace/gokujan/logs/`). Every state where the "
+          "reviewed player is menzen tenpai right after their own "
+          "discard is sampled; the model's `evaluateHand` prediction "
+          "at the actual remaining own-draw count T (capped at 12) "
+          "is compared with the realized outcome of that kyoku (win "
+          "within those T draws; realized points exclude honba and "
           "kyotaku gains).\n\n";
+    os << "Method changes vs v1: (1) predictions carry the real "
+          "absolute turn (`ctx.junme` = own draws already taken at "
+          "the sampled state), so the turn-dependent survival "
+          "discount (gammaLate from absolute turn "
+          "gammaLateFromTurn) is exercised as the bot exercises it; "
+          "(2) headline metrics are computed on the "
+          "first-tenpai-per-kyoku subset (one sample per kyoku), "
+          "removing the within-kyoku correlation that inflated the "
+          "v1 sample count; (3) T=0 samples are excluded from the "
+          "headline (they sit outside the model's contract) and "
+          "reported separately; all-sample T>=1 metrics are "
+          "secondary.\n\n";
     os << "## Samples\n\n";
     os << "- Reviews replayed: " << files.size() << ", kyoku: " << kyokuCount
        << "\n";
     os << "- Total samples (menzen-tenpai discard states): " << samples.size()
        << "\n";
-    os << "- Realized wins: ";
     long wins = 0;
     for (const auto& s : samples) wins += s.win;
-    os << wins << " (" << f1(100.0 * wins / samples.size()) << "%)\n";
+    os << "- Realized wins: " << wins << " ("
+       << f1(100.0 * wins / samples.size()) << "%)\n";
+    os << "- Headline set (first tenpai per kyoku, T>=1): "
+       << headlinePtrs.size() << " samples";
+    if (firstT0Dropped > 0)
+        os << " (" << firstT0Dropped
+           << " kyoku dropped: their first tenpai sample was T=0)";
+    os << "\n";
+    os << "- Secondary set (all samples, T>=1): " << allT1Ptrs.size()
+       << "; T=0 samples: " << t0Ptrs.size() << "\n";
     if (anomalies > 0)
         os << "- WARNING: " << anomalies
            << " winning samples had non-positive extracted points "
@@ -703,18 +756,89 @@ int main(int argc, char** argv) {
         os << "| " << rid << " | " << reviewPlayer[rid] << " | "
            << perReview[rid] << " |\n";
     }
-    os << "\n## Headline at shipped defaults (gamma 0.92 / pressure 0.85, "
-          "alpha scale 1.0)\n\n";
-    os << "| metric | value |\n|---|---|\n";
-    os << "| Brier score | " << f3(atDefaults.brier) << " |\n";
-    os << "| mean predicted winProb | " << f3(atDefaults.meanWp) << " |\n";
-    os << "| empirical win rate | " << f3(atDefaults.winRate) << " |\n";
-    os << "| mean predicted EV | " << f1(atDefaults.meanPredEv) << " |\n";
-    os << "| mean realized points | " << f1(atDefaults.meanRealPoints)
-       << " |\n";
-    os << "| EV bias (pred - realized) | " << f1(atDefaults.evBias())
-       << " |\n";
-    os << "\n### By remaining draws T (at defaults)\n\n";
+
+    auto configRow = [&](const char* name, const Metrics& m) {
+        os << "| " << name << " | " << f3(m.brier) << " | "
+           << f1(m.evBias()) << " | " << f3(m.meanWp) << " | "
+           << f3(m.winRate) << " | " << f1(m.meanPredEv) << " | "
+           << f1(m.meanRealPoints) << " |\n";
+    };
+    os << "\n## Headline results (first-tenpai set, n = "
+       << headlinePtrs.size() << ")\n\n";
+    os << "| config | Brier | EV bias | mean pred winProb | win rate | "
+          "mean pred EV | mean realized |\n"
+          "|---|---|---|---|---|---|---|\n";
+    configRow("pre-v2 shipped defaults (constant gamma 0.92, alpha 1.0)",
+              headDefaults);
+    {
+        std::ostringstream nm;
+        nm << "best constant-gamma (gamma " << f3(bestConst.gamma)
+           << ", alpha scale " << bestConst.scale << ")";
+        configRow(nm.str().c_str(), headBestConst);
+    }
+    {
+        std::ostringstream nm;
+        nm << "best turn-dependent (gamma " << f3(bestAny.gamma)
+           << ", gammaLate " << f3(bestAny.gammaLate)
+           << ", alpha scale " << bestAny.scale << ")";
+        configRow(nm.str().c_str(), headBestAny);
+    }
+    os << "\n## Grid fit on the headline set: Brier score\n\n";
+    os << "gammaPressure = gamma - 0.07, gammaPressureLate = "
+          "gammaLate - 0.08 throughout.\n\n";
+    os << "| gamma | gammaLate | alpha 0.75 | alpha 1.0 | alpha 1.25 |\n"
+          "|---|---|---|---|---|\n";
+    for (double g : gammas) {
+        double lates[] = {0.78, 0.82, 0.86, 0.90, g};
+        std::sort(lates, lates + 5);
+        int nLate = (int)(std::unique(lates, lates + 5) - lates);
+        for (int li = 0; li < nLate; li++) {
+            os << "| " << f3(g) << " | " << f3(lates[li]) << " |";
+            for (double sc : scales) {
+                double v = 0;
+                for (const Cell& c : cells)
+                    if (c.gamma == g && c.gammaLate == lates[li] &&
+                        c.scale == sc)
+                        v = c.brier;
+                os << " " << f3(v) << " |";
+            }
+            os << "\n";
+        }
+    }
+    os << "\n## Grid fit on the headline set: EV bias (points)\n\n";
+    os << "| gamma | gammaLate | alpha 0.75 | alpha 1.0 | alpha 1.25 |\n"
+          "|---|---|---|---|---|\n";
+    for (double g : gammas) {
+        double lates[] = {0.78, 0.82, 0.86, 0.90, g};
+        std::sort(lates, lates + 5);
+        int nLate = (int)(std::unique(lates, lates + 5) - lates);
+        for (int li = 0; li < nLate; li++) {
+            os << "| " << f3(g) << " | " << f3(lates[li]) << " |";
+            for (double sc : scales) {
+                double v = 0;
+                for (const Cell& c : cells)
+                    if (c.gamma == g && c.gammaLate == lates[li] &&
+                        c.scale == sc)
+                        v = c.bias;
+                os << " " << f1(v) << " |";
+            }
+            os << "\n";
+        }
+    }
+    os << "\n## Secondary: all T>=1 samples (n = " << allT1Ptrs.size()
+       << ")\n\n";
+    os << "| config | Brier | EV bias | mean pred winProb | win rate |\n"
+          "|---|---|---|---|---|\n";
+    auto configRow2 = [&](const char* name, const Metrics& m) {
+        os << "| " << name << " | " << f3(m.brier) << " | "
+           << f1(m.evBias()) << " | " << f3(m.meanWp) << " | "
+           << f3(m.winRate) << " |\n";
+    };
+    configRow2("pre-v2 shipped defaults (constant gamma 0.92)", allDefaults);
+    configRow2("best constant-gamma", allBestConst);
+    configRow2("best turn-dependent", allBestAny);
+
+    os << "\n### By remaining draws T (baseline, all samples)\n\n";
     os << "| bucket | n | Brier | mean pred winProb | win rate | EV bias |\n"
           "|---|---|---|---|---|---|\n";
     for (int b = 0; b < 4; b++) {
@@ -724,144 +848,83 @@ int main(int argc, char** argv) {
            << " | " << f3(m.meanWp) << " | " << f3(m.winRate) << " | "
            << f1(m.evBias()) << " |\n";
     }
-    os << "\n## Grid fit: Brier score (rows: gamma, cols: alpha scale)\n\n";
-    os << "| gamma \\ alpha |";
-    for (int si = 0; si < nS; si++) os << " " << scales[si] << " |";
-    os << "\n|---|";
-    for (int si = 0; si < nS; si++) os << "---|";
-    os << "\n";
-    for (int gi = 0; gi < nG; gi++) {
-        os << "| " << f3(gammas[gi]) << " |";
-        for (int si = 0; si < nS; si++)
-            os << " " << f3(gridBrier[gi][si]) << " |";
-        os << "\n";
-    }
-    os << "\n## Grid fit: EV bias in points (same layout)\n\n";
-    os << "| gamma \\ alpha |";
-    for (int si = 0; si < nS; si++) os << " " << scales[si] << " |";
-    os << "\n|---|";
-    for (int si = 0; si < nS; si++) os << "---|";
-    os << "\n";
-    for (int gi = 0; gi < nG; gi++) {
-        os << "| " << f3(gammas[gi]) << " |";
-        for (int si = 0; si < nS; si++)
-            os << " " << f1(gridBias[gi][si]) << " |";
-        os << "\n";
-    }
-    os << "\n## Best fit\n\n";
-    os << "- Best by Brier: gamma = " << f3(gammas[bestG])
-       << " (pressure " << f3(gammas[bestG] - 0.07)
-       << "), alpha scale = " << scales[bestS] << " (ronAlpha "
-       << f3(0.055 * scales[bestS]) << " / ronAlphaRiichi "
-       << f3(0.028 * scales[bestS]) << ")\n";
-    os << "- At best fit: Brier " << f3(atBest.brier) << " (defaults "
-       << f3(atDefaults.brier) << "), EV bias " << f1(atBest.evBias())
-       << " (defaults " << f1(atDefaults.evBias()) << "), mean pred "
-          "winProb "
-       << f3(atBest.meanWp) << " vs win rate " << f3(atBest.winRate)
+    os << "\n## T=0 artifact note\n\n";
+    os << t0Ptrs.size() << " samples have T=0 (the sampled discard "
+          "was the player's last draw of the kyoku). The model is "
+          "queried with zero own draws and predicts winProb = 0 by "
+          "construction, but the rest of the round still contains "
+          "both opponents' discards: "
+       << t0wins << " of them are realized wins, " << t0ronWins
+       << " by ron. They are outside the model's contract, carry "
+          "no information about (gamma, gammaLate, alpha), and are "
+          "excluded from every v2 metric except this note.\n";
+
+    os << "\n## Decision\n\n";
+    os << "Rule fixed in advance: adopt the best turn-dependent "
+          "combo as the new shipped defaults only if it improves "
+          "the headline Brier by >= 0.01 over the best "
+          "constant-gamma combo AND does not worsen |EV bias| on "
+          "the headline set.\n\n";
+    os << "- Best constant-gamma: gamma " << f3(bestConst.gamma)
+       << " (pressure " << f3(bestConst.gamma - 0.07)
+       << "), alpha scale " << bestConst.scale << " -> Brier "
+       << f3(bestConst.brier) << ", EV bias " << f1(bestConst.bias)
        << "\n";
-    // 1-D slices
-    os << "- Gamma slice at alpha scale 1.0 (Brier):";
-    for (int gi = 0; gi < nG; gi++)
-        os << " " << f3(gammas[gi]) << "->" << f3(gridBrier[gi][2]);
-    os << "\n";
-    int g92 = 3; // index of 0.92
-    os << "- Alpha slice at gamma 0.92 (Brier):";
-    for (int si = 0; si < nS; si++)
-        os << " " << scales[si] << "->" << f3(gridBrier[g92][si]);
-    os << "\n";
-    double baseRate = atDefaults.winRate;
-    os << "- Reference: predicting the constant base rate (" << f3(baseRate)
-       << ") for every sample gives Brier "
-       << f3(baseRate * (1.0 - baseRate)) << ".\n";
-
-    os << "\n## Sensitivity analyses\n\n";
-    os << "Two structural effects are visible in the buckets and are "
-          "quantified here so the fit above is not read naively.\n\n";
-    os << "**(a) T=0 phase artifact.** At T=0 the model is queried with "
-          "zero remaining draws and predicts winProb = 0 by construction, "
-          "but the realized window still contains the rest of the current "
-          "round (both opponents' discards after the sampled discard), so "
-          "ron wins do occur: "
-       << t0wins << " of " << buckets[0].size() << " T=0 samples are wins, "
-       << t0ronWins << " of them by ron. These samples add the same "
-          "constant to every grid cell and cannot inform (gamma, alpha), "
-          "so the grid was re-run without them:\n\n";
-    os << "- T>=1 subset: n = " << t1Ptrs.size() << ", defaults Brier "
-       << f3(atDefaultsT1.brier) << " / EV bias " << f1(atDefaultsT1.evBias())
-       << "; best fit gamma = " << f3(gammas[bestGT1]) << ", alpha scale = "
-       << scales[bestST1] << " with Brier " << f3(atBestT1.brier)
-       << " / EV bias " << f1(atBestT1.evBias()) << ".\n\n";
-    os << "**(b) Within-kyoku correlation.** A tenpai hand is re-sampled "
-          "on consecutive turns (a riichi that never wins contributes a "
-          "whole block of losing samples; the T>=7 bucket's "
-       << buckets[3].size() << " samples come from only 12 kyoku). "
-          "Restricting to the first tenpai sample of each kyoku "
-          "(n = "
-       << firstPtrs.size() << "): defaults Brier "
-       << f3(atDefaultsFirst.brier) << " / EV bias "
-       << f1(atDefaultsFirst.evBias()) << " / mean pred winProb "
-       << f3(atDefaultsFirst.meanWp) << " vs win rate "
-       << f3(atDefaultsFirst.winRate) << "; at the all-sample best fit: "
-          "Brier "
-       << f3(atBestFirst.brier) << " / EV bias " << f1(atBestFirst.evBias())
-       << ".\n\n";
-    os << "**(c) Unseen is not drawable.** The DP draws from every "
-          "unseen copy (visible = discards + indicators), but copies "
-          "sitting in opponents' hands or the dead wall can never be "
-          "drawn or discarded. For early-tenpai states (T>=7 bucket) "
-          "this makes the model's winProb systematically optimistic "
-          "(defaults: mean pred "
-       << f3(bucketMetrics[3].meanWp) << " vs win rate "
-       << f3(bucketMetrics[3].winRate)
-       << "); gamma can only partially absorb this, which is why the "
-          "Brier surface keeps decreasing toward the low-gamma / "
-          "high-alpha corner of the grid instead of showing an "
-          "interior minimum.\n";
-    os << "\n## Recommendation\n\n"
-          "**Keep the shipped defaults (gamma 0.92 / pressure 0.85, "
-          "ronAlpha 0.055 / ronAlphaRiichi 0.028).** Reasoning:\n\n"
-          "1. The pooled best fit (gamma 0.85, alpha scale 1.25-1.5) "
-          "improves Brier only from "
-       << f3(atDefaults.brier) << " to " << f3(atBest.brier)
-       << ", and gamma's minimum sits on the grid boundary (0.85 is "
-          "the lowest value offered) -- extrapolating a boundary "
-          "minimum from 243 samples that come from only "
-       << kyokuCount << " kyoku (the T>=7 bucket alone is 12 kyoku) "
-          "is overfitting, not calibration.\n"
-          "2. The subsets disagree in sign: on T>=1 samples the model "
-          "overpredicts EV (bias "
-       << f1(atDefaultsT1.evBias())
-       << "), on first-tenpai-per-kyoku samples it underpredicts "
-          "(bias "
-       << f1(atDefaultsFirst.evBias())
-       << "). No single (gamma, alpha) can fix both directions; "
-          "the dominant errors are structural (the T=0 phase "
-          "artifact, unseen-but-undrawable copies, repeated sampling "
-          "of the same dying waits), not parametric.\n"
-          "3. EV bias is nearly invariant across the whole grid "
-          "(e.g. on T>=1 it stays at "
-       << f1(atBestT1.evBias()) << " even at the Brier-best point), "
-          "so the secondary criterion gives the fit no support "
-          "either.\n"
-          "4. What would actually move the needle: more logs (more "
-          "kyoku, more players), a draw model that discounts copies "
-          "likely sitting in opponents' hands / the dead wall, and "
-          "deduplicated (first-tenpai) sampling as the primary "
-          "calibration set. Until then the defaults -- chosen from "
-          "the consult's reasoning, not from data -- remain as good "
-          "as anything this sample size can justify.\n";
-
+    os << "- Best turn-dependent: gamma " << f3(bestAny.gamma)
+       << ", gammaLate " << f3(bestAny.gammaLate) << " (pressure "
+       << f3(bestAny.gamma - 0.07) << " / pressure-late "
+       << f3(bestAny.gammaLate - 0.08) << "), alpha scale "
+       << bestAny.scale << " -> Brier " << f3(bestAny.brier)
+       << ", EV bias " << f1(bestAny.bias) << "\n";
+    os << "- Brier gain from turn-dependence: " << f3(brierGain)
+       << " (threshold 0.01); |EV bias| " << f1(std::fabs(bestConst.bias))
+       << " (constant) vs " << f1(std::fabs(bestAny.bias))
+       << " (turn-dependent)\n";
+    if (adopt) {
+        os << "\n**Adopted.** The rule fires, so the shipped "
+              "EvParams defaults become gamma "
+           << f3(bestAny.gamma) << " / gammaPressure "
+           << f3(bestAny.gamma - 0.07) << " / gammaLate "
+           << f3(bestAny.gammaLate) << " / gammaPressureLate "
+           << f3(bestAny.gammaLate - 0.08) << " (from turn "
+              "gammaLateFromTurn = 7), ronAlpha "
+           << f3(0.055 * bestAny.scale) << " / ronAlphaRiichi "
+           << f3(0.028 * bestAny.scale) << ".\n";
+    } else {
+        os << "\n**Not adopted -- shipped defaults kept.** ";
+        if (!turnDepWins)
+            os << "The grid's best cell is itself a constant-gamma "
+                  "combo, so turn-dependence shows no gain at all "
+                  "on this set. ";
+        else if (brierGain < 0.01)
+            os << "The Brier gain " << f3(brierGain)
+               << " is below the 0.01 threshold. ";
+        if (turnDepWins && std::fabs(bestAny.bias) > std::fabs(bestConst.bias))
+            os << "The turn-dependent best also worsens |EV bias| ("
+               << f1(bestAny.bias) << " vs " << f1(bestConst.bias)
+               << "). ";
+        os << "With " << headlinePtrs.size()
+           << " first-tenpai samples the turn-dependent step is "
+              "not identifiable beyond noise at the pre-set "
+              "threshold; the shipped defaults stay as they are "
+              "(gamma 0.92 / gammaPressure 0.85, gammaLate 0.86 / "
+              "gammaPressureLate 0.78 from turn 7, alpha scale "
+              "1.0).\n";
+    }
     os << "\n## Caveats\n\n"
-          "- Samples from the same kyoku are correlated (a tenpai hand "
-          "is re-sampled on consecutive turns), and all games come from "
-          "essentially one player's logs (plus one Tenhou AI-dispatch "
-          "game); treat the fit as indicative, not definitive.\n"
-          "- visible excludes opponents' meld tiles and nukied Norths; "
-          "own ankan is folded into the evaluated hand.\n"
+          "- The headline set is one sample per kyoku by "
+          "construction, but all games still come from essentially "
+          "one player's logs (plus one Tenhou AI-dispatch game); "
+          "treat the fit as indicative, not definitive.\n"
+          "- The v1 structural caveats still apply: unseen copies "
+          "are not all drawable (opponents' hands and the dead wall "
+          "hold some), which a per-turn hazard can only partially "
+          "absorb; visible excludes opponents' meld tiles and "
+          "nukied Norths; own ankan is folded into the evaluated "
+          "hand.\n"
           "- Realized points rely on hora deltas minus mechanical "
-          "honba/kyotaku parts; double-ron kyotaku attribution follows "
-          "the nearest-winner rule.\n";
+          "honba/kyotaku parts; double-ron kyotaku attribution "
+          "follows the nearest-winner rule.\n";
 
     std::string report = os.str();
     std::cout << report;

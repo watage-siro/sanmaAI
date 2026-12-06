@@ -57,6 +57,8 @@ sanma::EvParams neutralParams() {
     sanma::EvParams p;
     p.gamma = 1.0;
     p.gammaPressure = 1.0;
+    p.gammaLate = 1.0;
+    p.gammaPressureLate = 1.0;
     p.ronModel = false;
     return p;
 }
@@ -326,6 +328,106 @@ int main() {
         EvResult vp = evaluateHand(wide, zero, pc, pp, 8);
         check("gammaPressure < gamma lowers ev further", vp.ev < vg.ev,
               std::to_string(vp.ev) + " vs " + std::to_string(vg.ev));
+    }
+
+    // ---- Turn-dependent gamma on the analytic tanki hand ----------
+    // Same fixture (q = 3/4, a = 36000). gammaLateFromTurn = 7.
+    {
+        Counts h = hand({"1p", "1p", "1p", "2p", "2p", "2p", "3s", "3s",
+                         "3s", "4s", "4s", "4s", "5p"});
+        Counts vis{};
+        for (int t = 0; t < kTileTypes; ++t) vis[t] = 4 - h[t];
+        vis[tileIndex("5p")] = 0;
+        vis[kNorth] = 3;
+        // (a) All-late: junme = 7, gamma = 1, gammaLate = 0.5. Every
+        // transition is late, so r = 0.5 * 0.25 and the plain
+        // geometric closed form applies with r.
+        {
+            EvParams tp = neutralParams();
+            tp.gammaLate = 0.5; // gamma / pressure lates stay 1 / 0.5
+            tp.gammaPressureLate = 0.5;
+            EvContext jc = ctx(false);
+            jc.junme = 7;
+            const double r = 0.5 * 0.25;
+            const double geom = (1.0 - std::pow(r, 4)) / (1.0 - r);
+            EvResult v = evaluateHand(h, vis, jc, tp, 4);
+            check("gammaLate all-late tanki ev",
+                  near(v.ev, 36000.0 * geom, 0.01),
+                  "got " + std::to_string(v.ev) + " want " +
+                      std::to_string(36000.0 * geom));
+            check("gammaLate all-late tanki wp",
+                  near(v.winProb, 0.75 * geom, 1e-9),
+                  "got " + std::to_string(v.winProb));
+        }
+        // (b) Boundary crossing: junme = 6, gamma = 1, gammaLate =
+        // 0.5, T = 4. Transitions sit at absolute turns 6,7,8,9:
+        // r = (0.25, 0.125, 0.125, 0.125); S = 1 + r0 + r0*r1 +
+        // r0*r1*r2.
+        {
+            EvParams tp = neutralParams();
+            tp.gammaLate = 0.5;
+            tp.gammaPressureLate = 0.5;
+            EvContext jc = ctx(false);
+            jc.junme = 6;
+            const double s = 1.0 + 0.25 + 0.25 * 0.125 +
+                             0.25 * 0.125 * 0.125;
+            EvResult v = evaluateHand(h, vis, jc, tp, 4);
+            check("gammaLate boundary tanki ev",
+                  near(v.ev, 36000.0 * s, 0.01),
+                  "got " + std::to_string(v.ev) + " want " +
+                      std::to_string(36000.0 * s));
+            check("gammaLate boundary tanki wp",
+                  near(v.winProb, 0.75 * s, 1e-9),
+                  "got " + std::to_string(v.winProb));
+        }
+        // (c) Never late within the horizon == constant gamma:
+        // gammaLateFromTurn pushed past every transition must
+        // reproduce the constant-gamma value to 1e-12.
+        {
+            EvParams a = neutralParams();
+            a.gamma = 0.92;
+            a.gammaLate = 0.92;
+            a.gammaPressureLate = 0.85;
+            EvParams b = neutralParams();
+            b.gamma = 0.92;
+            b.gammaLate = 0.80; // different, but never reached
+            b.gammaPressureLate = 0.70;
+            b.gammaLateFromTurn = 100;
+            EvContext jc = ctx(false);
+            jc.junme = 3;
+            EvResult va = evaluateHand(h, vis, jc, a, 6);
+            EvResult vb = evaluateHand(h, vis, jc, b, 6);
+            check("gammaLate unreached == constant (ev)",
+                  near(vb.ev, va.ev, 1e-12 * std::max(1.0, va.ev)),
+                  std::to_string(vb.ev) + " vs " + std::to_string(va.ev));
+            check("gammaLate unreached == constant (wp)",
+                  near(vb.winProb, va.winProb, 1e-12),
+                  std::to_string(vb.winProb) + " vs " +
+                      std::to_string(va.winProb));
+        }
+        // (d) Late gamma lowers a recursive value once the horizon
+        // crosses the boundary, and junme shifts the boundary.
+        {
+            Counts wide = hand({"3p", "4p", "5p", "6p", "7p", "8p",
+                                "2s", "3s", "4s", "6s", "7s", "9s", "E"});
+            EvParams base = neutralParams(); // all gammas 1
+            EvParams late = neutralParams();
+            late.gammaLate = 0.80;
+            late.gammaPressureLate = 0.80;
+            EvResult vBase = evaluateHand(wide, zero, ctx(false), base, 10);
+            EvResult vLate0 = evaluateHand(wide, zero, ctx(false), late, 10);
+            EvContext j5 = ctx(false);
+            j5.junme = 5;
+            EvResult vLate5 = evaluateHand(wide, zero, j5, late, 10);
+            check("gammaLate lowers recursive ev (junme 0)",
+                  vLate0.ev < vBase.ev && vLate0.winProb < vBase.winProb,
+                  std::to_string(vLate0.ev) + " vs " +
+                      std::to_string(vBase.ev));
+            check("gammaLate lowers more at junme 5",
+                  vLate5.ev < vLate0.ev,
+                  std::to_string(vLate5.ev) + " vs " +
+                      std::to_string(vLate0.ev));
+        }
     }
 
     // ---- Ron model on a dama pinfu ryanmen tenpai ------------------

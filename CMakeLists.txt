@@ -19,6 +19,17 @@ target_link_libraries(test_ev PRIVATE engine)
 
 add_executable(sanma_bot bot/main.cpp)
 target_link_libraries(sanma_bot PRIVATE engine)
+
+# Phase 3 simulator (not part of the default build).
+add_executable(sim_fuzz EXCLUDE_FROM_ALL
+    sim/fuzz_main.cpp sim/engine.cpp sim/players.cpp)
+target_include_directories(sim_fuzz PRIVATE sim third_party)
+target_link_libraries(sim_fuzz PRIVATE engine)
+
+add_executable(sim_run EXCLUDE_FROM_ALL
+    sim/run_main.cpp sim/engine.cpp sim/players.cpp)
+target_include_directories(sim_run PRIVATE sim third_party)
+target_link_libraries(sim_run PRIVATE engine)
 target_include_directories(sanma_bot PRIVATE third_party)
 
 # Benchmark / correctness gate for bestDiscard(); not built by default.

@@ -50,6 +50,20 @@ build/calibrate: engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/shante
 calibrate: build/calibrate
 	./build/calibrate ../gokujan/logs tools/calibration-results.md
 
+# Phase 3 simulator; not built by default.
+# Run: ./build/sim_fuzz --kyoku 1000 / ./build/sim_run --games 30 ...
+SIM_SRCS := engine/shanten.cpp engine/score.cpp engine/ev.cpp sim/engine.cpp sim/players.cpp
+build/sim_fuzz: $(SIM_SRCS) engine/shanten.h engine/score.h engine/ev.h sim/sim_types.h sim/engine.h sim/players.h third_party/nlohmann/json.hpp sim/fuzz_main.cpp
+	mkdir -p build
+	$(CXX) $(CXXFLAGS) -Iengine -Isim -Ithird_party $(SIM_SRCS) sim/fuzz_main.cpp -o $@
+
+build/sim_run: $(SIM_SRCS) engine/shanten.h engine/score.h engine/ev.h sim/sim_types.h sim/engine.h sim/players.h third_party/nlohmann/json.hpp sim/run_main.cpp
+	mkdir -p build
+	$(CXX) $(CXXFLAGS) -Iengine -Isim -Ithird_party $(SIM_SRCS) sim/run_main.cpp -o $@
+
+sim_fuzz: build/sim_fuzz
+sim_run: build/sim_run
+
 test: build/test_shanten build/test_score build/test_ev
 	./build/test_shanten
 	./build/test_score
@@ -74,4 +88,4 @@ build/bench_ev: bench/bench_ev.cpp engine/shanten.cpp engine/score.cpp engine/ev
 clean:
 	rm -rf build
 
-.PHONY: all test smoke bottest bench benchev agreement regret clean
+.PHONY: all test smoke bottest bench benchev agreement regret calibrate sim_fuzz sim_run clean
