@@ -636,11 +636,16 @@ int main() {
         }
     }
 
-    // ---- Per-tile furiten via EvContext::ownDiscards --------------
-    // Hand A again (waits 2s/5s/8s). A wait tile in our own
-    // discards loses only its ron part; all waits discarded == ron
-    // off. T=1 keeps the hand on the closed form (no sideways
-    // swaps), so the equalities are exact.
+    // ---- River furiten via EvContext::ownDiscards (P1-1) -------
+    // Real rule: if ANY wait tile is among our own discards, ron
+    // is blocked on EVERY wait (river furiten). So a single
+    // furiten wait makes the whole ron part vanish and the value
+    // equals the ron-off value exactly, while the tsumo part is
+    // unaffected. (This block previously encoded the wrong
+    // per-tile rule -- only the discarded wait's ron part was
+    // skipped; audit 2026-12-08, finding P1-1.) Hand A again
+    // (waits 2s/5s/8s). T=1 keeps the hand on the closed form (no
+    // sideways swaps), so the equalities are exact.
     {
         Counts hA = hand({"2p", "3p", "4p", "5p", "6p", "7p", "3s", "4s",
                           "5s", "6s", "7s", "9s", "9s"});
@@ -657,16 +662,22 @@ int main() {
         EvResult vBoth = evaluateHand(hA, zero, c2, rp, 1);
         EvParams off = neutralParams(); // ron off
         EvResult vOff = evaluateHand(hA, zero, ctx(false), off, 1);
-        check("ownDiscards: one furiten wait lowers ev",
-              vNone.ev > vOne.ev && vOne.ev > vBoth.ev,
-              std::to_string(vNone.ev) + " / " + std::to_string(vOne.ev) +
-                  " / " + std::to_string(vBoth.ev));
-        check("ownDiscards: one furiten wait lowers wp",
-              vNone.winProb > vOne.winProb &&
-                  vOne.winProb > vBoth.winProb,
-              std::to_string(vNone.winProb) + " / " +
-                  std::to_string(vOne.winProb) + " / " +
-                  std::to_string(vBoth.winProb));
+        check("ownDiscards regression P1-1: ron part positive with no "
+              "furiten wait (control)",
+              vNone.ev > vOff.ev && vNone.winProb > vOff.winProb,
+              std::to_string(vNone.ev) + " / " +
+                  std::to_string(vNone.winProb) + " vs off " +
+                  std::to_string(vOff.ev) + " / " +
+                  std::to_string(vOff.winProb));
+        check("ownDiscards regression P1-1: one furiten wait zeroes the "
+              "whole ron part (ev)",
+              near(vOne.ev, vOff.ev, 1e-9),
+              std::to_string(vOne.ev) + " vs " + std::to_string(vOff.ev));
+        check("ownDiscards regression P1-1: one furiten wait zeroes the "
+              "whole ron part (wp)",
+              near(vOne.winProb, vOff.winProb, 1e-9),
+              std::to_string(vOne.winProb) + " vs " +
+                  std::to_string(vOff.winProb));
         check("ownDiscards: all waits furiten == ron off (ev)",
               near(vBoth.ev, vOff.ev, 1e-9),
               std::to_string(vBoth.ev) + " vs " + std::to_string(vOff.ev));
@@ -682,6 +693,9 @@ int main() {
     // back candidate qualifies and both groups share one horizon:
     // tierCapShanten1 (=9) with tiers on, the full 12 with tiers
     // off (no hidden 9/6 clamp; audit 2026-12-06, finding 3 note).
+    // The evaluateHand references use the reflected inputs
+    // (discarded 9s counted as visible and as an own discard), as
+    // evaluateDiscardsEv does since the P1-2 fix.
     {
         Counts h14 = hand({"2p", "3p", "3p", "4p", "5p", "6p", "7p",
                            "3s", "4s", "5s", "6s", "7s", "9s", "9s"});
@@ -690,7 +704,11 @@ int main() {
         EvParams pOff = neutralParams();
         pOff.tierCapsEnabled = false;
         auto eOff = evaluateDiscardsEv(h14, zero, ctx(false), pOff, 12);
-        EvResult v12 = evaluateHand(h13, zero, ctx(false), pOff, 12);
+        Counts visAfter9 = zero;
+        visAfter9[tileIndex("9s")] = 1;
+        EvContext ctxAfter9 = ctx(false);
+        ctxAfter9.ownDiscards[tileIndex("9s")] = 1;
+        EvResult v12 = evaluateHand(h13, visAfter9, ctxAfter9, pOff, 12);
         const DiscardEv* dOff = findEv(eOff, tileIndex("9s"));
         check("cmpTurns tiers-off entry exists", dOff != nullptr);
         if (dOff) {
@@ -705,7 +723,7 @@ int main() {
         }
         EvParams pOn = neutralParams(); // tiers on, caps 9 / 6
         auto eOn = evaluateDiscardsEv(h14, zero, ctx(false), pOn, 12);
-        EvResult v9 = evaluateHand(h13, zero, ctx(false), pOn, 9);
+        EvResult v9 = evaluateHand(h13, visAfter9, ctxAfter9, pOn, 9);
         const DiscardEv* dOn = findEv(eOn, tileIndex("9s"));
         check("cmpTurns tiers-on entry exists", dOn != nullptr);
         if (dOn) {
@@ -794,6 +812,114 @@ int main() {
         check("phantom route: no win from nonexistent tiles",
               rp.winProb == 0.0 && rp.ev == 0.0,
               "wp=" + std::to_string(rp.winProb));
+    }
+
+    // ---- Candidate discard reflected in visible / own river (P1-2)
+    // evaluateDiscardsEv must evaluate each candidate with the
+    // discarded tile itself reflected: it leaves the drawable pool
+    // (counts as visible) and joins our own river (so a resulting
+    // hand that waits on the discarded tile is river-furiten).
+    // Before the fix a single Evaluator built from the ORIGINAL
+    // visible/ctx was shared by all candidates, overstating the
+    // discarded tile's remaining copies and missing the furiten
+    // the discard itself creates (audit 2026-12-08, finding P1-2;
+    // the riichi path in sim/players.cpp already applied the
+    // per-candidate visAfter correction). With tier caps and
+    // shanten-back off, every candidate is evaluated at exactly T,
+    // so each entry must equal evaluateHand of the resulting hand
+    // under the reflected visible/ctx -- for EVERY candidate.
+    {
+        Counts h14 = hand({"2p", "3p", "4p", "5p", "6p", "7p", "3s",
+                           "4s", "5s", "5s", "6s", "7s", "9s", "9s"});
+        Counts vis{};
+        vis[tileIndex("E")] = 2;
+        vis[tileIndex("1m")] = 1;
+        EvContext base = ctx(false);
+        base.ownDiscards[tileIndex("9p")] = 1;
+        EvParams pp = neutralParams(); // gamma = 1
+        pp.ronModel = true;
+        pp.tierCapsEnabled = false;
+        pp.enableShantenBack = false;
+        const int T = 4;
+        auto evs = evaluateDiscardsEv(h14, vis, base, pp, T);
+        bool allMatch = true;
+        std::string mismatch;
+        for (int d = 0; d < kTileTypes; ++d) {
+            if (h14[d] == 0) continue;
+            const DiscardEv* e = findEv(evs, d);
+            if (!e) { allMatch = false; mismatch = "missing entry"; break; }
+            Counts h13 = h14;
+            h13[d]--;
+            Counts visAfter = vis;
+            visAfter[d]++;
+            EvContext ctxAfter = base;
+            ctxAfter.ownDiscards[d]++;
+            EvResult ref = evaluateHand(h13, visAfter, ctxAfter, pp, T);
+            if (!near(e->ev, ref.ev, 1e-9) ||
+                !near(e->winProb, ref.winProb, 1e-9)) {
+                allMatch = false;
+                mismatch = "tile " + std::to_string(d) + ": got " +
+                           std::to_string(e->ev) + "/" +
+                           std::to_string(e->winProb) + " want " +
+                           std::to_string(ref.ev) + "/" +
+                           std::to_string(ref.winProb);
+                break;
+            }
+        }
+        check("P1-2: every candidate evaluated with its discard "
+              "reflected (visible + ownDiscards)",
+              allMatch, mismatch);
+    }
+
+    // Targeted pin: discarding 5s from hand A + 5s leaves hand A
+    // (tenpai, waits 2s/5s/8s) -- and 5s is itself a wait, so the
+    // discard creates river furiten: the ron part must vanish and
+    // the tsumo part must use the reflected pool (94 tiles, 5s down
+    // to 2 copies: wp == 10/94 at T=1). The un-reflected reference
+    // (the pre-fix value) keeps a positive ron part and the 11/95
+    // pool, so it is strictly higher.
+    {
+        Counts hA = hand({"2p", "3p", "4p", "5p", "6p", "7p", "3s",
+                          "4s", "5s", "6s", "7s", "9s", "9s"});
+        Counts h14 = hand({"2p", "3p", "4p", "5p", "6p", "7p", "3s",
+                           "4s", "5s", "5s", "6s", "7s", "9s", "9s"});
+        EvParams rp = neutralParams(); // gamma = 1
+        rp.ronModel = true;
+        rp.tierCapsEnabled = false;
+        rp.enableShantenBack = false;
+        auto evs = evaluateDiscardsEv(h14, zero, ctx(false), rp, 1);
+        const DiscardEv* e5 = findEv(evs, tileIndex("5s"));
+        check("P1-2 fixture: 5s entry exists", e5 != nullptr);
+        Counts visAfter{};
+        visAfter[tileIndex("5s")] = 1;
+        EvContext ctxAfter = ctx(false);
+        ctxAfter.ownDiscards[tileIndex("5s")] = 1;
+        EvResult refFur = evaluateHand(hA, visAfter, ctxAfter, rp, 1);
+        EvParams off = neutralParams(); // ron off
+        EvResult refOff = evaluateHand(hA, visAfter, ctxAfter, off, 1);
+        EvResult unref = evaluateHand(hA, zero, ctx(false), rp, 1);
+        if (e5) {
+            check("P1-2: discard-5s entry == reflected evaluateHand",
+                  near(e5->ev, refFur.ev, 1e-9) &&
+                      near(e5->winProb, refFur.winProb, 1e-9),
+                  std::to_string(e5->ev) + "/" +
+                      std::to_string(e5->winProb) + " vs " +
+                      std::to_string(refFur.ev) + "/" +
+                      std::to_string(refFur.winProb));
+            check("P1-2: own discard furiten zeroes the ron part (ev)",
+                  near(e5->ev, refOff.ev, 1e-9),
+                  std::to_string(e5->ev) + " vs " +
+                      std::to_string(refOff.ev));
+            check("P1-2: reflected pool wp == 10/94",
+                  near(e5->winProb, 10.0 / 94.0, 1e-9),
+                  "got " + std::to_string(e5->winProb));
+            check("P1-2: reflected value below the un-reflected one",
+                  e5->ev < unref.ev && e5->winProb < unref.winProb,
+                  std::to_string(e5->ev) + "/" +
+                      std::to_string(e5->winProb) + " vs unref " +
+                      std::to_string(unref.ev) + "/" +
+                      std::to_string(unref.winProb));
+        }
     }
 
     // ---- Timing (printed, not asserted) -------------------------------

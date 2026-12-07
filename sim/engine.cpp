@@ -388,13 +388,49 @@ struct Game {
                            : sanma::shantenStandardFor(
                                  after, 4 - (int)s.melds.size()) == 0;
             }
-            case ActType::Ankan:
-                // Engine restriction: no kan while riichi (Majsoul
-                // allows a narrow wait-preserving case we do not model).
-                // No kan at all once 4 kans exist (rinshan exhausted).
-                return !s.riichi && totalKans < 4 && a.tileType >= 0 &&
-                       hc[a.tileType] == 4 && drawable() > 0;
+            case ActType::Ankan: {
+                // Kan is a draw-turn action: in the post-pon
+                // window (hasDrawn == false) the ponner must
+                // discard, so a kan there is illegal (bug 8 /
+                // GPT P2-1 -- this check used to be missing).
+                if (!hasDrawn) return false;
+                // No kan at all once 4 kans exist (rinshan
+                // exhausted).
+                if (totalKans >= 4 || a.tileType < 0 ||
+                    hc[a.tileType] != 4 || drawable() <= 0)
+                    return false;
+                if (!s.riichi) return true;
+                // Riichi (rules-notes): the kan must preserve the
+                // wait set exactly -- the same shapeWaits check as
+                // the riichi nuki below, with the kan moving four
+                // tiles into a new fixed meld (before: hand minus
+                // the drawn tile, melds unchanged; after: hand
+                // minus the four kan tiles, one more meld) -- and
+                // it must be made with the tile just drawn:
+                // okurikikan (a kan of four copies already held,
+                // declared on an unrelated draw) is prohibited.
+                // A sampling pass over ~1M tenpai shapes holding
+                // four of a kind found no case where wait
+                // preservation alone would accept an other-draw
+                // kan, so the two conditions coincide in practice;
+                // both are enforced to match the stated rule.
+                // Chiitoi / kokushi waits enter through the
+                // meldSets == 0 branch of shapeWaits (full
+                // shanten); with melds fixed, only the standard
+                // form counts -- exactly as in the nuki check.
+                if (!hasDrawn || drawn.type != a.tileType) return false;
+                Counts before = hc;
+                before[drawn.type]--;
+                Counts after = hc;
+                after[a.tileType] -= 4;
+                const int meldSets = static_cast<int>(s.melds.size());
+                return shapeWaits(before, meldSets) ==
+                       shapeWaits(after, meldSets + 1);
+            }
             case ActType::Kakan: {
+                // Draw-turn action, like ankan: illegal in the
+                // post-pon window (bug 8 / GPT P2-1).
+                if (!hasDrawn) return false;
                 if (totalKans >= 4 || drawable() <= 0 || a.tileType < 0 ||
                     hc[a.tileType] == 0)
                     return false;
@@ -417,8 +453,14 @@ struct Game {
                 // preserves the shape exactly; nuking one North of
                 // a North pair on a non-North draw breaks the pair
                 // and changes the wait, so it is rejected.
+                // Draw-turn action, like the kans: illegal in
+                // the post-pon window, where the ponner must
+                // discard (bug 8 / GPT P2-1 -- hasDrawn used to
+                // appear here only inside the riichi condition,
+                // which let a post-pon nuki through).
+                if (!hasDrawn) return false;
                 if (hc[kNorth] == 0 || drawable() <= 0) return false;
-                if (!s.riichi || !hasDrawn) return true;
+                if (!s.riichi) return true;
                 Counts before = hc;
                 before[drawn.type]--;
                 Counts after = hc;
@@ -755,15 +797,16 @@ struct Game {
         return winners;
     }
 
-    // Mark temporary / riichi furiten for players who let a tile they
-    // could complete on pass (shape-based, mirroring the mjai bot).
-    void notePassFuriten(int discarder, PhysTile tile) {
+    // Mark temporary / riichi furiten for players who let a tile
+    // pass that they could actually have ronned on -- a complete
+    // hand WITH a yaku under the situational rules, i.e. legalRon
+    // (bug 4 / GPT P1-6). The old shape-based check also flagged
+    // yaku-less tenpai passes, which are not ron passes at all;
+    // the bogus flag then refused later legitimate rons.
+    void notePassFuriten(int discarder, PhysTile tile, Sit sit) {
         for (int k = 1; k <= 2; ++k) {
             const int q = (discarder + k) % 3;
-            const Counts closed = countsOf(st[q].hand);
-            const auto waits = shapeWaits(closed, (int)st[q].melds.size());
-            if (std::find(waits.begin(), waits.end(), tile.type) !=
-                waits.end()) {
+            if (legalRon(q, tile, sit)) {
                 if (st[q].riichi) st[q].riichiFuriten = true;
                 else st[q].tempFuriten = true;
             }
@@ -949,7 +992,7 @@ Game::Flow Game::handleResponses(int discarder, PhysTile disc,
         resolveRon(winners, discarder, disc, sit);
         return {true, -1};
     }
-    notePassFuriten(discarder, disc);
+    notePassFuriten(discarder, disc, sit);
     // A pending suukaikan abort fires right after this discard;
     // calls on it are not processed (ron above took precedence).
     if (suukaikanPending) {

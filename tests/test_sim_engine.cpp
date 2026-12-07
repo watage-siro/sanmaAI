@@ -55,6 +55,11 @@
 //      route needs is not nukied -- kokushi's 13th type, a North
 //      pair serving as the head -- while a floating North still
 //      is. (Developer review, close-out pack section 6.)
+//   R. Riichi ankan: legal only when the wait set is preserved
+//      and the kan uses the tile just drawn (okurikikan is
+//      prohibited -- rules-notes); a wait-changing kan is
+//      rejected. The kan dora flip still waits for the player's
+//      next discard.
 
 #include <algorithm>
 #include <cstdio>
@@ -574,9 +579,26 @@ struct ReplayState {
     }
 };
 
-// Pass-furiten tracking in applyEvent costs a shapeWaits per dahai;
-// only the ankan test (F) needs it.
+// Pass-furiten tracking in applyEvent costs an oracleEval per
+// dahai; only the ankan test (F) and the pass-furiten tests (Q)
+// need it.
 static bool g_replayTrackFuriten = false;
+
+// Defined below; applyEvent's pass-furiten mirror needs both.
+struct OracleWin {
+    bool complete = false;
+    bool situationalOnly = false;
+    int han = 0;
+    int fu = 0;
+    int yakuman = 0;
+    int indicatorDora = 0;
+    int meldDora = 0; // dora tiles sitting in melds (counted once)
+    sanma::Payments pay{};
+};
+static OracleWin oracleEval(const ReplayState& rp, int winner,
+                            int winType, bool winRed, bool tsumo,
+                            bool situational);
+static bool replayFuriten(const ReplayState& rp, int q);
 
 static void applyEvent(ReplayState& rp, const json& e) {
     const std::string t = e.value("type", "");
@@ -613,15 +635,22 @@ static void applyEvent(ReplayState& rp, const json& e) {
         removeFromHand(rp.p[actor].hand, pt.type, pt.red);
         rp.p[actor].discardCounts[pt.type]++;
         rp.p[actor].dahaiCount++;
-        // Pass furiten (mirrors the engine's notePassFuriten).
+        // Pass furiten (mirrors the engine's notePassFuriten):
+        // only a genuinely ronnable tile sets it -- oracleEval
+        // complete (a win with a yaku), gated on not already
+        // being furiten, exactly like legalRon (bug 4 / GPT
+        // P1-6). A yaku-less shape completion sets nothing. The
+        // mirror cannot see the remaining wall, so a houtei-only
+        // win (situational) is not mirrored; that pass can only
+        // happen on the kyoku's last discard, after which no
+        // ankan window -- the only consumer of replay furiten --
+        // can follow in the same kyoku.
         if (g_replayTrackFuriten)
             for (int k = 1; k <= 2; ++k) {
                 const int q = (actor + k) % 3;
-                const Counts closed = countsOf(rp.p[q].hand);
-                const auto waits =
-                    shapeWaits(closed, (int)rp.p[q].melds.size());
-                if (std::find(waits.begin(), waits.end(), pt.type) !=
-                    waits.end()) {
+                if (!replayFuriten(rp, q) &&
+                    oracleEval(rp, q, pt.type, pt.red, false, false)
+                        .complete) {
                     if (rp.p[q].riichi) rp.p[q].riichiFuriten = true;
                     else rp.p[q].tempFuriten = true;
                 }
@@ -687,16 +716,6 @@ static bool replayFuriten(const ReplayState& rp, int q) {
     return false;
 }
 
-struct OracleWin {
-    bool complete = false;
-    bool situationalOnly = false;
-    int han = 0;
-    int fu = 0;
-    int yakuman = 0;
-    int indicatorDora = 0;
-    int meldDora = 0; // dora tiles sitting in melds (counted once)
-    sanma::Payments pay{};
-};
 
 // Recompute what the engine should pay for a win by `winner` on a
 // tile, from the replayed state just before the hora event.
@@ -3294,6 +3313,845 @@ static void testNukiPolicyGuard() {
     }
 }
 
+// ------------------------------------------------------------------
+// Q. Pass furiten (bug 4 / GPT P1-6): furiten arises only from
+// passing a tile that was actually ronnable -- a complete hand
+// WITH a yaku under the situational rules. A shape-only pass
+// (yaku-less tenpai) must not set it.
+//   (a) yaku-less shanpon pass (9m) -> no furiten: the F discard
+//       later in the same draw cycle is ronned (yakuhai);
+//   (b) passing a genuine win (F) -> temporary furiten: a second
+//       F in the same cycle is refused;
+//   (c) riichi pass of a genuine win -> riichi furiten: a win
+//       faced after the player's own draw is still refused.
+// ------------------------------------------------------------------
+
+// Builds the shanpon tenpai {9m pair, F pair, three sequences} and
+// never sheds a 9m or an F (shedding one would make it discard-
+// furiten on that type and void the scenario). In mode (b) it
+// scripts a pass on the first F it faces in the target tenpai.
+class ShanponProbe : public Player {
+public:
+    bool passFirstF = false;
+    struct Rec {
+        bool facedYakuless = false;
+        bool passedF = false;
+        bool attemptedF = false;
+    };
+    std::vector<Rec> history;
+    Rec cur;
+    bool started = false;
+    int fThisCycle = 0;
+    void reset() {
+        history.clear();
+        cur = Rec{};
+        started = false;
+        fThisCycle = 0;
+    }
+    const char* name() const override { return "shanpon-probe"; }
+    static bool inTargetTenpai(const Counts& c) {
+        if (c[8] != 2 || c[32] != 2) return false;
+        const auto w = shapeWaits(c, 0);
+        return w.size() == 2 &&
+               std::find(w.begin(), w.end(), 8) != w.end() &&
+               std::find(w.begin(), w.end(), 32) != w.end();
+    }
+    Action onDraw(const View& v) override {
+        if (v.ownDraws <= 1) {
+            if (started) history.push_back(cur);
+            started = true;
+            cur = Rec{};
+        }
+        fThisCycle = 0;
+        const Counts c = countsOf(v.hand);
+        // Steer to the target shanpon: among shanten-minimal
+        // discards, prefer shedding a pair of a non-designated
+        // type (a third pair blocks the {8, 32} shanpon shape).
+        int pick = -1, bestSh = 99, bestExtra = 99;
+        for (int t = 0; t < sanma::kTileTypes; ++t) {
+            if (c[t] == 0 || t == 8 || t == 32) continue;
+            Counts after = c;
+            after[t]--;
+            const int sh = sanma::shantenFast(after);
+            int extra = 0;
+            for (int u = 0; u < sanma::kTileTypes; ++u)
+                if (u != 8 && u != 32 && after[u] == 2) ++extra;
+            if (sh < bestSh || (sh == bestSh && extra < bestExtra)) {
+                bestSh = sh;
+                bestExtra = extra;
+                pick = t;
+            }
+        }
+        if (pick < 0) pick = v.drawn.type; // only pair tiles left
+        Action a;
+        a.type = ActType::Discard;
+        a.tileType = pick;
+        for (const auto& pt : v.hand)
+            if (pt.type == pick && pt.red) {
+                a.discardRed = true;
+                break;
+            }
+        return a;
+    }
+    Action onDiscard(const View& v, int, PhysTile tile, bool) override {
+        if (!inTargetTenpai(countsOf(v.hand))) return {};
+        if (tile.type == 8) cur.facedYakuless = true;
+        if (tile.type == 32) {
+            if (passFirstF && fThisCycle == 0) {
+                cur.passedF = true;
+                ++fThisCycle;
+                return {};
+            }
+            cur.attemptedF = true;
+            Action a;
+            a.type = ActType::Ron;
+            return a;
+        }
+        return {};
+    }
+    Action onKan(const View&, int, KanWindow, int) override { return {}; }
+    Action onNuki(const View&, int) override { return {}; }
+};
+
+// Discards its target type the moment it holds it, tsumogiri
+// otherwise (target -1 = pure tsumogiri). Never calls, never wins.
+class FuritenFeeder : public Player {
+public:
+    int target = -1;
+    const char* name() const override { return "furiten-feeder"; }
+    Action onDraw(const View& v) override {
+        Action a;
+        a.type = ActType::Discard;
+        a.tileType = v.hasDrawn ? v.drawn.type : v.hand.front().type;
+        a.discardRed = v.hasDrawn ? v.drawn.red : v.hand.front().red;
+        for (const auto& pt : v.hand)
+            if (pt.type == target) {
+                a.tileType = target;
+                a.discardRed = pt.red;
+                break;
+            }
+        return a;
+    }
+    Action onDiscard(const View&, int, PhysTile, bool) override {
+        return {};
+    }
+    Action onKan(const View&, int, KanWindow, int) override { return {}; }
+    Action onNuki(const View&, int) override { return {}; }
+};
+
+// Riichis at its first menzen tenpai, then scripts: pass the first
+// winning discard, attempt every later one. Never declares tsumo
+// (tsumogiri after riichi), so a refused ron can only come from
+// the pass-furiten flags.
+class RiichiPassProbe : public Player {
+public:
+    struct Rec {
+        bool passed = false;
+        bool attempted = false;
+    };
+    std::vector<Rec> history;
+    Rec cur;
+    bool started = false;
+    void reset() {
+        history.clear();
+        cur = Rec{};
+        started = false;
+    }
+    const char* name() const override { return "riichi-pass-probe"; }
+    Action onDraw(const View& v) override {
+        if (v.ownDraws <= 1) {
+            if (started) history.push_back(cur);
+            started = true;
+            cur = Rec{};
+        }
+        Action a;
+        a.type = ActType::Discard;
+        if (v.riichi[v.self]) {
+            a.tileType = v.drawn.type;
+            a.discardRed = v.drawn.red;
+            return a;
+        }
+        const Counts c = countsOf(v.hand);
+        int pick = -1, bestSh = 99;
+        for (int t = 0; t < sanma::kTileTypes; ++t) {
+            if (c[t] == 0) continue;
+            Counts after = c;
+            after[t]--;
+            const int sh = sanma::shantenFast(after);
+            if (sh < bestSh) {
+                bestSh = sh;
+                pick = t;
+            }
+        }
+        a.tileType = pick;
+        for (const auto& pt : v.hand)
+            if (pt.type == pick && pt.red) {
+                a.discardRed = true;
+                break;
+            }
+        if (bestSh == 0 && v.menzen() && v.scores[v.self] >= 1000 &&
+            v.drawable >= 3)
+            a.type = ActType::Riichi;
+        return a;
+    }
+    Action onDiscard(const View& v, int, PhysTile tile, bool) override {
+        if (!v.riichi[v.self]) return {};
+        const Counts c = countsOf(v.hand);
+        const auto w = shapeWaits(c, (int)v.melds[v.self].size());
+        if (std::find(w.begin(), w.end(), tile.type) == w.end())
+            return {};
+        if (!cur.passed) {
+            cur.passed = true;
+            return {};
+        }
+        cur.attempted = true;
+        Action a;
+        a.type = ActType::Ron;
+        return a;
+    }
+    Action onKan(const View&, int, KanWindow, int) override { return {}; }
+    Action onNuki(const View&, int) override { return {}; }
+};
+
+// True when a hora by `q` on tile type `t` from `discarder` shows
+// up within the two events following events[j] (a dahai).
+static bool horaFollows(const std::vector<json>& events, size_t j, int q,
+                        int discarder, int t) {
+    for (size_t k = j + 1; k < events.size() && k <= j + 2; ++k) {
+        const auto& e = events[k];
+        if (e.value("type", "") != "hora") continue;
+        bool red = false;
+        if (e.value("actor", -1) == q &&
+            e.value("target", -1) == discarder &&
+            typeFromName(e.value("pai", ""), red) == t)
+            return true;
+    }
+    return false;
+}
+
+static void testPassFuritenYakuless() {
+    g_replayTrackFuriten = true;
+    ShanponProbe probe;
+    FuritenFeeder feedA, feedB;
+    feedA.target = 8;  // sheds 9m
+    feedB.target = 32; // sheds F
+    bool found = false;
+    long violationsAtFound = -1;
+    for (uint64_t seed = 1; seed <= 6000 && !found; ++seed) {
+        const int qSeat = static_cast<int>(seed % 3);
+        std::array<Player*, 3> lu{};
+        lu[qSeat] = &probe;
+        lu[(qSeat + 1) % 3] = &feedA;
+        lu[(qSeat + 2) % 3] = &feedB;
+        probe.reset();
+        playHanchan(lu, seed * 15485863 + 5, EngineOptions{});
+        probe.history.push_back(probe.cur);
+        bool candidate = false;
+        for (const auto& r : probe.history)
+            if (r.facedYakuless && r.attemptedF) candidate = true;
+        if (!candidate) continue;
+        std::ostringstream log;
+        EngineOptions opt;
+        opt.log = &log;
+        opt.validate = true;
+        const HanchanResult res =
+            playHanchan(lu, seed * 15485863 + 5, opt);
+        violationsAtFound = res.violations;
+        ReplayState rp;
+        const auto events = parseLog(log.str());
+        for (size_t i = 0; i < events.size() && !found; ++i) {
+            const auto& e = events[i];
+            if (e.value("type", "") != "dahai") {
+                applyEvent(rp, e);
+                continue;
+            }
+            const int actor = e.value("actor", -1);
+            bool red = false;
+            const int T = typeFromName(e.value("pai", ""), red);
+            if (actor != qSeat && T == 8 &&
+                ShanponProbe::inTargetTenpai(countsOf(rp.p[qSeat].hand)) &&
+                !rp.p[qSeat].riichi && !replayFuriten(rp, qSeat) &&
+                !oracleEval(rp, qSeat, 8, false, false, false).complete) {
+                // The yaku-less pass. The next dahai must be F,
+                // with no probe draw in between, and the probe's
+                // ron on it must stand.
+                for (size_t j = i + 1; j < events.size(); ++j) {
+                    const auto& e2 = events[j];
+                    const std::string t2 = e2.value("type", "");
+                    if (t2 == "tsumo" && e2.value("actor", -1) == qSeat)
+                        break;
+                    if (t2 != "dahai") continue;
+                    bool red2 = false;
+                    if (typeFromName(e2.value("pai", ""), red2) == 32 &&
+                        horaFollows(events, j, qSeat,
+                                    e2.value("actor", -2), 32))
+                        found = true;
+                    break;
+                }
+            }
+            applyEvent(rp, e);
+        }
+    }
+    check("Q(a) yakuless pass sets no furiten: later F ron stands",
+          found);
+    check("Q(a) scenario hanchan has no engine violations",
+          found && violationsAtFound == 0,
+          "violations=" + std::to_string(violationsAtFound));
+}
+
+static void testPassFuritenGenuineTemp() {
+    g_replayTrackFuriten = true;
+    ShanponProbe probe;
+    probe.passFirstF = true;
+    FuritenFeeder feedA, feedB;
+    feedA.target = 32;
+    feedB.target = 32;
+    bool found = false;
+    for (uint64_t seed = 1; seed <= 6000 && !found; ++seed) {
+        const int qSeat = static_cast<int>(seed % 3);
+        std::array<Player*, 3> lu{};
+        lu[qSeat] = &probe;
+        lu[(qSeat + 1) % 3] = &feedA;
+        lu[(qSeat + 2) % 3] = &feedB;
+        probe.reset();
+        playHanchan(lu, seed * 32452843 + 9, EngineOptions{});
+        probe.history.push_back(probe.cur);
+        bool candidate = false;
+        for (const auto& r : probe.history)
+            if (r.passedF && r.attemptedF) candidate = true;
+        if (!candidate) continue;
+        std::ostringstream log;
+        EngineOptions opt;
+        opt.log = &log;
+        opt.validate = true;
+        std::vector<std::string> viols;
+        opt.onViolation = [&](const std::string& m) { viols.push_back(m); };
+        playHanchan(lu, seed * 32452843 + 9, opt);
+        const std::string wantViol =
+            "illegal ron declared by seat " + std::to_string(qSeat);
+        bool violSeen = false;
+        for (const auto& m : viols)
+            if (m == wantViol) violSeen = true;
+        if (!violSeen) continue;
+        ReplayState rp;
+        const auto events = parseLog(log.str());
+        for (size_t i = 0; i < events.size() && !found; ++i) {
+            const auto& e = events[i];
+            if (e.value("type", "") != "dahai") {
+                applyEvent(rp, e);
+                continue;
+            }
+            const int actor = e.value("actor", -1);
+            bool red = false;
+            const int T = typeFromName(e.value("pai", ""), red);
+            if (actor != qSeat && T == 32 &&
+                ShanponProbe::inTargetTenpai(countsOf(rp.p[qSeat].hand)) &&
+                !rp.p[qSeat].riichi && !replayFuriten(rp, qSeat) &&
+                oracleEval(rp, qSeat, 32, false, false, false).complete &&
+                !horaFollows(events, i, qSeat, actor, 32)) {
+                // The genuine pass. The next dahai must be the
+                // second F, in the same draw cycle, with the
+                // replay mirror showing temporary furiten -- and
+                // the probe's ron on it must NOT stand.
+                for (size_t j = i + 1; j < events.size(); ++j) {
+                    const auto& e2 = events[j];
+                    const std::string t2 = e2.value("type", "");
+                    if (t2 == "tsumo" && e2.value("actor", -1) == qSeat)
+                        break;
+                    if (t2 != "dahai") continue;
+                    bool red2 = false;
+                    if (typeFromName(e2.value("pai", ""), red2) == 32) {
+                        // Replay state just before the second F:
+                        // the mirror must show temporary furiten
+                        // from the first pass.
+                        ReplayState rpB;
+                        for (size_t k = 0; k < j; ++k)
+                            applyEvent(rpB, events[k]);
+                        if (rpB.p[qSeat].tempFuriten &&
+                            !horaFollows(events, j, qSeat,
+                                         e2.value("actor", -2), 32))
+                            found = true;
+                    }
+                    break;
+                }
+            }
+            applyEvent(rp, e);
+        }
+    }
+    check("Q(b) genuine pass sets temporary furiten: second F refused",
+          found);
+}
+
+static void testPassFuritenRiichiPermanent() {
+    g_replayTrackFuriten = true;
+    RiichiPassProbe probe;
+    FuritenFeeder feedA, feedB; // target -1: pure tsumogiri
+    bool found = false;
+    for (uint64_t seed = 1; seed <= 4000 && !found; ++seed) {
+        const int qSeat = static_cast<int>(seed % 3);
+        std::array<Player*, 3> lu{};
+        lu[qSeat] = &probe;
+        lu[(qSeat + 1) % 3] = &feedA;
+        lu[(qSeat + 2) % 3] = &feedB;
+        probe.reset();
+        playHanchan(lu, seed * 2654435761ULL + 7, EngineOptions{});
+        probe.history.push_back(probe.cur);
+        bool candidate = false;
+        for (const auto& r : probe.history)
+            if (r.passed && r.attempted) candidate = true;
+        if (!candidate) continue;
+        std::ostringstream log;
+        EngineOptions opt;
+        opt.log = &log;
+        opt.validate = true;
+        std::vector<std::string> viols;
+        opt.onViolation = [&](const std::string& m) { viols.push_back(m); };
+        playHanchan(lu, seed * 2654435761ULL + 7, opt);
+        const std::string wantViol =
+            "illegal ron declared by seat " + std::to_string(qSeat);
+        bool violSeen = false;
+        for (const auto& m : viols)
+            if (m == wantViol) violSeen = true;
+        if (!violSeen) continue;
+        ReplayState rp;
+        const auto events = parseLog(log.str());
+        bool passedSeen = false, drewAfter = false, discardedAfter = false;
+        for (size_t i = 0; i < events.size() && !found; ++i) {
+            const auto& e = events[i];
+            const std::string ty = e.value("type", "");
+            if (ty == "start_kyoku") {
+                passedSeen = drewAfter = discardedAfter = false;
+                applyEvent(rp, e);
+                continue;
+            }
+            if (ty == "dahai") {
+                const int actor = e.value("actor", -1);
+                bool red = false;
+                const int T = typeFromName(e.value("pai", ""), red);
+                if (actor == qSeat) {
+                    if (passedSeen) discardedAfter = true;
+                    applyEvent(rp, e);
+                    continue;
+                }
+                if (rp.p[qSeat].riichi &&
+                    oracleEval(rp, qSeat, T, red, false, false)
+                        .complete &&
+                    !horaFollows(events, i, qSeat, actor, T)) {
+                    if (!passedSeen && !replayFuriten(rp, qSeat)) {
+                        passedSeen = true;
+                    } else if (passedSeen && drewAfter &&
+                               discardedAfter) {
+                        // A later genuine win, faced after the
+                        // probe's own draw (temporary furiten
+                        // would have cleared): refusal can only
+                        // be riichi furiten. The river must be
+                        // clean and the mirror must agree.
+                        const Counts c = countsOf(rp.p[qSeat].hand);
+                        bool riverClean = true;
+                        for (int t : shapeWaits(
+                                 c, (int)rp.p[qSeat].melds.size()))
+                            if (rp.p[qSeat].discardCounts[t] > 0)
+                                riverClean = false;
+                        if (riverClean && !rp.p[qSeat].tempFuriten &&
+                            rp.p[qSeat].riichiFuriten)
+                            found = true;
+                    }
+                }
+                applyEvent(rp, e);
+                continue;
+            }
+            if (ty == "tsumo" && e.value("actor", -1) == qSeat &&
+                passedSeen)
+                drewAfter = true;
+            applyEvent(rp, e);
+        }
+    }
+    check("Q(c) riichi pass sets riichi furiten: post-draw win refused",
+          found);
+}
+
+// ------------------------------------------------------------------
+// R. Riichi ankan (P1-3): after riichi, an ankan is legal only when
+// the wait set is preserved, and only with the tile just drawn
+// (okurikikan is prohibited -- rules-notes, user-confirmed
+// 2026-12-07). The prober riichis greedily and, under riichi,
+// attempts an ankan whenever it holds four of a kind, classifying
+// each attempt exactly as the engine does (same shapeWaits
+// comparison), so the mjai log can be checked class by class: a
+// wait-preserving drawn kan must appear as an ankan event followed
+// by the rinshan draw, with the kan dora flip still deferred to
+// the player's next discard; wait-changing drawn kans and
+// other-draw (okurikikan) attempts must never appear.
+// ------------------------------------------------------------------
+
+class RiichiAnkanProber : public Player {
+public:
+    int attemptsPreservingDrawn = 0; // drawn == kan type, waits equal
+    int attemptsChangingDrawn = 0;   // drawn == kan type, waits differ
+    int attemptsOtherDraw = 0;       // drawn != kan type (okurikikan)
+    const char* name() const override { return "riichi-ankan-prober"; }
+    Action onDraw(const View& v) override {
+        const Counts c = countsOf(v.hand);
+        if (v.riichi[v.self]) {
+            if (v.hasDrawn && v.drawable > 0) {
+                for (int t = 0; t < sanma::kTileTypes; ++t) {
+                    if (c[t] != 4) continue;
+                    Counts before = c;
+                    before[v.drawn.type]--;
+                    Counts after = c;
+                    after[t] -= 4;
+                    const int meldSets =
+                        static_cast<int>(v.melds[v.self].size());
+                    const bool preserved =
+                        shapeWaits(before, meldSets) ==
+                        shapeWaits(after, meldSets + 1);
+                    if (v.drawn.type == t) {
+                        if (preserved)
+                            ++attemptsPreservingDrawn;
+                        else
+                            ++attemptsChangingDrawn;
+                    } else {
+                        ++attemptsOtherDraw;
+                    }
+                    Action a;
+                    a.type = ActType::Ankan;
+                    a.tileType = t;
+                    return a;
+                }
+            }
+            if (v.hasDrawn && flexTsumoWin(v)) {
+                Action a;
+                a.type = ActType::Tsumo;
+                return a;
+            }
+            if (v.hasDrawn) {
+                Action a; // tsumogiri (also the rinshan tile)
+                a.type = ActType::Discard;
+                a.tileType = v.drawn.type;
+                a.discardRed = v.drawn.red;
+                return a;
+            }
+            Action a; // unreachable in practice (no pon under riichi)
+            a.type = ActType::Discard;
+            a.tileType = v.hand.front().type;
+            return a;
+        }
+        if (v.hasDrawn && flexTsumoWin(v)) {
+            Action a;
+            a.type = ActType::Tsumo;
+            return a;
+        }
+        // Riichi scan (mirrors FlexPlayer): a discard that leaves
+        // a menzen tenpai.
+        if (v.hasDrawn && v.menzen() && v.nuki[v.self] == 0 &&
+            v.scores[v.self] >= 1000 && v.drawable >= 3) {
+            for (int t = 0; t < sanma::kTileTypes; ++t) {
+                if (c[t] == 0) continue;
+                Counts after = c;
+                after[t]--;
+                if (sanma::shantenFast(after) != 0) continue;
+                Action a;
+                a.type = ActType::Riichi;
+                a.tileType = t;
+                for (const auto& pt : v.hand)
+                    if (pt.type == t && pt.red) a.discardRed = true;
+                return a;
+            }
+        }
+        Action a;
+        a.type = ActType::Discard;
+        a.tileType = greedyDiscardType(v);
+        for (const auto& pt : v.hand)
+            if (pt.type == a.tileType && pt.red) {
+                a.discardRed = true;
+                break;
+            }
+        return a;
+    }
+    Action onDiscard(const View&, int, PhysTile, bool) override {
+        return {};
+    }
+    Action onKan(const View&, int, KanWindow, int) override { return {}; }
+    Action onNuki(const View&, int) override { return {}; }
+};
+
+static void testRiichiAnkanWaitPreserved() {
+    bool foundAccept = false;  // wait-preserving drawn kan accepted
+    bool acceptFlowOk = false; // rinshan follows; dora flip deferred
+    bool foundRejectChanging = false;
+    bool foundOtherExercised = false; // okurikikan attempts happened
+    bool invariantOk = true; // no post-riichi ankan ever used a tile
+                             // other than the one just drawn
+    for (uint64_t seed = 1; seed <= 6000 &&
+         !(foundAccept && acceptFlowOk && foundRejectChanging &&
+           foundOtherExercised);
+         ++seed) {
+        RiichiAnkanProber prober;
+        TsumogiriPlayer t1, t2;
+        const int pSeat = static_cast<int>(seed % 3);
+        std::array<Player*, 3> lu{};
+        int ti = 0;
+        for (int s = 0; s < 3; ++s)
+            lu[s] = (s == pSeat) ? static_cast<Player*>(&prober)
+                                 : static_cast<Player*>(ti++ == 0 ? &t1
+                                                                  : &t2);
+        std::ostringstream log;
+        EngineOptions opt;
+        opt.log = &log;
+        playHanchan(lu, seed * 104729 + 37, opt);
+        bool riichiSeen = false;
+        int lastDrawType = -1;
+        bool ankanHere = false;
+        // Kan flow tracking within a kyoku: 0 idle, 1 ankan seen
+        // (rinshan draw due), 2 rinshan seen (dahai due). A "dora"
+        // event while the phase is 1 or 2 means the kan dora flip
+        // leaked before the player's next discard.
+        int kanPhase = 0;
+        bool doraEarly = false;
+        bool flowOkHere = false;
+        for (const auto& e : parseLog(log.str())) {
+            const std::string ty = e.value("type", "");
+            const int actor = e.value("actor", -1);
+            if (ty == "start_kyoku") {
+                riichiSeen = false;
+                lastDrawType = -1;
+                kanPhase = 0;
+            }
+            if (ty == "reach" && actor == pSeat) riichiSeen = true;
+            if (ty == "tsumo" && actor == pSeat) {
+                bool red = false;
+                lastDrawType = typeFromName(e.value("pai", ""), red);
+                if (kanPhase == 1) kanPhase = 2;
+            }
+            if (ty == "dora" && kanPhase > 0) doraEarly = true;
+            if (ty == "hora" && kanPhase > 0) kanPhase = 0;
+            if (ty == "dahai" && actor == pSeat && kanPhase == 2) {
+                kanPhase = 0;
+                if (!doraEarly) flowOkHere = true;
+            }
+            if (ty == "ankan" && actor == pSeat && riichiSeen) {
+                ankanHere = true;
+                int kanType = -1;
+                if (e.contains("consumed") && e["consumed"].is_array() &&
+                    !e["consumed"].empty()) {
+                    bool red = false;
+                    kanType = typeFromName(
+                        e["consumed"][0].get<std::string>(), red);
+                }
+                if (kanType != lastDrawType) invariantOk = false;
+                kanPhase = 1;
+                doraEarly = false;
+            }
+        }
+        if (ankanHere && prober.attemptsPreservingDrawn > 0)
+            foundAccept = true;
+        if (flowOkHere) acceptFlowOk = true;
+        if (prober.attemptsChangingDrawn > 0 &&
+            prober.attemptsPreservingDrawn == 0 && !ankanHere)
+            foundRejectChanging = true;
+        if (prober.attemptsOtherDraw > 0) foundOtherExercised = true;
+    }
+    check("R riichi ankan with preserved waits accepted", foundAccept);
+    check("R accepted riichi ankan: rinshan draw follows and the "
+          "kan dora flip waits for the next discard",
+          acceptFlowOk);
+    check("R riichi ankan that changes the waits rejected",
+          foundRejectChanging);
+    check("R okurikikan under riichi rejected (kan must use the "
+          "drawn tile)",
+          foundOtherExercised && invariantOk);
+}
+
+// S. EV horizon conversion (bug 7 / GPT P1-7): evTurnsAhead maps
+// the live-wall remainder (View::drawable, tiles left after this
+// draw) to the acting player's own remaining draws. Two opponent
+// draws intervene between own draws, so own draws sit at positions
+// 3, 6, 9, ... of the remainder: exactly drawable/3 (floor). The
+// old ceiling form (drawable + 2) / 3 overcounted by one whenever
+// drawable % 3 != 0 -- worst at the endgame (drawable 4-5 gave 2
+// own draws where only 1 exists). The [1, 12] clamp is pinned
+// too: 1 is the DP's minimum horizon (the ev.cpp memo key requires
+// turns >= 1), 12 the horizon cap; both are documented
+// approximations, not part of the conversion.
+static void testTurnsAheadConversion() {
+    auto turns = [](int drawable) {
+        View v;
+        v.drawable = drawable;
+        return evTurnsAhead(v);
+    };
+    check("S turns: drawable 0 -> 1 (DP minimum)", turns(0) == 1);
+    check("S turns: drawable 1 -> 1 (DP minimum)", turns(1) == 1);
+    check("S turns: drawable 2 -> 1 (DP minimum)", turns(2) == 1);
+    check("S turns: drawable 3 -> 1", turns(3) == 1);
+    check("S turns: drawable 4 -> 1 (was 2 under ceiling)",
+          turns(4) == 1);
+    check("S turns: drawable 5 -> 1 (was 2 under ceiling)",
+          turns(5) == 1);
+    check("S turns: drawable 6 -> 2", turns(6) == 2);
+    check("S turns: drawable 7 -> 2 (was 3 under ceiling)",
+          turns(7) == 2);
+    check("S turns: drawable 8 -> 2 (was 3 under ceiling)",
+          turns(8) == 2);
+    check("S turns: drawable 9 -> 3", turns(9) == 3);
+    check("S turns: drawable 34 -> 11 (was 12 under ceiling)",
+          turns(34) == 11);
+    check("S turns: drawable 35 -> 11 (was 12 under ceiling)",
+          turns(35) == 11);
+    check("S turns: drawable 36 -> 12", turns(36) == 12);
+    check("S turns: drawable 55 -> 12 (horizon cap)", turns(55) == 12);
+}
+
+// T. Post-pon action window (bug 8 / GPT P2-1): after a pon, the
+// ponner must discard -- the engine requests that action with
+// hasDrawn == false. legalDrawAction nevertheless accepted ankan,
+// kakan and nukidora in that window (the Ankan / Kakan cases had
+// no hasDrawn condition at all; the Nuki case used hasDrawn only
+// for the riichi wait-preservation check). Live players never
+// tried it, so the hole was latent in the legality layer only.
+// The prober pons at every opportunity and, in the post-pon
+// window, tries to nuki / ankan / kakan whenever it holds the
+// material; every such attempt must be rejected (engine fallback
+// to a discard), while the same actions on a normal draw turn
+// must still be accepted (control).
+class PonWindowProber : public Player {
+public:
+    int postPonAttempts = 0; // kan/nuki attempts with hasDrawn == false
+    const char* name() const override { return "pon-window-prober"; }
+
+    Action onDraw(const View& v) override {
+        const Counts c = countsOf(v.hand);
+        if (!v.hasDrawn) {
+            // Post-pon window: only a discard is legal here.
+            Action kan;
+            if (kanMaterial(v, c, kan)) {
+                ++postPonAttempts;
+                return kan;
+            }
+            Action a;
+            a.type = ActType::Discard;
+            a.tileType = greedyDiscardType(v);
+            for (const auto& pt : v.hand)
+                if (pt.type == a.tileType && pt.red) a.discardRed = true;
+            return a;
+        }
+        if (flexTsumoWin(v)) {
+            Action a;
+            a.type = ActType::Tsumo;
+            return a;
+        }
+        // Control: on a real draw turn, kan / nuki stay available.
+        if (v.drawable > 0) {
+            Action kan;
+            if (kanMaterial(v, c, kan)) return kan;
+        }
+        Action a;
+        a.type = ActType::Discard;
+        a.tileType = greedyDiscardType(v);
+        for (const auto& pt : v.hand)
+            if (pt.type == a.tileType && pt.red) a.discardRed = true;
+        return a;
+    }
+
+    Action onDiscard(const View& v, int, PhysTile tile, bool) override {
+        Action a;
+        const Counts c = countsOf(v.hand);
+        if (!v.riichi[v.self] && v.drawable > 0 && c[tile.type] >= 2)
+            a.type = ActType::Pon;
+        return a;
+    }
+
+    Action onKan(const View&, int, KanWindow, int) override {
+        return Action{};
+    }
+    Action onNuki(const View&, int) override { return Action{}; }
+
+private:
+    // Fills `a` with a nuki / ankan / kakan the hand's material
+    // allows (nuki first: a held North is the most common case),
+    // or returns false when none is possible.
+    bool kanMaterial(const View& v, const Counts& c, Action& a) const {
+        if (c[sanma::kNorth] > 0) {
+            a.type = ActType::Nuki;
+            a.tileType = sanma::kNorth;
+            return true;
+        }
+        for (int t = 0; t < sanma::kTileTypes; ++t)
+            if (c[t] == 4) {
+                a.type = ActType::Ankan;
+                a.tileType = t;
+                return true;
+            }
+        for (const auto& m : v.melds[v.self])
+            if (m.kind == MeldKind::Pon && c[m.tiles[0].type] > 0) {
+                a.type = ActType::Kakan;
+                a.tileType = m.tiles[0].type;
+                return true;
+            }
+        return false;
+    }
+};
+
+static void testPonWindowKanNukiRejected() {
+    long attempts = 0;
+    long fallbacks = 0;
+    int acceptedPostPon = 0; // prober kan/nuki right after its pon
+    int ponFlowOk = 0;       // prober pon followed by its own dahai
+    int acceptedDrawTurn = 0; // control: kan/nuki on real draw turns
+    for (uint64_t seed = 1; seed <= 600 && !(attempts > 0 && ponFlowOk > 0 && acceptedDrawTurn > 0 && acceptedPostPon == 0 && fallbacks >= attempts); ++seed) {
+        PonWindowProber prober;
+        TsumogiriPlayer t1, t2;
+        const int pSeat = static_cast<int>(seed % 3);
+        std::array<Player*, 3> lu{};
+        int ti = 0;
+        for (int s = 0; s < 3; ++s)
+            lu[s] = (s == pSeat) ? static_cast<Player*>(&prober)
+                                 : static_cast<Player*>(ti++ == 0 ? &t1
+                                                                  : &t2);
+        std::ostringstream log;
+        EngineOptions opt;
+        opt.log = &log;
+        const HanchanResult res = playHanchan(lu, seed * 7919 + 13, opt);
+        attempts += prober.postPonAttempts;
+        fallbacks += res.fallbacks;
+        // Scan: after the prober's pon, its next action event must
+        // be its dahai. A kan / nukidora event in between means
+        // the window accepted a non-discard action.
+        bool afterPon = false;
+        for (const auto& e : parseLog(log.str())) {
+            const std::string ty = e.value("type", "");
+            const int actor = e.value("actor", -1);
+            if (actor != pSeat) continue;
+            if (ty == "pon") {
+                afterPon = true;
+            } else if (ty == "dahai") {
+                if (afterPon) ++ponFlowOk;
+                afterPon = false;
+            } else if (ty == "ankan" || ty == "kakan" ||
+                       ty == "nukidora") {
+                if (afterPon) ++acceptedPostPon;
+                else ++acceptedDrawTurn;
+                afterPon = false;
+            } else if (ty == "tsumo" || ty == "reach" ||
+                       ty == "hora") {
+                afterPon = false;
+            }
+        }
+    }
+    check("T post-pon kan/nuki attempts were exercised", attempts > 0);
+    check("T post-pon kan/nuki attempts all rejected (no kan or "
+          "nukidora event between the prober's pon and its dahai)",
+          acceptedPostPon == 0);
+    check("T every rejected attempt went through the engine "
+          "fallback",
+          fallbacks >= attempts);
+    check("T post-pon discard flow unaffected (pon followed by "
+          "the ponner's dahai)",
+          ponFlowOk > 0);
+    check("T control: kan/nuki on normal draw turns still "
+          "accepted",
+          acceptedDrawTurn > 0);
+}
+
 int main() {
     // SIM_TEST_ONLY=D (etc.) runs a single scenario group; a
     // diagnostic aid, unset in normal `make test` runs.
@@ -3336,6 +4194,14 @@ int main() {
         testRiichiNukiWaitPreserved();
     }
     if (want("P")) testNukiPolicyGuard();
+    if (want("Q")) {
+        testPassFuritenYakuless();
+        testPassFuritenGenuineTemp();
+        testPassFuritenRiichiPermanent();
+    }
+    if (want("R")) testRiichiAnkanWaitPreserved();
+    if (want("S")) testTurnsAheadConversion();
+    if (want("T")) testPonWindowKanNukiRejected();
     std::printf("test_sim_engine: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

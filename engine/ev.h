@@ -120,10 +120,12 @@ struct EvContext {
     // This flag covers temporary / riichi furiten, which block ron
     // on every wait.
     bool furiten = false;
-    // Our own discards so far, by tile type. A winning tile among
-    // them is furiten for ron only: the win aggregate skips the
-    // ron part for such tiles individually (other waits still get
-    // their ron part; the tsumo part is unaffected everywhere).
+    // Our own discards so far, by tile type. If a tile that
+    // completes the evaluated hand is among them, we are in river
+    // furiten: ron is blocked on every wait, so the win aggregate
+    // suppresses the whole ron part (the tsumo part is unaffected
+    // everywhere). Corrected from a per-tile skip in audit
+    // 2026-12-08, P1-1.
     Counts ownDiscards{};
     // An opponent has declared riichi or has >= 2 open melds:
     // selects EvParams::gammaPressure over EvParams::gamma.
@@ -201,7 +203,12 @@ EvResult evaluateHand(const Counts& hand, const Counts& visible,
 // horizon (the tier cap of the deeper group: tierCapShanten1 for a
 // 0-vs-1 comparison, tierCapShanten2 for 1-vs-2) instead of their
 // unequal tier caps; with tierCapsEnabled = false the full requested
-// horizon is used for both groups. Sorted by ev desc, then
+// horizon is used for both groups. Each candidate is evaluated
+// with its own discard reflected in the inputs: the discarded
+// tile counts as visible (one fewer copy drawable) and as an own
+// discard (a resulting hand waiting on it is river-furiten),
+// matching the per-candidate correction the riichi decision
+// applies to evaluateHand. Sorted by ev desc, then
 // winProb desc, then tile index asc (deterministic).
 std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,
                                           const Counts& visible,

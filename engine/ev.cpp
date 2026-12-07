@@ -667,11 +667,23 @@ private:
             // round after our draw. Accumulated raw, capped in
             // total, and combined with the tsumo part by the
             // callers, conditioned on our own draw not winning
-            // first, so nothing double-counts. A winning tile we
-            // have discarded ourselves is furiten for ron: its ron
-            // part is skipped (the global ctx_.furiten -- temporary
-            // / riichi furiten -- suppresses the whole ron part).
-            const bool ronOn = params_.ronModel && !ctx_.furiten;
+            // first, so nothing double-counts. River furiten: if
+            // any tile that completes this hand is among our own
+            // discards, ron is blocked on EVERY wait, so the whole
+            // ron part is suppressed (audit 2026-12-08, P1-1; the
+            // global ctx_.furiten -- temporary / riichi furiten --
+            // suppresses it the same way). The tsumo part is
+            // unaffected. This mirrors the simulator's furiten()
+            // definition (shape waits vs own discard history).
+            bool riverFuriten = false;
+            for (int t = 0; t < kTileTypes && !riverFuriten; ++t) {
+                if (ctx_.ownDiscards[t] <= 0) continue;
+                Counts h14 = hand;
+                h14[t]++;
+                if (shantenOf(h14) == -1) riverFuriten = true;
+            }
+            const bool ronOn =
+                params_.ronModel && !ctx_.furiten && !riverFuriten;
             const double alpha = ctx_.riichi ? params_.ronAlphaRiichi
                                               : params_.ronAlpha;
             double rawARon = 0.0, rawQRon = 0.0;
@@ -686,7 +698,7 @@ private:
                     out.aT += p * sc;
                     out.qT += p;
                 }
-                if (ronOn && ctx_.ownDiscards[t] <= 0) {
+                if (ronOn) {
                     double scr = winScoreRon(hand, t);
                     if (scr >= 0) {
                         const double pr =
@@ -1107,7 +1119,6 @@ std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,
                                           const EvParams& params,
                                           int turns, EvStats* stats) {
     turns = std::min(turns, 31); // see evaluateHand
-    Evaluator ev(visible, ctx, params);
     // Shanten of every resulting hand and the minimum over discards.
     int sh13[kTileTypes];
     int minSh = kTileTypes;
@@ -1162,14 +1173,47 @@ std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,
                        : std::min(turns, params.tierCapShanten2);
     const int baseTurns = anyBack ? cmpTurns : turns;
     std::vector<DiscardEv> out;
+    EvStats accStats;
+    bool haveStats = false;
     for (int d = 0; d < kTileTypes; ++d) {
         if (hand[d] == 0) continue;
         Counts h13 = hand;
         h13[d]--;
-        EvPair r = ev.valueRoot(h13, tierTurns(sh13[d], baseTurns, params));
+        // Reflect the candidate discard itself (audit 2026-12-08,
+        // P1-2): the discarded tile leaves the drawable pool and
+        // joins our own river, so the candidate is evaluated with
+        // it counted as visible and as an own discard -- a
+        // resulting hand that waits on the discarded tile is
+        // river-furiten, and the tile's remaining copies drop by
+        // one. This mirrors the per-candidate visAfter correction
+        // the riichi path in sim/players.cpp already applied to
+        // evaluateHand. The Evaluator's caches are keyed by hand
+        // only (sound because visible/ctx are fixed for an
+        // Evaluator's lifetime), so each candidate needs its own
+        // Evaluator built from the reflected inputs.
+        Counts visAfter = visible;
+        visAfter[d]++;
+        EvContext ctxAfter = ctx;
+        ctxAfter.ownDiscards[d]++;
+        Evaluator evD(visAfter, ctxAfter, params);
+        EvPair r = evD.valueRoot(h13, tierTurns(sh13[d], baseTurns, params));
         out.push_back({d, r.ev, r.wp});
+        if (stats) {
+            EvStats one;
+            evD.fillStats(one);
+            if (!haveStats) {
+                accStats = one;
+                haveStats = true;
+            } else {
+                // Capacity is per-Evaluator (identical for every
+                // candidate); the usage counters accumulate.
+                accStats.cacheEntriesUsed += one.cacheEntriesUsed;
+                accStats.cacheInserts += one.cacheInserts;
+                accStats.cacheEvictions += one.cacheEvictions;
+            }
+        }
     }
-    if (stats) ev.fillStats(*stats);
+    if (stats && haveStats) *stats = accStats;
     std::sort(out.begin(), out.end(),
               [](const DiscardEv& a, const DiscardEv& b) {
                   if (a.ev != b.ev) return a.ev > b.ev;

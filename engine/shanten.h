@@ -16,6 +16,16 @@ namespace sanma {
 constexpr int kTileTypes = 34;
 constexpr int kNorth = 30;
 
+// Sanma wall composition: manzu exists only as 1m / 9m, so tile
+// types 1..7 (2m..8m) are NOT in the wall and can never be drawn.
+// Every "remaining copies" computation must treat them as
+// exhausted: the ukeire helpers here (audit 2026-12-08, P1-5) and
+// the EV draw pool in ev.cpp (which keeps its own copy of this
+// predicate) both do. Counting them inflates ukeire / draw pools
+// with tiles that do not exist and lets lookahead build sequences
+// (123m, 789m) out of nothing.
+bool isSanmaPhantom(int tile);
+
 using Counts = std::array<int, kTileTypes>;
 
 // mjai tile string -> 0..33, or -1 when invalid (e.g. "?", "x").
@@ -71,7 +81,9 @@ struct UkeireEntry {
 };
 
 // For a 3n+1 hand: every tile type whose addition lowers the
-// shanten. NOTE: ukeire(), ukeireTotal(), evaluateDiscards() and
+// shanten. Phantom manzu middles (2m..8m) are never listed: they
+// are not in the sanma wall (see isSanmaPhantom). NOTE: ukeire(),
+// ukeireTotal(), evaluateDiscards() and
 // bestDiscard() are DECISION helpers and use the gated shanten
 // (shantenGated); shanten() itself stays the ungated rule value.
 std::vector<UkeireEntry> ukeire(const Counts& c);

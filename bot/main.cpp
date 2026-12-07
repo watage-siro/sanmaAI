@@ -16,7 +16,11 @@
 //     dama EV (and our score is >= 1000); after riichi, tsumogiri only
 //   * ron on opponents' discards whenever the hand has a yaku and is
 //     not furiten (own-discard / riichi-pass / temporary furiten are
-//     all tracked); no pon/chi/kan responses
+//     all tracked); the same ron test also answers the kan and
+//     nukidora windows: chankan on a kakan (situational-only wins
+//     included), kokushi-only ron on an ankan, plain ron on a
+//     nukied North, and houtei ron on the final discard; no
+//     pon/chi responses
 //
 // With --heuristic the bot runs the exact v0 logic instead (shanten +
 // ukeire discards, riichi on tenpai with >= 2 winning copies left,
@@ -24,9 +28,12 @@
 //
 // Wall tracking: sanma starts with 55 drawable tiles (108 total - 39
 // dealt - 14 dead wall). Every tsumo event decrements the estimate,
-// except a tsumo right after a kan/nukidora event, which is a rinshan
-// draw from the dead wall and does not decrement (approximation: the
-// flag is consumed by the next tsumo event, whoever it belongs to).
+// rinshan draws included: they are carved out of the live wall's
+// tail (the sim's drawable() shrinks on them too), so the count
+// reaches zero exactly at the haitei draw/discard. The rinshan flag
+// is consumed by the next tsumo event, whoever it belongs to (the
+// draw right after a kan/nukidora event is always that player's
+// rinshan draw).
 
 #include "ev.h"
 #include "score.h"
@@ -88,6 +95,8 @@ struct Bot {
     Counts ownDiscards{};              // our discarded tile types
     int wallLeft = 55;                 // estimated drawable tiles left
     bool pendingRinshan = false;       // next tsumo is a dead-wall draw
+    bool lastDrawRinshan = false;      // our latest draw was a rinshan draw
+    bool lastDrawHaitei = false;       // our latest draw emptied the wall
     bool tempFuriten = false;          // passed a winning tile, until next draw
     bool riichiFuriten = false;        // passed a winning tile while riichi
     bool oppRiichi[3] = {};            // opponents' riichi (pressure)
@@ -111,7 +120,15 @@ struct Bot {
 
     // Estimated own draws still ahead after the current one.
     int turnsAhead() const {
-        int t = (wallLeft + 2) / 3;
+        // Same conversion as the sim's evTurnsAhead (players.cpp):
+        // wallLeft counts drawable tiles after this draw, and own
+        // draws sit at positions 3, 6, 9, ... of the remainder --
+        // exactly wallLeft / 3 (floor). The old ceiling form
+        // overcounted by one whenever wallLeft % 3 != 0 (bug 7 /
+        // GPT P1-7). The [1, 12] clamp mirrors the sim: 1 is the
+        // DP minimum horizon, 12 the horizon cap (approximation,
+        // see README).
+        int t = wallLeft / 3;
         return std::max(1, std::min(12, t));
     }
 
@@ -243,7 +260,18 @@ struct Bot {
             ctx.chiihou = (id != oya);
         }
         ScoreResult r = scoreHand(closed, {}, di, ctx);
-        if (!r.win) return false;
+        if (!r.win) {
+            // Situational-only tsumo (rinshan / haitei as the sole
+            // yaku): scoreHand cannot express situational yaku, so
+            // mirror the sim evalWin's fallback to the yaku-free
+            // decomposition fu. For this menzen-only bot the branch
+            // is defensive -- menzen tsumo already scores every
+            // closed tsumo win above -- but it keeps the bot's win
+            // test the same shape as the sim's if the bot ever
+            // holds melds.
+            if (!lastDrawRinshan && !lastDrawHaitei) return false;
+            if (fuForCompleteHand(closed, {}, di, ctx) <= 0) return false;
+        }
         out = {{"type", "hora"}, {"actor", id}, {"target", id}, {"pai", drawn}};
         return true;
     }
@@ -375,27 +403,121 @@ struct Bot {
 
     // ---- responses to others' discards ----
 
-    json actOnOthersDahaiEv(const json& ev) {
-        if ((int)hand.size() % 3 != 1) return {{"type", "none"}};
-        std::string pai = ev.value("pai", "");
-        int idx = tileIndex(pai);
-        if (idx < 0) return {{"type", "none"}};
+    // Situational context of a ron window, mirroring the sim
+    // engine's Sit for response wins (engine/score.cpp cannot
+    // express situational yaku; the sim's evalWin adds them).
+    enum class RonSit { None, Chankan, Houtei };
+
+    // Evaluate a ron on tile type `idx` in a response window. Sets
+    // `wasRonnable` when the hand legally wins on the tile ignoring
+    // furiten: a scoreHand yaku, kokushi-only in the ankan window,
+    // or a situational-only completion (yaku-free fu) when the
+    // window carries a situational yaku. Returns true when the ron
+    // may actually be taken: ronnable and not furiten -- all three
+    // furiten kinds apply in every window, exactly as the sim's
+    // legalRon / collectChankan check them.
+    bool evalRon(int idx, RonSit sit, bool kokushiOnly, bool& wasRonnable) {
+        wasRonnable = false;
+        if ((int)hand.size() % 3 != 1) return false;
         Counts c = counts();
         std::vector<int> waits = winningTiles(c);
         if (std::find(waits.begin(), waits.end(), idx) == waits.end())
-            return {{"type", "none"}};
-        // The tile completes our hand by shape. Ron only with a real
-        // yaku and no furiten; otherwise this counts as a pass, which
-        // sets (riichi / temporary) furiten.
-        ScoreResult r = scoreHand(c, {}, idx, makeScoreCtx(false));
-        if (r.win && !r.yaku.empty() && !isFuriten(waits)) {
+            return false;
+        ScoreContext ctx = makeScoreCtx(false);
+        ScoreResult r = scoreHand(c, {}, idx, ctx);
+        if (kokushiOnly) {
+            // Ankan window: only a kokushi yakuman may ron an
+            // ankan (rules-notes; the sim's collectChankan checks
+            // for the same kokushi yaku name).
+            if (r.win && r.yakuman > 0)
+                for (const auto& y : r.yaku)
+                    if (y.name.rfind("kokushi", 0) == 0) wasRonnable = true;
+        } else if (r.win && !r.yaku.empty()) {
+            wasRonnable = true;
+        } else if (sit != RonSit::None) {
+            // Situational yaku as the sole yaku (chankan on a
+            // kakan tile, houtei on the final discard): scoreHand
+            // rejects it; fall back to the yaku-free fu, as the
+            // sim's evalWin does.
+            wasRonnable = fuForCompleteHand(c, {}, idx, ctx) > 0;
+        }
+        return wasRonnable && !isFuriten(waits);
+    }
+
+    json actOnOthersDahaiEv(const json& ev) {
+        std::string pai = ev.value("pai", "");
+        int idx = tileIndex(pai);
+        if (idx < 0) return {{"type", "none"}};
+        // A discard made from the last drawable tile is the haitei
+        // discard: a ron on it carries houtei (the sim's
+        // handleResponses picks the same Sit from drawable() == 0).
+        const RonSit sit =
+            (wallLeft == 0) ? RonSit::Houtei : RonSit::None;
+        bool wasRonnable = false;
+        if (evalRon(idx, sit, false, wasRonnable)) {
             return {{"type", "hora"},
                     {"actor", id},
                     {"target", ev.value("actor", -1)},
                     {"pai", pai}};
         }
-        if (riichi || riichiDeclared) riichiFuriten = true;
-        else tempFuriten = true;
+        // Pass furiten only when the tile was actually ronnable --
+        // a complete hand with a yaku (the houtei-only completion
+        // included, as in the sim's legalRon), declined here only
+        // because furiten already blocked the ron. A yaku-less
+        // completion is not a ron opportunity, so passing it sets
+        // nothing (bug 4 / GPT P1-6; the old code set the flags on
+        // any shape-completing pass).
+        if (wasRonnable) {
+            if (riichi || riichiDeclared) riichiFuriten = true;
+            else tempFuriten = true;
+        }
+        return {{"type", "none"}};
+    }
+
+    // Ron window on an opponent's kan: a kakan may be ronned by
+    // any winning hand (chankan; the situational-only case is
+    // included via evalRon), an ankan only by kokushi. Passing
+    // sets no furiten here -- the sim engine notes pass furiten
+    // only on dahai windows. The v0 heuristic bot never used these
+    // windows and stays frozen.
+    json actOnKanRon(const json& ev, bool kakan) {
+        if (!useEv) return {{"type", "none"}};
+        std::string pai;
+        if (kakan) {
+            pai = ev.value("pai", "");
+        } else if (ev.contains("consumed") && ev["consumed"].is_array() &&
+                   !ev["consumed"].empty() &&
+                   ev["consumed"][0].is_string()) {
+            pai = ev["consumed"][0].get<std::string>();
+        }
+        int idx = tileIndex(pai);
+        if (idx < 0) return {{"type", "none"}};
+        bool wasRonnable = false;
+        if (evalRon(idx, kakan ? RonSit::Chankan : RonSit::None,
+                    /*kokushiOnly=*/!kakan, wasRonnable)) {
+            return {{"type", "hora"},
+                    {"actor", id},
+                    {"target", ev.value("actor", -1)},
+                    {"pai", pai}};
+        }
+        return {{"type", "none"}};
+    }
+
+    // Ron window on an opponent's nukied North: a plain ron, no
+    // chankan yaku (rules-notes 2026-12-06). Ippatsu for a riichi
+    // player in whose ippatsu turn the North was nukied is part of
+    // the referee's scoring (the sim likewise evaluates the window
+    // before clearing ippatsu); the win itself already stands on
+    // the hand's own yaku. No pass furiten (sim parity).
+    json actOnNukiRon(const json& ev) {
+        if (!useEv) return {{"type", "none"}};
+        bool wasRonnable = false;
+        if (evalRon(kNorth, RonSit::None, false, wasRonnable)) {
+            return {{"type", "hora"},
+                    {"actor", id},
+                    {"target", ev.value("actor", -1)},
+                    {"pai", "N"}};
+        }
         return {{"type", "none"}};
     }
 
@@ -449,6 +571,7 @@ struct Bot {
             ownDiscards.fill(0);
             wallLeft = 55;
             pendingRinshan = false;
+            lastDrawRinshan = lastDrawHaitei = false;
             tempFuriten = riichiFuriten = false;
             for (int p = 0; p < 3; ++p) oppRiichi[p] = false, oppMelds[p] = 0;
             ownDahaiCount = ownDrawCount = 0;
@@ -466,12 +589,21 @@ struct Bot {
                 for (const auto& t : tehai[id]) hand.push_back(t.get<std::string>());
             }
         } else if (type == "tsumo") {
-            if (pendingRinshan) pendingRinshan = false;
-            else if (wallLeft > 0) wallLeft--;
+            // Every draw consumes the shared wall pool: rinshan
+            // draws are carved out of the live wall's tail (the
+            // sim's drawable() shrinks on them too), so they
+            // decrement wallLeft as well -- otherwise the
+            // haitei/houtei boundary drifts one tile per kan or
+            // nukidora (GPT P1-7, bot side).
+            const bool wasRinshan = pendingRinshan;
+            pendingRinshan = false;
+            if (wallLeft > 0) wallLeft--;
             if (actor == id) {
                 drawn = ev.value("pai", "");
                 hand.push_back(drawn);
                 ownDrawCount++;
+                lastDrawRinshan = wasRinshan;
+                lastDrawHaitei = !wasRinshan && wallLeft == 0;
                 tempFuriten = false; // temporary furiten ends at our draw
             }
         } else if (type == "dahai") {
@@ -540,6 +672,9 @@ struct Bot {
         if (type == "tsumo" && actor == id) return actOnTsumo();
         if (type == "reach" && actor == id && pendingReach) return actOnReachFollowUp();
         if (type == "dahai" && actor != id) return actOnOthersDahai(last);
+        if (type == "kakan" && actor != id) return actOnKanRon(last, true);
+        if (type == "ankan" && actor != id) return actOnKanRon(last, false);
+        if (type == "nukidora" && actor != id) return actOnNukiRon(last);
         return {{"type", "none"}};
     }
 };

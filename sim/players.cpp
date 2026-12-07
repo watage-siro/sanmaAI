@@ -114,7 +114,10 @@ int fastUkeireTotal(const Counts& c) {
     int total = 0;
     Counts w = c;
     for (int t = 0; t < kTileTypes; ++t) {
-        if (w[t] >= 4) continue;
+        // Phantom manzu middles are not in the sanma wall: never
+        // ukeire (mirrors shanten.cpp's ukeire; audit 2026-12-08,
+        // P1-5).
+        if (w[t] >= 4 || isSanmaPhantom(t)) continue;
         w[t]++;
         if (shantenFastGated(w) < base) total += 4 - c[t];
         w[t]--;
@@ -313,11 +316,6 @@ EvContext makeEvCtx(const View& v) {
     return c;
 }
 
-int turnsAhead(const View& v) {
-    const int t = (v.drawable + 2) / 3;
-    return std::max(1, std::min(12, t));
-}
-
 std::vector<int> handTypes(const View& v) {
     const Counts c = countsOf(v.hand);
     std::vector<int> types;
@@ -327,6 +325,21 @@ std::vector<int> handTypes(const View& v) {
 }
 
 } // namespace
+
+int evTurnsAhead(const View& v) {
+    // Own draws remaining after this discard: two opponent draws
+    // intervene between own draws, so own draws sit at positions
+    // 3, 6, 9, ... of the remaining wall -- exactly drawable / 3
+    // (floor). The old ceiling form (drawable + 2) / 3 overcounted
+    // by one whenever drawable % 3 != 0, worst at the endgame
+    // (drawable 4-5 claimed 2 own draws where only 1 exists;
+    // bug 7 / GPT P1-7). The [1, 12] clamp is a documented
+    // approximation, not part of the conversion: the DP memo key
+    // requires turns >= 1 (at drawable <= 2 the true count is 0),
+    // and 12 caps the DP horizon.
+    const int t = v.drawable / 3;
+    return std::max(1, std::min(12, t));
+}
 
 Action EvPlayer::onDraw(const View& v) {
     if (!v.hasDrawn) return postPonDiscard(v); // unreachable: we never pon
@@ -349,7 +362,7 @@ Action EvPlayer::onDraw(const View& v) {
     }
     if (profile_.bypassHighShanten && shantenFastGated(c) >= 3)
         return heuristicDiscard(v);
-    const int turns = turnsAhead(v);
+    const int turns = evTurnsAhead(v);
     const EvParams& params = profile_.params;
     const EvContext ectx = makeEvCtx(v);
     const Counts visible = visibleCounts(v);

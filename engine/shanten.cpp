@@ -210,15 +210,20 @@ int shantenGated(const Counts& c) {
     return gated;
 }
 
+bool isSanmaPhantom(int tile) { return tile >= 1 && tile <= 7; }
+
 std::vector<UkeireEntry> ukeire(const Counts& c) {
     // Decision ukeire: improvements are measured against the gated
     // shanten, so with the chiitoi gate closed a pair-completing tile
     // does not count as an improvement (and with it open it does).
+    // Phantom manzu middles are skipped entirely: they are not in
+    // the sanma wall, so their "remaining" copies are zero no
+    // matter what the shape math says (audit 2026-12-08, P1-5).
     std::vector<UkeireEntry> out;
     const int base = shantenGated(c);
     Counts w = c;
     for (int i = 0; i < kTileTypes; ++i) {
-        if (w[i] >= 4) continue;
+        if (w[i] >= 4 || isSanmaPhantom(i)) continue;
         w[i]++;
         if (shantenGated(w) < base) out.push_back({i, 4 - c[i]});
         w[i]--;
@@ -315,7 +320,7 @@ int ukeireTotalKnownBase(const Counts& c, int base, int standardBase) {
     int total = 0;
     Counts w = c;
     for (int t = 0; t < kTileTypes; ++t) {
-        if (w[t] >= 4) continue;
+        if (w[t] >= 4 || isSanmaPhantom(t)) continue;
         // A tile absent from the hand with no same-suit tile within
         // two ranks (or an absent honor) can only float: adding it
         // leaves shantenStandard unchanged. Such a tile improves the

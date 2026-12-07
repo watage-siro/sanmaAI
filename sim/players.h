@@ -32,6 +32,12 @@ struct EvProfile {
 EvProfile evLiveProfile(); // shipped bot v1 defaults
 EvProfile evSimProfile();  // tier caps 8/5 + high-shanten bypass
 
+// EV horizon for a draw decision: how many of the acting player's
+// own draws remain, derived from View::drawable (live-wall tiles
+// left after this draw). Exposed for the regression test in
+// tests/test_sim_engine.cpp (group S).
+int evTurnsAhead(const View& v);
+
 class EvPlayer : public Player {
 public:
     explicit EvPlayer(EvProfile profile) : profile_(std::move(profile)) {}

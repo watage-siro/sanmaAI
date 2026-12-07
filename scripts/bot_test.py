@@ -18,6 +18,22 @@ Scenarios:
   9. nuki guard: a kokushi tenpai holding its only North does not
      nukidora (both bot modes); a floating North on a standard
      hand still does
+ 10. pass furiten: a yakuless tenpai pass (a wait tile the bot
+     cannot legally ron) must NOT set furiten -- a later discard
+     of the yaku-giving wait is ronned
+ 11. chankan: a kakan of a wait tile is ronned (yakuhai shanpon)
+ 12. chankan as the sole yaku: a yakuless shape completing on a
+     kakan tile is ronned (situational-only win)
+ 13. ankan ron: kokushi ron on an opponent's ankan fires; a
+     non-kokushi hand must NOT ron an ankan
+ 14. nukidora ron: ron on an opponent's nukied North fires
+     (kokushi wait and yakuhai tanki wait; plain ron, no chankan)
+ 15. houtei: a yakuless shape is ronned on the final discard
+     (wall exhausted); the same discard mid-kyoku is passed
+ 16. furiten control in a response window: a hand furiten on its
+     own discard passes a chankan it could otherwise ron
+ 17. rinshan draw: after its own nukidora, the rinshan draw
+     completing the hand is taken (tsumo win on a rinshan draw)
 """
 import json
 import subprocess
@@ -242,6 +258,237 @@ def scenario_nuki_guard():
               r.get("type") == "nukidora", str(r))
 
 
+def scenario_pass_furiten_yakuless():
+    # Bug 4 (GPT P1-6): pass furiten must arise only from passing a
+    # tile the bot could actually have ronned. Shanpon tenpai:
+    # 345p 678p 234s + FF pair + 99m pair. Ron on F is yakuhai
+    # (genuine win); ron on 9m completes the shape but has NO yaku
+    # (F is only the pair), so passing 9m is not a ron pass and
+    # must not set temporary furiten. The old code set furiten on
+    # any shape-completing pass, so the F ron after it was refused.
+    tehai = ["3p", "4p", "5p", "6p", "7p", "8p", "2s",
+             "3s", "4s", "F", "F", "9m", "9m"]
+    lines = [
+        start_game(),
+        start_kyoku(tehai, oya=1),
+        ev({"type": "dahai", "actor": 1, "pai": "9m",
+            "tsumogiri": False}),
+        ev({"type": "dahai", "actor": 2, "pai": "F",
+            "tsumogiri": False}),
+    ]
+    replies = run_bot(lines)
+    check("10 yakuless 9m pass is a plain none",
+          replies[2].get("type") == "none", str(replies[2]))
+    check("10 no furiten from yakuless pass: F ron fires",
+          replies[3].get("type") == "hora" and replies[3].get("target") == 2
+          and replies[3].get("pai") == "F", str(replies[3]))
+
+
+def scenario_chankan_ron():
+    # Bug 6 (GPT P1-9): respond() never routed kakan events, so
+    # even a plain yakuhai ron on a kakan was dropped. Shanpon
+    # tenpai (same hand as scenario 10): ron on F is yakuhai.
+    tehai = ["3p", "4p", "5p", "6p", "7p", "8p", "2s",
+             "3s", "4s", "F", "F", "9m", "9m"]
+    lines = [
+        start_game(),
+        start_kyoku(tehai, oya=1),
+        ev({"type": "kakan", "actor": 1, "pai": "F",
+            "consumed": ["F", "F", "F", "F"]}),
+    ]
+    replies = run_bot(lines)
+    r = replies[2]
+    check("11 chankan ron fires on kakan",
+          r.get("type") == "hora" and r.get("target") == 1
+          and r.get("pai") == "F", str(r))
+
+
+def scenario_chankan_only_ron():
+    # Chankan as the SOLE yaku: 111p 345p 678p 234s + 5s tanki has
+    # no yaku on a plain ron; on a kakan tile the chankan han is
+    # the win (sim evalWin: fuForCompleteHand path).
+    tehai = ["1p", "1p", "1p", "3p", "4p", "5p", "6p",
+             "7p", "8p", "2s", "3s", "4s", "5s"]
+    lines = [
+        start_game(),
+        start_kyoku(tehai, oya=1),
+        ev({"type": "kakan", "actor": 2, "pai": "5s",
+            "consumed": ["5s", "5s", "5s", "5s"]}),
+    ]
+    replies = run_bot(lines)
+    r = replies[2]
+    check("12 chankan-only ron fires",
+          r.get("type") == "hora" and r.get("target") == 2
+          and r.get("pai") == "5s", str(r))
+
+
+def scenario_ankan_kokushi_ron():
+    # Only kokushi may ron an ankan (rules-notes; sim
+    # collectChankan). Kokushi tenpai waiting on C.
+    kokushi = ["1m", "9m", "1p", "9p", "1s", "9s", "E",
+               "S", "W", "N", "P", "F", "F"]  # waits C
+    lines = [
+        start_game(),
+        start_kyoku(kokushi, oya=1),
+        ev({"type": "ankan", "actor": 1,
+            "consumed": ["C", "C", "C", "C"]}),
+    ]
+    replies = run_bot(lines)
+    r = replies[2]
+    check("13 kokushi ron on ankan fires",
+          r.get("type") == "hora" and r.get("target") == 1
+          and r.get("pai") == "C", str(r))
+
+    # Negative: a normal tenpai must NOT ron an ankan, even on its
+    # wait tile (ankan is ron-proof except for kokushi).
+    lines = [
+        start_game(),
+        start_kyoku(PINFU, oya=0),
+        ev({"type": "ankan", "actor": 1,
+            "consumed": ["8s", "8s", "8s", "8s"]}),
+    ]
+    replies = run_bot(lines)
+    check("13 non-kokushi hand passes ankan",
+          replies[2].get("type") == "none", str(replies[2]))
+
+
+def scenario_nukidora_ron():
+    # Ron on a nukied North is a plain ron (no chankan yaku;
+    # rules-notes 2026-12-06). Kokushi tenpai waiting on N.
+    kokushi = ["1m", "9m", "1p", "9p", "1s", "9s", "E",
+               "S", "W", "P", "F", "C", "C"]  # waits N
+    lines = [
+        start_game(),
+        start_kyoku(kokushi, oya=1),
+        ev({"type": "nukidora", "actor": 2, "pai": "N"}),
+    ]
+    replies = run_bot(lines)
+    r = replies[2]
+    check("14 kokushi ron on nukied North fires",
+          r.get("type") == "hora" and r.get("target") == 2
+          and r.get("pai") == "N", str(r))
+
+    # Normal hand: yakuhai tanki wait on N.
+    tehai = ["2p", "3p", "4p", "3p", "4p", "5p", "6s",
+             "7s", "8s", "F", "F", "F", "N"]  # waits N (yakuhai)
+    lines = [
+        start_game(),
+        start_kyoku(tehai, oya=1),
+        ev({"type": "nukidora", "actor": 1, "pai": "N"}),
+    ]
+    replies = run_bot(lines)
+    r = replies[2]
+    check("14 yakuhai tanki ron on nukied North fires",
+          r.get("type") == "hora" and r.get("target") == 1
+          and r.get("pai") == "N", str(r))
+
+
+def _houtei_stream(final_discard):
+    """Drive the bot's wall estimate to the last draw, then have
+    seat 1 discard `final_discard`. The bot holds a yakuless
+    tenpai (111p 345p 678p 234s + 5s tanki; ron on 5s has no yaku)
+    and a 500 score so it never declares riichi. Opponents discard
+    W throughout; the bot tsumogiris its drawn C (the echo lines
+    below fix its state regardless of its chosen reply)."""
+    tehai = ["1p", "1p", "1p", "3p", "4p", "5p", "6p",
+             "7p", "8p", "2s", "3s", "4s", "5s"]  # waits 5s only
+    lines = [start_game(),
+             ev({"type": "start_kyoku", "bakaze": "E", "kyoku": 1,
+                 "honba": 0, "kyotaku": 0, "oya": 1,
+                 "scores": [500, 35000, 35000], "dora_marker": "9m",
+                 "tehai": [tehai, ["?"] * 13, ["?"] * 13]})]
+    # 55 draws total (wallLeft 55 -> 0); turn i is actor (1+i)%3,
+    # so the 55th draw (i=54) belongs to seat 1.
+    for i in range(55):
+        actor = (1 + i) % 3
+        if actor == 0:
+            lines.append(ev({"type": "tsumo", "actor": 0, "pai": "C"}))
+            lines.append(ev({"type": "dahai", "actor": 0, "pai": "C",
+                             "tsumogiri": True}))
+        else:
+            lines.append(ev({"type": "tsumo", "actor": actor, "pai": "?"}))
+            pai = final_discard if i == 54 else "W"
+            lines.append(ev({"type": "dahai", "actor": actor, "pai": pai,
+                             "tsumogiri": True}))
+    return lines
+
+
+def scenario_houtei_ron():
+    # The final discard (wall exhausted) of the bot's wait: houtei
+    # is the sole yaku, so the ron must fire.
+    replies = run_bot(_houtei_stream("5s"))
+    r = replies[-1]
+    check("15 houtei ron on the final discard fires",
+          r.get("type") == "hora" and r.get("target") == 1
+          and r.get("pai") == "5s", str(r))
+
+    # Control: the same yakuless completion discarded mid-kyoku
+    # (wall far from empty) is NOT a win and must be passed.
+    tehai = ["1p", "1p", "1p", "3p", "4p", "5p", "6p",
+             "7p", "8p", "2s", "3s", "4s", "5s"]
+    lines = [
+        start_game(),
+        start_kyoku(tehai, oya=1),
+        ev({"type": "dahai", "actor": 1, "pai": "5s",
+            "tsumogiri": False}),
+    ]
+    replies = run_bot(lines)
+    check("15 control: yakuless discard mid-kyoku passed",
+          replies[2].get("type") == "none", str(replies[2]))
+
+
+def scenario_window_furiten_control():
+    # Negative control (bug 6): furiten stays in force inside the
+    # new windows. The bot is steered (event echoes fix its state;
+    # intermediate replies are not asserted) into a shanpon tenpai
+    # whose F wait is in its own pond, then seat 1 kakans F: the
+    # chankan ron must be refused.
+    tehai = ["3p", "4p", "5p", "6p", "7p", "8p", "2s",
+             "3s", "4s", "F", "F", "F", "9m"]  # 1-shanten, FFF+9m
+    lines = [
+        start_game(),
+        ev({"type": "start_kyoku", "bakaze": "E", "kyoku": 1,
+            "honba": 0, "kyotaku": 0, "oya": 1,
+            "scores": [500, 35000, 35000], "dora_marker": "9m",
+            "tehai": [tehai, ["?"] * 13, ["?"] * 13]}),
+        ev({"type": "tsumo", "actor": 0, "pai": "E"}),
+        ev({"type": "dahai", "actor": 0, "pai": "F",
+            "tsumogiri": False}),  # F enters the bot's pond
+        ev({"type": "tsumo", "actor": 0, "pai": "9m"}),
+        ev({"type": "dahai", "actor": 0, "pai": "E",
+            "tsumogiri": False}),  # tenpai: shanpon F/9m, F furiten
+        ev({"type": "kakan", "actor": 1, "pai": "F",
+            "consumed": ["F", "F", "F", "F"]}),
+    ]
+    replies = run_bot(lines)
+    check("16 furiten: chankan on own-discard wait refused",
+          replies[-1].get("type") == "none", str(replies[-1]))
+
+
+def scenario_rinshan_draw_win():
+    # Characterization: the draw after the bot's own nukidora is a
+    # rinshan draw; a hand completed by it must be taken. (For
+    # this menzen-only bot the win also carries menzen tsumo, so
+    # the rinshan-only fu path is defensive; what is pinned here
+    # is that the post-nuki draw is treated as a live win check.)
+    tehai = ["1p", "1p", "1p", "3p", "4p", "5p", "6p",
+             "7p", "8p", "2s", "3s", "4s", "N"]  # 1-shanten + N
+    lines = [
+        start_game(),
+        start_kyoku(tehai, oya=1),
+        ev({"type": "tsumo", "actor": 0, "pai": "5s"}),
+        ev({"type": "nukidora", "actor": 0, "pai": "N"}),
+        ev({"type": "tsumo", "actor": 0, "pai": "5s"}),  # rinshan
+    ]
+    replies = run_bot(lines)
+    check("17 bot nukies the floating North",
+          replies[2].get("type") == "nukidora", str(replies[2]))
+    r = replies[4]
+    check("17 rinshan draw win fires",
+          r.get("type") == "hora" and r.get("target") == 0
+          and r.get("pai") == "5s", str(r))
+
+
 def scenario_tsumo_hora():
     lines = [
         start_game(),
@@ -332,5 +579,13 @@ if __name__ == "__main__":
     scenario_tsumo_hora()
     scenario_pon_visible_count()
     scenario_nuki_guard()
+    scenario_pass_furiten_yakuless()
+    scenario_chankan_ron()
+    scenario_chankan_only_ron()
+    scenario_ankan_kokushi_ron()
+    scenario_nukidora_ron()
+    scenario_houtei_ron()
+    scenario_window_furiten_control()
+    scenario_rinshan_draw_win()
     print(f"bot_test: {PASS} passed, {FAIL} failed")
     sys.exit(1 if FAIL else 0)
