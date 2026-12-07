@@ -181,8 +181,19 @@ namespace {
 void gatedAndStandard(const Counts& c, int& gated, int& standard) {
     standard = shantenStandard(c);
     const int kokushi = shantenKokushi(c);
-    gated = (pairCount(c) >= 4 && standard >= 3)
-                ? std::min({standard, shantenChiitoi(c), kokushi})
+    const int chiitoi = shantenChiitoi(c);
+    // Exception (audit follow-up 2026-12-07): a hand already AT
+    // chiitoi tenpai or better (chiitoi <= 0) always counts it,
+    // even when the standard form is closer than 3 shanten. Such
+    // hands exist -- pairs that also form sequences can leave the
+    // standard form at 1-2 shanten while chiitoi is already tenpai
+    // or complete -- and without the exception the gated value
+    // misreads a chiitoi tenpai as 1-shanten and a completed
+    // chiitoi as unfinished, breaking win detection through the
+    // gated oracle. With it, gated == -1 exactly on complete hands
+    // again, and the drift suppression for chiitoi >= 1 is intact.
+    gated = (chiitoi <= 0 || (pairCount(c) >= 4 && standard >= 3))
+                ? std::min({standard, chiitoi, kokushi})
                 : std::min(standard, kokushi);
 }
 

@@ -99,7 +99,7 @@ int main() {
     }
 
     // ---- Riichi mode beats dama on a pinfu ryanmen tenpai -------------
-    // Hand A: 234p 567p 345s 67s 99s, waits 5s/8s (7 copies).
+    // Hand A: 234p 567p 345s 67s 99s, waits 2s/5s/8s (11 copies).
     {
         Counts hA = hand({"2p", "3p", "4p", "5p", "6p", "7p", "3s", "4s",
                           "5s", "6s", "7s", "9s", "9s"});
@@ -110,7 +110,10 @@ int main() {
         check("riichi ev > dama ev", ri.ev > dama.ev,
               "riichi " + std::to_string(ri.ev) + " vs dama " +
                   std::to_string(dama.ev));
-        check("riichi wp in range", ri.winProb > 0.2 && ri.winProb < 0.6,
+        // Range widened 2026-12-07 (Fix A): under the old phantom
+        // pool (123 tiles) this was ~0.46; with the true sanma pool
+        // (95) the same hand reaches ~0.63 in 8 turns.
+        check("riichi wp in range", ri.winProb > 0.2 && ri.winProb < 0.7,
               "got " + std::to_string(ri.winProb));
     }
 
@@ -318,15 +321,33 @@ int main() {
             if (y.name == "chiitoi") hasChiitoi = true;
         check("gate EV: completed chiitoi scores as chiitoi",
               sr.win && hasChiitoi);
+
+        // Exception (audit follow-up 2026-12-07): a chiitoi tenpai
+        // whose pairs also form sequences -- 11p 22p 55p 66p 77p
+        // 99s + E has standard shanten 1, so the bare gate read it
+        // as 1-shanten and the DP could not see the E draw complete
+        // it (the completed hand also read gated 1, not -1). With
+        // the chiitoi <= 0 exception the DP prices it as tenpai.
+        Counts seqTen = hand({"1p", "1p", "2p", "2p", "5p", "5p", "6p",
+                              "6p", "7p", "7p", "9s", "9s", "E"});
+        check("gate EV: sequence-pair chiitoi tenpai gated 0",
+              shantenGated(seqTen) == 0 && shantenFastGated(seqTen) == 0 &&
+                  shanten(seqTen) == 0);
+        EvResult vs = evaluateHand(seqTen, zero, ctx(false), params, 2);
+        check("gate EV: sequence-pair chiitoi tenpai wins via the DP",
+              vs.winProb > 0.0 && vs.ev > 0.0,
+              "winProb=" + std::to_string(vs.winProb));
     }
 
     // ---- Tenpai sideways: shanpon -> ryanmen swap ----------------------
     // Hand: 222p 345p 678p 5s5s 6s6s -- shanpon tenpai (tanyao),
-    // winning copies 5s x2 + 6s x2 out of a 123-tile pool. The pure
-    // closed form (every non-winning draw tsumogiri'd) is computed
-    // here from scoreHand; the evaluator must beat it, because
-    // drawing 4s (discard a 5s) or 7s (discard a 6s) swaps into a
-    // 6-copy wait (3s/6s resp. 5s/8s) for the remaining turns.
+    // winning copies 5s x2 + 6s x2 out of a 95-tile pool (the true
+    // sanma unseen count; the phantom 2m..8m exclusion moved this
+    // from 123 to 95). The pure closed form (every non-winning draw
+    // tsumogiri'd) is computed here from scoreHand; the evaluator
+    // must beat it, because drawing 4s (discard a 5s) or 7s
+    // (discard a 6s) swaps into a 6-copy wait (3s/6s resp. 5s/8s)
+    // for the remaining turns.
     {
         Counts h = hand({"2p", "2p", "2p", "3p", "4p", "5p", "6p",
                          "7p", "8p", "5s", "5s", "6s", "6s"});
@@ -339,9 +360,9 @@ int main() {
         ScoreResult w6 = scoreHand(h, {}, tileIndex("6s"), sc);
         check("sideways fixture wins have yaku", w5.win && w6.win);
         if (w5.win && w6.win) {
-            const double q0 = 4.0 / 123.0;
+            const double q0 = 4.0 / 95.0;
             const double a0 = (2.0 * w5.totalPoints +
-                               2.0 * w6.totalPoints) / 123.0;
+                               2.0 * w6.totalPoints) / 95.0;
             const int T = 6;
             const double closedWp = 1.0 - std::pow(1.0 - q0, T);
             const double closedEv = a0 * (closedWp / q0);
@@ -584,9 +605,9 @@ int main() {
         check("sideways+ron fixture scores exist",
               t5.win && t6.win && r5.win && r6.win);
         if (t5.win && t6.win && r5.win && r6.win) {
-            const double qT = 4.0 / 123.0;
+            const double qT = 4.0 / 95.0;
             const double aT = (2.0 * t5.totalPoints +
-                               2.0 * t6.totalPoints) / 123.0;
+                               2.0 * t6.totalPoints) / 95.0;
             // 5s type carries a red five (factor 0.60), 6s is a
             // middle tile (0.85); rawQRon = 0.1595 < 0.45 cap.
             const double pr5 = std::min(0.18, 2 * 0.055 * 0.60);
@@ -719,6 +740,60 @@ int main() {
                   std::to_string(w31.winProb));
         check("turns clamp: value is the T=31 one", w31.winProb < 0.99,
               "wp " + std::to_string(w31.winProb));
+    }
+
+    // ---- Phantom manzu middles excluded from the draw pool --------
+    // Sanma has no 2m..8m tiles. The DP pool must be the true sanma
+    // unseen count: with nothing visible, a 13-tile hand faces
+    // 27 real types x 4 - 13 = 95 tiles, not 34 x 4 - 13 = 123
+    // (the phantom pool also let multi-draw lookahead build 123m /
+    // 789m sequences out of tiles that do not exist).
+    {
+        // Pool total via a tenpai closed form: hand A waits 2s/5s/8s
+        // (345s splits as 234s+567s too): 4 + 3 + 4 = 11 winning
+        // copies. T=1, ron off, gamma 1: winProb == 11 / pool,
+        // EV == (4*w2 + 3*w5 + 4*w8) / pool.
+        Counts hA = hand({"2p", "3p", "4p", "5p", "6p", "7p", "3s", "4s",
+                          "5s", "6s", "7s", "9s", "9s"});
+        ScoreContext sc;
+        sc.seatWind = 28;
+        sc.roundWind = 27;
+        sc.tsumo = true;
+        ScoreResult w2 = scoreHand(hA, {}, tileIndex("2s"), sc);
+        ScoreResult w5 = scoreHand(hA, {}, tileIndex("5s"), sc);
+        ScoreResult w8 = scoreHand(hA, {}, tileIndex("8s"), sc);
+        check("pool fixture wins score", w2.win && w5.win && w8.win);
+        EvResult r = evaluateHand(hA, zero, ctx(false), params, 1);
+        check("pool total is the sanma 95 (wp)",
+              near(r.winProb, 11.0 / 95.0, 1e-9),
+              "got " + std::to_string(r.winProb));
+        if (w2.win && w5.win && w8.win) {
+            const double wantEv = (4.0 * w2.totalPoints +
+                                   3.0 * w5.totalPoints +
+                                   4.0 * w8.totalPoints) / 95.0;
+            check("pool total is the sanma 95 (ev)",
+                  near(r.ev, wantEv, 0.01),
+                  "got " + std::to_string(r.ev) + " want " +
+                      std::to_string(wantEv));
+        }
+
+        // Fake-sequence route: 111p 222p 333s 44s + 1m + 9p is
+        // 1-shanten. Make every real tile except 9m visible, so the
+        // only drawable tiles are four 9m (dead floaters). The old
+        // pool also held 2m..8m x4: drawing 2m formed a fake 12m
+        // taatsu (tenpai) and a later 3m completed the fake 123m --
+        // a positive win chance out of tiles that do not exist.
+        // With the phantom types exhausted the value is exactly 0.
+        Counts h = hand({"1p", "1p", "1p", "2p", "2p", "2p", "3s", "3s",
+                         "3s", "4s", "4s", "1m", "9p"});
+        check("phantom fixture is 1-shanten", shanten(h) == 1);
+        Counts vis{};
+        for (int t = 0; t < kTileTypes; ++t) vis[t] = 4 - h[t];
+        vis[tileIndex("9m")] = 0; // 4 copies of 9m remain, nothing else
+        EvResult rp = evaluateHand(h, vis, ctx(false), params, 6);
+        check("phantom route: no win from nonexistent tiles",
+              rp.winProb == 0.0 && rp.ev == 0.0,
+              "wp=" + std::to_string(rp.winProb));
     }
 
     // ---- Timing (printed, not asserted) -------------------------------

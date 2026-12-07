@@ -35,8 +35,13 @@ int shantenStandard(const Counts& c);
 int pairCount(const Counts& c);
 // Decision shanten with the chiitoi gate (2026-12-07, user spec):
 // chiitoi counts toward the shanten used for DECISIONS only when
-// the hand holds >= 4 pairs AND its standard-form shanten is >= 3;
-// otherwise the decision shanten is min(standard, kokushi). Without
+// the hand holds >= 4 pairs AND its standard-form shanten is >= 3
+// -- with one exception: a hand already at chiitoi tenpai or better
+// (chiitoi shanten <= 0) always counts it, whatever the standard
+// form says. Without the exception, a chiitoi tenpai whose pairs
+// also form sequences (standard form 1-2 shanten) would read as
+// 1-shanten, and a completed chiitoi could read as unfinished.
+// Otherwise the decision shanten is min(standard, kokushi). Without
 // the gate, pair-heavy hands look artificially close via chiitoi
 // (a 4-pair hand reads 2-shanten when its standard form may be far
 // from any real shape), and the discard logic drifts into chiitoi
@@ -44,7 +49,9 @@ int pairCount(const Counts& c);
 // and scoreHand is never gated (a completed chiitoi is a chiitoi).
 // The gate is a pure function of the tile counts (pairs and the
 // standard shanten both are), so memoized decision values keyed by
-// counts stay sound.
+// counts stay sound. With the exception, gated == -1 holds exactly
+// on complete hands: standard and kokushi completions are never
+// gated, and a chiitoi completion has chiitoi == -1 <= 0.
 int shantenGated(const Counts& c);
 // Standard-form shanten of a CLOSED part whose remaining sets are
 // partly supplied by melds: the closed part must still form

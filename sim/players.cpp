@@ -503,7 +503,10 @@ Action RandomPlayer::onDiscard(const View& v, int, PhysTile tile, bool) {
             a.type = ActType::Daiminkan;
             return a;
         }
-        if (c[tile.type] >= 2 && chance(0.2)) {
+        // No pon on the haitei discard either: responses to the
+        // final tile are ron-only, and the engine would replace
+        // the call with a fallback.
+        if (c[tile.type] >= 2 && v.drawable > 0 && chance(0.2)) {
             a.type = ActType::Pon;
             return a;
         }

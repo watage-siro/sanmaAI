@@ -18,7 +18,13 @@ namespace sim {
 
 struct KyokuOutcome {
     bool abort = false;      // kyushu kyuhai / suukaikan
-    bool ryukyoku = false;   // exhaustive draw
+    bool ryukyoku = false;   // exhaustive draw WITHOUT nagashi mangan
+    // Exhaustive draw settled by a nagashi mangan payment. Kept
+    // distinct from ryukyoku because the honba rule differs: the
+    // payment itself does not move honba, so without a dealer
+    // renchan the honba RESETS (win-like), while a plain draw
+    // always adds one (user-confirmed 2026-12-07).
+    bool nagashiSettled = false;
     bool dealerRepeat = false;
     std::array<int, 3> delta{}; // score change over the kyoku
     std::array<int, 3> riichiDeclared{};

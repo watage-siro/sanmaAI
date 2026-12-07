@@ -43,6 +43,9 @@ struct PState {
     std::vector<PhysTile> nukiTiles;
     bool riichi = false;
     bool dblRiichi = false;
+    int nukiAtRiichi = 0; // nuki count when riichi was declared
+                          // (declaration after a nuki is barred;
+                          // a nuki AFTER declaring is legal)
     bool ippatsuOpen = false;
     // Tile type of the pon this player just made; the immediate
     // post-pon discard must not be this type (kuikae). Cleared by
@@ -184,17 +187,27 @@ struct Game {
                     std::to_string(indicatorsRevealed) +
                     " != 1 + totalKans " + std::to_string(totalKans) +
                     " - pendingKanDora " + std::to_string(pendingKanDora));
-        // Riichi state sanity: an open call (pon / open kan / nuki)
-        // permanently bars riichi, and double riichi implies riichi.
-        // (An ankan-only hand is still menzen and may riichi. The
-        // naive global form -- dblRiichi set while callsMade > 0 --
-        // is NOT an invariant: another player's later call raises
-        // callsMade after a legitimate double riichi declaration.)
+        // Riichi state sanity: an open meld (pon / daiminkan /
+        // kakan) can never coexist with riichi -- those calls are
+        // barred under riichi, and riichi requires menzen. A nuki
+        // is different in each direction: declaring riichi AFTER a
+        // nuki is barred (nuki counts as an open call), but a nuki
+        // AFTER declaring riichi is legal Majsoul play, so the
+        // order is checked against the declaration-time snapshot
+        // (nukiAtRiichi), not the current count. Double riichi
+        // implies riichi. (An ankan-only hand is still menzen and
+        // may riichi. The naive global form -- dblRiichi set while
+        // callsMade > 0 -- is NOT an invariant: another player's
+        // later call raises callsMade after a legitimate double
+        // riichi declaration.)
         for (int p = 0; p < 3; ++p) {
-            const bool openCalled = !st[p].menzen() || st[p].nuki() > 0;
-            if (openCalled && st[p].riichi)
+            if (!st[p].menzen() && st[p].riichi)
                 violate(std::string(where) + ": seat " +
-                        std::to_string(p) + " riichi after an open call");
+                        std::to_string(p) + " riichi with an open meld");
+            if (st[p].riichi && st[p].nukiAtRiichi > 0)
+                violate(std::string(where) + ": seat " +
+                        std::to_string(p) +
+                        " riichi declared after a nuki");
             if (st[p].dblRiichi && !st[p].riichi)
                 violate(std::string(where) + ": seat " +
                         std::to_string(p) + " dblRiichi without riichi");
@@ -397,7 +410,13 @@ struct Game {
                 return false;
             }
             case ActType::Nuki:
-                return !s.riichi && hc[kNorth] > 0 && drawable() > 0;
+                // Legal even after riichi (Majsoul: the hand stays
+                // closed; the nuki cancels that turn's ippatsu and
+                // the replacement draw is a rinshan draw --
+                // rules-notes). The barred order is the reverse:
+                // declaring riichi after a nuki (the Riichi case
+                // above rejects nuki() > 0 outright).
+                return hc[kNorth] > 0 && drawable() > 0;
             case ActType::Kyushu: {
                 if (!hasDrawn || s.liveDraws != 1 || callsMade != 0)
                     return false;
@@ -417,10 +436,15 @@ struct Game {
     }
 
     bool legalPon(int p, PhysTile tile) const {
-        if (st[p].riichi) return false;
+        // Haitei: responses to the final discard are ron-only --
+        // no calls once the wall is empty (user-confirmed rule).
+        if (st[p].riichi || drawable() <= 0) return false;
         return countsOf(st[p].hand)[tile.type] >= 2;
     }
     bool legalDaiminkan(int p, PhysTile tile) const {
+        // The drawable() check does double duty: a daiminkan needs
+        // a rinshan tile, and at drawable() == 0 the discard is the
+        // haitei tile, where calls are barred (ron only).
         if (st[p].riichi || totalKans >= 4 || drawable() <= 0) return false;
         return countsOf(st[p].hand)[tile.type] >= 3;
     }
@@ -544,7 +568,6 @@ struct Game {
     }
 
     void resolveExhaustive() {
-        out.ryukyoku = true;
         for (int p = 0; p < 3; ++p) {
             const Counts closed = countsOf(st[p].hand);
             out.tenpai[p] = isTenpaiShape(closed, (int)st[p].melds.size());
@@ -558,9 +581,12 @@ struct Game {
         // river.size() == dahaiCount proves no discard was called.
         // Discards are disjoint, but if two players somehow both
         // qualify, the first in turn order from the dealer wins.
-        // On nagashi the noten penalty does NOT move; riichi sticks
-        // stay in the pool, and the hanchan loop treats the kyoku as
-        // a draw for honba (+1) -- see README assumptions.
+        // On nagashi the noten penalty does NOT move and riichi
+        // sticks stay in the pool. Honba: the payment itself does
+        // not move it -- dealer tenpai renchans (honba +1 via the
+        // dealerRepeat branch of the hanchan loop), dealer noten
+        // RESETS it, because the settlement is a win, not a plain
+        // draw (user-confirmed 2026-12-07; see nagashiSettled).
         int nagashiWinner = -1;
         for (int k = 0; k < 3; ++k) {
             const int p = (dealer + k) % 3;
@@ -581,6 +607,7 @@ struct Game {
         if (nagashiWinner >= 0) {
             const int w = nagashiWinner;
             out.nagashi = w;
+            out.nagashiSettled = true;
             const Payments pay =
                 paymentsFor(5, 30, w == dealer, /*tsumo=*/true, 0);
             std::array<int, 3> d{0, 0, 0};
@@ -607,6 +634,7 @@ struct Game {
             finishKyokuDelta();
             return;
         }
+        out.ryukyoku = true; // plain exhaustive draw (no nagashi)
         const int nTenpai = out.tenpai[0] + out.tenpai[1] + out.tenpai[2];
         std::array<int, 3> d{0, 0, 0};
         if (nTenpai == 1 || nTenpai == 2) {
@@ -1021,6 +1049,7 @@ Game::Flow Game::runActorTurn(int actor, bool hasDrawn, PhysTile drawn,
                     scores[actor] -= 1000;
                     ++pool;
                     st[actor].riichi = true;
+                    st[actor].nukiAtRiichi = st[actor].nuki();
                     st[actor].dblRiichi =
                         (st[actor].dahaiCount == 0 && callsMade == 0);
                     out.riichiDeclared[actor] = 1;
@@ -1164,6 +1193,9 @@ HanchanResult playHanchan(std::array<Player*, 3> players, uint64_t seedBase,
             g.honba++;
             continue;
         }
+        // Plain exhaustive draw: honba +1. Anything else reaching
+        // here ended with a win (or a nagashi mangan settlement,
+        // which is win-like for honba): honba resets to 0.
         g.honba = o.ryukyoku ? g.honba + 1 : 0;
         dealer = (dealer + 1) % 3;
         if (++inWind > 3) {

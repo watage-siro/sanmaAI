@@ -233,11 +233,11 @@ int fastStandard(const Counts& c) {
 // 2-way set-associative table over calloc'd storage. The key is the
 // FULL hand pack (all 34 tile types x 3 bits = 102 bits) shifted
 // left 5 with the turns count in the low bits (107 bits in one
-// __int128). It must cover all 34 types: the DP's draw pool spans
-// every type whose copies are not marked visible, and callers (bot,
-// agreement harness) do not mark the unavailable 2m..8m as visible,
-// so DP states legitimately contain them. (An 86-bit sanma-only key
-// would collide there.) turns >= 1, so key 0 marks an empty slot.
+// __int128). It must cover all 34 types: input hands may contain
+// any type (generic test fixtures use the full 34-type wall), even
+// though the draw pool itself never deals the sanma-nonexistent
+// 2m..8m (see remainingCopies). turns >= 1, so key 0 marks an
+// empty slot.
 // On a collision the entry with the smaller turns is evicted
 // (deeper states are more valuable to keep); eviction only ever
 // costs recomputation. ev/wp are stored as double (~32 B/entry),
@@ -346,16 +346,34 @@ int nextDoraTile(int ind) {
     return 31 + (ind - 31 + 1) % 3;               // P->F->C->P
 }
 
+// Sanma wall composition: manzu exists only as 1m / 9m, so tile
+// types 1..7 (2m..8m) are NOT in the wall and can never be drawn or
+// discarded by an opponent. Every remaining-copies computation in
+// this module must treat them as exhausted; otherwise the DP draw
+// pool gains 28 phantom tiles (~23% inflation at a fresh hand) and
+// multi-draw lookahead can build sequences (123m, 789m) out of
+// tiles that do not exist (audit follow-up 2026-12-07, finding A).
+bool isPhantomType(int t) { return t >= 1 && t <= 7; }
+
+// Copies of type t still drawable: 4 - in hand - visible, clamped
+// at 0, and always 0 for the phantom manzu middles.
+int remainingCopies(int t, const Counts& hand, const Counts& visible) {
+    if (isPhantomType(t)) return 0;
+    const int r = 4 - hand[t] - visible[t];
+    return r < 0 ? 0 : r;
+}
+
 // ukeireTotal() equivalent via the gated fast shanten (identical
 // results on 13-tile hands; the engine version is DFS-bound): total
 // copies of tiles whose draw lowers the hand's gated shanten (for a
-// tenpai hand, its winning tiles).
+// tenpai hand, its winning tiles). Phantom manzu middles contribute
+// 0: they are not in the sanma wall (see remainingCopies).
 int ukeireFastImpl(const Counts& c) {
     const int base = shantenFastGated(c);
     int total = 0;
     Counts w = c;
     for (int t = 0; t < kTileTypes; ++t) {
-        if (w[t] >= 4) continue;
+        if (w[t] >= 4 || isPhantomType(t)) continue;
         w[t]++;
         if (shantenFastGated(w) < base) total += 4 - c[t];
         w[t]--;
@@ -640,8 +658,7 @@ private:
         int rem[kTileTypes];
         int total = 0;
         for (int t = 0; t < kTileTypes; ++t) {
-            rem[t] = 4 - hand[t] - visible_[t];
-            if (rem[t] < 0) rem[t] = 0;
+            rem[t] = remainingCopies(t, hand, visible_);
             total += rem[t];
         }
         if (total > 0) {
@@ -719,7 +736,7 @@ private:
         std::vector<SwapOption> opts;
         Counts h14, h13;
         for (int t = 0; t < kTileTypes; ++t) {
-            if (4 - hand[t] - visible_[t] <= 0) continue;
+            if (remainingCopies(t, hand, visible_) <= 0) continue;
             h14 = hand;
             h14[t]++;
             if (shantenOf(h14) == -1) continue; // winning draw
@@ -766,8 +783,7 @@ private:
         int rem[kTileTypes];
         int total = 0;
         for (int t = 0; t < kTileTypes; ++t) {
-            rem[t] = 4 - hand[t] - visible_[t];
-            if (rem[t] < 0) rem[t] = 0;
+            rem[t] = remainingCopies(t, hand, visible_);
             total += rem[t];
         }
         if (total <= 0) return false;
@@ -864,8 +880,7 @@ private:
         int rem[kTileTypes];
         int total = 0;
         for (int t = 0; t < kTileTypes; ++t) {
-            rem[t] = 4 - hand[t] - visible_[t];
-            if (rem[t] < 0) rem[t] = 0;
+            rem[t] = remainingCopies(t, hand, visible_);
             total += rem[t];
         }
         if (total <= 0) return {};
@@ -1042,8 +1057,12 @@ int shantenFastGated(const Counts& c) {
     if (slot.valid && slot.key == key) return slot.value;
     const int standard = fastStandard(c);
     const int kokushi = shantenKokushi(c);
-    const int s = (pairCount(c) >= 4 && standard >= 3)
-                      ? std::min({standard, shantenChiitoi(c), kokushi})
+    const int chiitoi = shantenChiitoi(c);
+    // Gate with the chiitoi <= 0 exception, identical to
+    // shantenGated() (see shanten.h).
+    const int s = (chiitoi <= 0 ||
+                   (pairCount(c) >= 4 && standard >= 3))
+                      ? std::min({standard, chiitoi, kokushi})
                       : std::min(standard, kokushi);
     slot.key = key;
     slot.value = static_cast<int8_t>(s);

@@ -25,6 +25,25 @@
 //      beats the abort; one player making all 4 kans plays on.
 //   H. West boundary: top exactly 40000 at the end of South 3 ends
 //      the hanchan without entering West.
+//   I. Riichi after nukidora is rejected (nuki counts as a call).
+//   J. Nuki/ippatsu asymmetry: own nuki cancels own ippatsu (the
+//      rinshan tsumo pays rinshan only); a ron on another's nukied
+//      North keeps the ronner's ippatsu; any player's nuki clears
+//      every open ippatsu window at the table.
+//   K. Honba contrast: plain exhaustive draw (dealer noten) adds a
+//      honba; nagashi mangan follows the renchan judgment instead
+//      (dealer tenpai -> renchan + honba, dealer noten -> honba
+//      resets to 0), pool carried either way.
+//   L. Haitei responses are ron-only: pon/daiminkan declarations
+//      on the final discard are rejected.
+//   M. Rinshan vs haitei boundary: a nuki at drawable == 1 makes
+//      the replacement draw the last tile; winning on it pays the
+//      situational han via the rinshan route, and a ron on the
+//      discard after it is houtei.
+//   N. Double ron: each winner is paid their own hand; the pool
+//      goes only to the winner nearest counterclockwise from the
+//      discarder. Leftover pool at hanchan end (incl. a West
+//      finish) goes to the top player.
 
 #include <algorithm>
 #include <cstdio>
@@ -1923,6 +1942,1047 @@ static void testNukiRiichiGate() {
           found && !reachSeen);
 }
 
+// ------------------------------------------------------------------
+// J. Nuki / ippatsu asymmetry (Fix batch 2026-12-07, user-confirmed
+// rules): a riichi player's OWN nuki cancels their ippatsu (the
+// rinshan tsumo that follows pays rinshan only); a ron on another
+// player's nukied North is a plain ron for which the RONNER's
+// ippatsu DOES count; and ANY player's nuki clears every open
+// ippatsu window at the table (GPT review addition).
+// ------------------------------------------------------------------
+
+// scoreHand-confirmed tsumo check for the scenario players below
+// (mirrors the helper in sim/players.cpp; detection only -- the
+// engine re-scores authoritatively).
+static bool flexTsumoWin(const View& v) {
+    if (!v.hasDrawn) return false;
+    const Counts c = countsOf(v.hand);
+    if (static_cast<int>(v.hand.size()) % 3 != 2 ||
+        sanma::shantenFast(c) != -1)
+        return false;
+    Counts closed = c;
+    closed[v.drawn.type]--;
+    sanma::ScoreContext ctx;
+    ctx.seatWind = v.seatWind();
+    ctx.roundWind = v.roundWind;
+    ctx.tsumo = true;
+    ctx.riichi = v.riichi[v.self] ? (v.dblRiichi[v.self] ? 2 : 1) : 0;
+    ctx.doraIndicators = v.doraIndicators;
+    ctx.nukidora = v.nuki[v.self];
+    ctx.redFives = redsOf(v.hand) + redsOfMelds(v.melds[v.self]);
+    const sanma::ScoreResult r =
+        sanma::scoreHand(closed, toScoreMelds(v.melds[v.self]),
+                         v.drawn.type, ctx);
+    return r.win;
+}
+
+// Greedy closed-hand improver with switchable behaviors for the
+// nuki/ippatsu scenarios. Never calls (menzen by construction).
+class FlexPlayer : public Player {
+public:
+    bool riichiNorthWaitOnly = false; // riichi only on a North wait
+    bool riichiPreferNorthPair = false; // prefer riichi discards
+                                        // that leave a North pair+
+    bool protectNorth = false;        // never discard North
+    bool nukiPostRiichi = false;      // riichi + held North pair ->
+                                      // nuki before anything else
+    bool ronOnNuki = false;           // ron-attempt nukied Norths
+    const char* name() const override { return "flex"; }
+    Action onDraw(const View& v) override {
+        const Counts c = countsOf(v.hand);
+        if (v.riichi[v.self]) {
+            if (v.hasDrawn) {
+                if (!v.drawnFromRinshan && nukiPostRiichi &&
+                    c[sanma::kNorth] >= 2 && v.drawable > 0) {
+                    Action a;
+                    a.type = ActType::Nuki;
+                    return a;
+                }
+                if (flexTsumoWin(v)) {
+                    Action a;
+                    a.type = ActType::Tsumo;
+                    return a;
+                }
+                Action a; // tsumogiri (also the rinshan tile)
+                a.type = ActType::Discard;
+                a.tileType = v.drawn.type;
+                a.discardRed = v.drawn.red;
+                return a;
+            }
+            Action a; // unreachable in practice (no pon under riichi)
+            a.type = ActType::Discard;
+            a.tileType = v.hand.front().type;
+            return a;
+        }
+        if (v.hasDrawn && flexTsumoWin(v)) {
+            Action a;
+            a.type = ActType::Tsumo;
+            return a;
+        }
+        // Riichi scan: a discard that leaves tenpai (optionally a
+        // North wait), under the engine's own conditions.
+        if (v.hasDrawn && v.menzen() && v.nuki[v.self] == 0 &&
+            v.scores[v.self] >= 1000 && v.drawable >= 3) {
+            int chosen = -1;
+            for (int pass = 0; pass < 2 && chosen < 0; ++pass) {
+                for (int t = 0; t < sanma::kTileTypes; ++t) {
+                    if (c[t] == 0) continue;
+                    Counts after = c;
+                    after[t]--;
+                    if (sanma::shantenFast(after) != 0) continue;
+                    if (riichiNorthWaitOnly) {
+                        const auto waits = shapeWaits(after, 0);
+                        if (std::find(waits.begin(), waits.end(),
+                                      sanma::kNorth) == waits.end())
+                            continue;
+                    }
+                    if (riichiPreferNorthPair && pass == 0 &&
+                        after[sanma::kNorth] < 2)
+                        continue;
+                    chosen = t;
+                    break;
+                }
+            }
+            if (chosen >= 0) {
+                Action a;
+                a.type = ActType::Riichi;
+                a.tileType = chosen;
+                for (const auto& pt : v.hand)
+                    if (pt.type == chosen && pt.red) a.discardRed = true;
+                return a;
+            }
+        }
+        Action a;
+        a.type = ActType::Discard;
+        a.tileType = pickDiscard(v);
+        for (const auto& pt : v.hand)
+            if (pt.type == a.tileType && pt.red) a.discardRed = true;
+        return a;
+    }
+    int pickDiscard(const View& v) const {
+        const int g = greedyDiscardType(v);
+        if (!protectNorth || g != sanma::kNorth) return g;
+        // protectNorth and greedy wants to shed North itself: take
+        // the best non-North discard by resulting shanten instead.
+        const Counts c = countsOf(v.hand);
+        int best = -1, bestSh = 99;
+        for (int t = 0; t < sanma::kTileTypes; ++t) {
+            if (c[t] == 0 || t == sanma::kNorth) continue;
+            Counts after = c;
+            after[t]--;
+            const int sh = sanma::shantenFast(after);
+            if (sh < bestSh) {
+                bestSh = sh;
+                best = t;
+            }
+        }
+        return best >= 0 ? best : g;
+    }
+    Action onDiscard(const View&, int, PhysTile, bool) override {
+        Action a; // ron-attempt everything; the engine validates
+        a.type = ActType::Ron;
+        return a;
+    }
+    Action onKan(const View&, int, KanWindow, int) override { return {}; }
+    Action onNuki(const View&, int) override {
+        Action a;
+        if (ronOnNuki) a.type = ActType::Ron;
+        return a;
+    }
+};
+
+// Nukis North at the first draw that finds one in hand, otherwise
+// tsumogiris (so a dealt North stays in hand until its first turn).
+// Never wins, never calls.
+class NukierPlayer : public Player {
+public:
+    const char* name() const override { return "nukier"; }
+    Action onDraw(const View& v) override {
+        const Counts c = countsOf(v.hand);
+        if (v.hasDrawn && c[sanma::kNorth] >= 1 && v.drawable > 0) {
+            Action a;
+            a.type = ActType::Nuki;
+            return a;
+        }
+        Action a;
+        a.type = ActType::Discard;
+        const PhysTile d = v.hasDrawn ? v.drawn : v.hand.front();
+        a.tileType = d.type;
+        a.discardRed = d.red;
+        return a;
+    }
+    Action onDiscard(const View&, int, PhysTile, bool) override {
+        return {};
+    }
+    Action onKan(const View&, int, KanWindow, int) override { return {}; }
+    Action onNuki(const View&, int) override { return {}; }
+};
+
+// Tsumo payment check against the replay oracle (same shape as the
+// group D assertions). NOTE: a tsumo hora event's "deltas" are the
+// CUMULATIVE kyoku deltas, so they are only comparable when no
+// riichi stick was paid earlier in the kyoku (group D / M lineups
+// never riichi). The scores-difference form below is the general
+// one: the hora event carries the post-win scores, and the replay
+// tracks the pre-win scores exactly (sticks already subtracted).
+static bool tsumoDeltasMatch(const json& horaEv, const ReplayState& rp,
+                             const OracleWin& ow, int winner) {
+    const auto& d = horaEv["deltas"];
+    for (int q = 0; q < 3; ++q) {
+        int want;
+        if (q == winner) {
+            want = ow.pay.total + 200 * rp.honba + 1000 * rp.pool;
+        } else {
+            const int share = (winner == rp.oya || q == rp.oya)
+                                  ? ow.pay.tsumoFromDealer
+                                  : ow.pay.tsumoFromNonDealer;
+            want = -(share + 100 * rp.honba);
+        }
+        if (d[q].get<int>() != want) return false;
+    }
+    return true;
+}
+
+static bool tsumoScoresMatch(const json& horaEv, const ReplayState& rp,
+                             const OracleWin& ow, int winner) {
+    if (!horaEv.contains("scores")) return false;
+    const auto& sc = horaEv["scores"];
+    for (int q = 0; q < 3; ++q) {
+        int want;
+        if (q == winner) {
+            want = ow.pay.total + 200 * rp.honba + 1000 * rp.pool;
+        } else {
+            const int share = (winner == rp.oya || q == rp.oya)
+                                  ? ow.pay.tsumoFromDealer
+                                  : ow.pay.tsumoFromNonDealer;
+            want = -(share + 100 * rp.honba);
+        }
+        if (sc[q].get<int>() - rp.scores[q] != want) return false;
+    }
+    return true;
+}
+
+static void testNukiOwnIppatsuCancel() {
+    FlexPlayer flex;
+    flex.protectNorth = true;
+    flex.nukiPostRiichi = true;
+    flex.riichiPreferNorthPair = true;
+    TsumogiriPlayer t1, t2;
+    bool found = false;
+    // A candidate is only decisive when the engine payment equals
+    // the no-ippatsu oracle EXACTLY: any ippatsu (the bug) or ura
+    // dora (invisible in the log) would add a han and change the
+    // payment, so exact equality proves both are absent. Candidates
+    // that pay more are ambiguous (ura suspect) and skipped.
+    for (uint64_t seed = 1; seed <= 2500 && !found; ++seed) {
+        const int rSeat = static_cast<int>(seed % 3);
+        std::array<Player*, 3> lu{};
+        int ti = 0;
+        for (int s = 0; s < 3; ++s)
+            lu[s] = (s == rSeat) ? static_cast<Player*>(&flex)
+                                 : static_cast<Player*>(ti++ == 0 ? &t1
+                                                                  : &t2);
+        std::ostringstream log;
+        EngineOptions opt;
+        opt.log = &log;
+        playHanchan(lu, seed * 104729 + 23, opt);
+        const std::string text = log.str();
+        if (text.find("\"nukidora\"") == std::string::npos ||
+            text.find("\"hora\"") == std::string::npos)
+            continue;
+        ReplayState rp;
+        int stage = 0; // 1 reach seen, 2 own nukidora, 3 rinshan draw
+        for (const auto& e : parseLog(text)) {
+            const std::string ty = e.value("type", "");
+            const int actor = e.value("actor", -1);
+            if (ty == "start_kyoku") stage = 0;
+            if (ty == "reach" && actor == rSeat) stage = 1;
+            if (ty == "nukidora" && actor == rSeat && stage == 1)
+                stage = 2;
+            if (ty == "tsumo" && actor == rSeat && stage == 2)
+                stage = 3;
+            if (ty == "dahai" && actor == rSeat && stage >= 2)
+                stage = 0;
+            if (ty == "hora" && actor == rSeat &&
+                e.value("target", -2) == rSeat && stage == 3) {
+                bool wred = false;
+                const int wt = typeFromName(e.value("pai", ""), wred);
+                const OracleWin ow =
+                    oracleEval(rp, rSeat, wt, wred, true, true);
+                // Sensitivity: one more han (ippatsu) must change
+                // the payment, or the comparison proves nothing.
+                const sanma::Payments plus = sanma::paymentsFor(
+                    ow.han + 1, ow.fu, rSeat == rp.oya, true, ow.yakuman);
+                // Sensitivity is the payments comparison itself
+                // (at 5 han the +1 step to haneman still differs;
+                // at 6+ han it can coincide and proves nothing).
+                if (ow.complete && rp.p[rSeat].riichi &&
+                    plus.total != ow.pay.total &&
+                    tsumoScoresMatch(e, rp, ow, rSeat))
+                    found = true;
+                stage = 0;
+            }
+            applyEvent(rp, e);
+            if (ty == "hora") rp.pool = 0;
+        }
+    }
+    check("J1 own nuki cancels ippatsu: rinshan tsumo pays rinshan "
+          "only",
+          found);
+}
+
+static void testNukiRonIppatsuCounts() {
+    FlexPlayer flex;
+    flex.riichiNorthWaitOnly = true;
+    flex.protectNorth = true;
+    flex.ronOnNuki = true;
+    NukierPlayer n1, n2;
+    bool found = false;
+    std::string detail;
+    for (uint64_t seed = 1; seed <= 800 && !found; ++seed) {
+        const int rSeat = static_cast<int>(seed % 3);
+        std::array<Player*, 3> lu{};
+        int ni = 0;
+        for (int s = 0; s < 3; ++s)
+            lu[s] = (s == rSeat) ? static_cast<Player*>(&flex)
+                                 : static_cast<Player*>(ni++ == 0 ? &n1
+                                                                  : &n2);
+        std::ostringstream log;
+        EngineOptions opt;
+        opt.log = &log;
+        playHanchan(lu, seed * 15485863 + 29, opt);
+        const std::string text = log.str();
+        if (text.find("\"pai\":\"N\"") == std::string::npos) continue;
+        ReplayState rp;
+        const auto events = parseLog(text);
+        int stage = 0; // 1 = riichi window open, nothing cleared it
+        for (size_t i = 0; i < events.size(); ++i) {
+            const auto& e = events[i];
+            const std::string ty = e.value("type", "");
+            const int actor = e.value("actor", -1);
+            if (ty == "start_kyoku") stage = 0;
+            if (ty == "reach" && actor == rSeat) stage = 1;
+            if ((ty == "pon" || ty == "daiminkan" || ty == "ankan" ||
+                 ty == "kakan" || ty == "nukidora") &&
+                stage == 1)
+                stage = 0; // a completed call/nuki cleared the window
+            if (ty == "tsumo" && actor == rSeat && stage == 1)
+                stage = 0; // own next draw closes the window
+            if (ty == "hora" && actor == rSeat && stage == 1 &&
+                e.value("target", -2) != rSeat &&
+                e.value("pai", "") == "N" && i >= 1 &&
+                events[i - 1].value("type", "") == "tsumo" &&
+                events[i - 1].value("actor", -1) ==
+                    e.value("target", -1)) {
+                const int xSeat = e.value("target", -1);
+                const OracleWin ow = oracleEval(rp, rSeat, sanma::kNorth,
+                                                false, false, false);
+                const sanma::Payments withIpp = sanma::paymentsFor(
+                    ow.han + 1, ow.fu, rSeat == rp.oya, false, ow.yakuman);
+                if (ow.complete && rp.p[rSeat].riichi &&
+                    countsOf(rp.p[xSeat].hand)[sanma::kNorth] >= 1 &&
+                    withIpp.ron != ow.pay.ron) {
+                    const int pay = withIpp.ron + 200 * rp.honba;
+                    const auto& d = e["deltas"];
+                    if (d[xSeat].get<int>() == -pay &&
+                        d[rSeat].get<int>() == pay)
+                        found = true;
+                    else
+                        detail = "nuki ron does not include ippatsu";
+                }
+                stage = 0;
+            }
+            applyEvent(rp, e);
+            if (ty == "hora") rp.pool = 0;
+        }
+    }
+    check("J2 ron on a nukied North: the ronner's ippatsu counts",
+          found, detail);
+}
+
+static void testNukiClearsOthersIppatsu() {
+    FlexPlayer flex; // plain riichi player
+    NukierPlayer n1, n2;
+    bool found = false;
+    std::string detail;
+    for (uint64_t seed = 1; seed <= 800 && !found; ++seed) {
+        const int rSeat = static_cast<int>(seed % 3);
+        std::array<Player*, 3> lu{};
+        int ni = 0;
+        for (int s = 0; s < 3; ++s)
+            lu[s] = (s == rSeat) ? static_cast<Player*>(&flex)
+                                 : static_cast<Player*>(ni++ == 0 ? &n1
+                                                                  : &n2);
+        std::ostringstream log;
+        EngineOptions opt;
+        opt.log = &log;
+        playHanchan(lu, seed * 32452843 + 31, opt);
+        ReplayState rp;
+        int stage = 0; // 1 window open, 2 cleared by another's nuki
+        int tsumoCount = 0;
+        for (const auto& e : parseLog(log.str())) {
+            const std::string ty = e.value("type", "");
+            const int actor = e.value("actor", -1);
+            if (ty == "start_kyoku") {
+                stage = 0;
+                tsumoCount = 0;
+            }
+            if (ty == "tsumo") ++tsumoCount;
+            if (ty == "reach" && actor == rSeat) stage = 1;
+            if (stage == 1 && (ty == "pon" || ty == "daiminkan" ||
+                               ty == "ankan" || ty == "kakan"))
+                stage = 0; // cleared by something else: not this test
+            if (ty == "nukidora" && actor != rSeat && stage == 1)
+                stage = 2;
+            if (ty == "tsumo" && actor == rSeat) stage = 0;
+            if (ty == "hora" && actor == rSeat &&
+                e.value("target", -2) != rSeat && stage == 2) {
+                bool wred = false;
+                const int wt = typeFromName(e.value("pai", ""), wred);
+                const bool houtei = (55 - tsumoCount) == 0;
+                const OracleWin ow =
+                    oracleEval(rp, rSeat, wt, wred, false, houtei);
+                const sanma::Payments withIpp = sanma::paymentsFor(
+                    ow.han + 1, ow.fu, rSeat == rp.oya, false, ow.yakuman);
+                if (ow.complete && rp.p[rSeat].riichi &&
+                    withIpp.ron != ow.pay.ron) {
+                    const int pay = ow.pay.ron + 200 * rp.honba;
+                    const int target = e.value("target", -1);
+                    const auto& d = e["deltas"];
+                    if (d[target].get<int>() == -pay &&
+                        d[rSeat].get<int>() == pay)
+                        found = true;
+                    else
+                        detail = "ron after another's nuki still "
+                                 "includes ippatsu";
+                }
+                stage = 0;
+            }
+            applyEvent(rp, e);
+            if (ty == "hora") rp.pool = 0;
+        }
+    }
+    check("J3 another player's nuki clears the riichi player's "
+          "ippatsu window",
+          found, detail);
+}
+
+// ------------------------------------------------------------------
+// K. Honba transitions (Fix C + GPT contrast pair): a plain
+// exhaustive draw always adds a honba; a nagashi mangan settlement
+// follows the dealer-tenpai renchan judgment instead -- dealer
+// tenpai: renchan and honba +1; dealer noten: dealer rotates and
+// honba RESETS to 0. The kyotaku pool carries over either way.
+// ------------------------------------------------------------------
+
+static void testHonbaPlainDrawVsNagashi() {
+    // K1: plain exhaustive draw, dealer noten -> honba +1, rotate.
+    {
+        TsumogiriPlayer t0, t1, t2;
+        std::array<Player*, 3> lu{&t0, &t1, &t2};
+        bool found = false;
+        for (uint64_t seed = 1; seed <= 200 && !found; ++seed) {
+            std::ostringstream log;
+            EngineOptions opt;
+            opt.log = &log;
+            playHanchan(lu, seed * 31 + 7, opt);
+            int prevHonba = -1, prevOya = -1;
+            bool pending = false;
+            for (const auto& e : parseLog(log.str())) {
+                const std::string ty = e.value("type", "");
+                if (ty == "start_kyoku") {
+                    if (pending) {
+                        if (e.value("honba", -1) == prevHonba + 1 &&
+                            e.value("oya", -2) == (prevOya + 1) % 3)
+                            found = true;
+                        pending = false;
+                    }
+                    prevHonba = e.value("honba", 0);
+                    prevOya = e.value("oya", -1);
+                }
+                if (ty == "ryukyoku" &&
+                    e.value("reason", "") == "exhaustive" &&
+                    prevOya >= 0 &&
+                    !e["tenpai"][prevOya].get<bool>())
+                    pending = true;
+            }
+        }
+        check("K1 plain draw, dealer noten: honba +1 and dealer "
+              "rotates",
+              found);
+    }
+    // K2/K3: nagashi mangan with a riichi stick in the pool.
+    {
+        NagashiSeeker s0, s1;
+        KokushiSeeker kok;
+        bool foundK2 = false, foundK3 = false;
+        std::string detail;
+        for (uint64_t seed = 1;
+             seed <= 600 && !(foundK2 && foundK3); ++seed) {
+            const int kSeat = static_cast<int>(seed % 3);
+            std::array<Player*, 3> lu{};
+            int si = 0;
+            for (int s = 0; s < 3; ++s)
+                lu[s] = (s == kSeat)
+                            ? static_cast<Player*>(&kok)
+                            : static_cast<Player*>(si++ == 0 ? &s0 : &s1);
+            // Phase 1 probe: a nagashi kyoku with a riichi in it.
+            const HanchanResult probe =
+                playHanchan(lu, seed * 49979693 + 37, EngineOptions{});
+            bool interesting = false;
+            for (const auto& k : probe.kyoku)
+                if (k.nagashi >= 0 &&
+                    k.riichiDeclared[0] + k.riichiDeclared[1] +
+                            k.riichiDeclared[2] >=
+                        1)
+                    interesting = true;
+            if (!interesting) continue;
+            std::ostringstream log;
+            EngineOptions opt;
+            opt.log = &log;
+            playHanchan(lu, seed * 49979693 + 37, opt);
+            int prevHonba = -1, prevOya = -1, prevKyotaku = 0;
+            int reaches = 0;
+            int pending = 0; // 2 = K2 (dealer noten), 3 = K3 (tenpai)
+            int poolAtEnd = 0;
+            for (const auto& e : parseLog(log.str())) {
+                const std::string ty = e.value("type", "");
+                if (ty == "start_kyoku") {
+                    if (pending == 2) {
+                        if (e.value("honba", -1) == 0 &&
+                            e.value("oya", -2) == (prevOya + 1) % 3 &&
+                            e.value("kyotaku", -1) == poolAtEnd)
+                            foundK2 = true;
+                        else
+                            detail = "dealer-noten nagashi transition "
+                                     "mismatch";
+                    }
+                    if (pending == 3) {
+                        if (e.value("honba", -1) == prevHonba + 1 &&
+                            e.value("oya", -2) == prevOya &&
+                            e.value("kyotaku", -1) == poolAtEnd)
+                            foundK3 = true;
+                        else
+                            detail = "dealer-tenpai nagashi transition "
+                                     "mismatch";
+                    }
+                    pending = 0;
+                    prevHonba = e.value("honba", 0);
+                    prevOya = e.value("oya", -1);
+                    prevKyotaku = e.value("kyotaku", 0);
+                    reaches = 0;
+                }
+                if (ty == "reach") ++reaches;
+                if (ty == "ryukyoku" &&
+                    e.value("reason", "") == "nagashi mangan" &&
+                    prevOya >= 0) {
+                    poolAtEnd = prevKyotaku + reaches;
+                    if (poolAtEnd >= 1)
+                        pending =
+                            e["tenpai"][prevOya].get<bool>() ? 3 : 2;
+                }
+            }
+        }
+        check("K2 nagashi, dealer noten: honba resets to 0, dealer "
+              "rotates, pool carried",
+              foundK2, detail);
+        check("K3 nagashi, dealer tenpai: renchan, honba +1, pool "
+              "carried",
+              foundK3, detail);
+    }
+}
+
+// ------------------------------------------------------------------
+// L. Haitei responses are ron-only (Fix D): pon / daiminkan
+// declarations on the final discard (drawable == 0) must be
+// rejected by the engine.
+// ------------------------------------------------------------------
+
+class HaiteiCallProber : public Player {
+public:
+    int attempts = 0;
+    const char* name() const override { return "haitei-call-prober"; }
+    Action onDraw(const View& v) override {
+        Action a;
+        a.type = ActType::Discard;
+        const PhysTile d = v.hasDrawn ? v.drawn : v.hand.front();
+        a.tileType = d.type;
+        a.discardRed = d.red;
+        return a;
+    }
+    Action onDiscard(const View& v, int, PhysTile tile, bool) override {
+        if (v.drawable == 0) {
+            const Counts c = countsOf(v.hand);
+            if (c[tile.type] >= 3) {
+                ++attempts;
+                Action a;
+                a.type = ActType::Daiminkan;
+                return a;
+            }
+            if (c[tile.type] >= 2) {
+                ++attempts;
+                Action a;
+                a.type = ActType::Pon;
+                return a;
+            }
+        }
+        return {};
+    }
+    Action onKan(const View&, int, KanWindow, int) override { return {}; }
+    Action onNuki(const View&, int) override { return {}; }
+};
+
+static void testHaiteiRonOnly() {
+    long attempts = 0, fallbacks = 0;
+    bool callSeen = false;
+    for (uint64_t seed = 1; seed <= 200 && attempts == 0; ++seed) {
+        HaiteiCallProber prober;
+        TsumogiriPlayer t1, t2;
+        const int pSeat = static_cast<int>(seed % 3);
+        std::array<Player*, 3> lu{};
+        int ti = 0;
+        for (int s = 0; s < 3; ++s)
+            lu[s] = (s == pSeat) ? static_cast<Player*>(&prober)
+                                 : static_cast<Player*>(ti++ == 0 ? &t1
+                                                                  : &t2);
+        std::ostringstream log;
+        EngineOptions opt;
+        opt.log = &log; // validate off: rejections counted as fallbacks
+        const HanchanResult res = playHanchan(lu, seed * 37 + 3, opt);
+        attempts += prober.attempts;
+        fallbacks += res.fallbacks;
+        for (const auto& line : logLines(log.str()))
+            if ((lineIsEvent(line, "pon") ||
+                 lineIsEvent(line, "daiminkan")) &&
+                lineActorIs(line, pSeat))
+                callSeen = true;
+    }
+    check("L haitei call scenario occurred (pair/triplet held at "
+          "drawable 0)",
+          attempts > 0, "attempts=" + std::to_string(attempts));
+    check("L haitei pon/daiminkan declarations are rejected",
+          attempts > 0 && fallbacks >= attempts && !callSeen,
+          "fallbacks=" + std::to_string(fallbacks));
+}
+
+// ------------------------------------------------------------------
+// M. Rinshan vs haitei boundary: a nuki at drawable == 1 makes the
+// replacement draw the last tile of the kyoku; winning on it pays
+// rinshan kaihou (the situational han), NOT haitei -- the two are
+// both 1 han, so the payment pins the situational han while the
+// event pattern pins the rinshan route. A ron on the discard made
+// after that rinshan draw is houtei.
+// ------------------------------------------------------------------
+
+// Dama-only greedy ronner: never riichis, never calls, wins by
+// tsumo (scoreHand-confirmed) or by ron-attempting every discard.
+class DamaRonner : public Player {
+public:
+    const char* name() const override { return "dama-ronner"; }
+    Action onDraw(const View& v) override {
+        if (v.hasDrawn && flexTsumoWin(v)) {
+            Action a;
+            a.type = ActType::Tsumo;
+            return a;
+        }
+        Action a;
+        a.type = ActType::Discard;
+        a.tileType = greedyDiscardType(v);
+        for (const auto& pt : v.hand)
+            if (pt.type == a.tileType && pt.red) a.discardRed = true;
+        return a;
+    }
+    Action onDiscard(const View&, int, PhysTile, bool) override {
+        Action a;
+        a.type = ActType::Ron;
+        return a;
+    }
+    Action onKan(const View&, int, KanWindow, int) override { return {}; }
+    Action onNuki(const View&, int) override { return {}; }
+};
+
+// Greedy dama player that protects North and nukis it exactly when
+// drawable == 1, so its replacement draw is the kyoku's last tile.
+class LateNukiPlayer : public Player {
+public:
+    const char* name() const override { return "late-nuki"; }
+    Action onDraw(const View& v) override {
+        const Counts c = countsOf(v.hand);
+        if (v.hasDrawn && flexTsumoWin(v)) {
+            Action a;
+            a.type = ActType::Tsumo;
+            return a;
+        }
+        if (v.hasDrawn && !v.drawnFromRinshan &&
+            c[sanma::kNorth] >= 1 && v.drawable == 1) {
+            Action a;
+            a.type = ActType::Nuki;
+            return a;
+        }
+        Action a;
+        a.type = ActType::Discard;
+        if (v.drawnFromRinshan) {
+            a.tileType = v.drawn.type; // tsumogiri the rinshan tile
+            a.discardRed = v.drawn.red;
+            return a;
+        }
+        a.tileType = pickDiscard(v);
+        for (const auto& pt : v.hand)
+            if (pt.type == a.tileType && pt.red) a.discardRed = true;
+        return a;
+    }
+    int pickDiscard(const View& v) const {
+        const Counts c = countsOf(v.hand);
+        int best = -1, bestSh = 99;
+        for (int t = 0; t < sanma::kTileTypes; ++t) {
+            if (c[t] == 0 || t == sanma::kNorth) continue;
+            if (!v.hasDrawn && v.ponCalledType == t) continue;
+            Counts after = c;
+            after[t]--;
+            const int sh = sanma::shantenFast(after);
+            if (sh < bestSh) {
+                bestSh = sh;
+                best = t;
+            }
+        }
+        return best >= 0 ? best : greedyDiscardType(v);
+    }
+    Action onDiscard(const View&, int, PhysTile, bool) override {
+        Action a;
+        a.type = ActType::Ron;
+        return a;
+    }
+    Action onKan(const View&, int, KanWindow, int) override { return {}; }
+    Action onNuki(const View&, int) override { return {}; }
+};
+
+static void testRinshanAtWallEnd() {
+    LateNukiPlayer late;
+    TsumogiriPlayer t1, t2;
+    bool found = false;
+    std::string detail;
+    for (uint64_t seed = 1; seed <= 600 && !found; ++seed) {
+        const int lSeat = static_cast<int>(seed % 3);
+        std::array<Player*, 3> lu{};
+        int ti = 0;
+        for (int s = 0; s < 3; ++s)
+            lu[s] = (s == lSeat) ? static_cast<Player*>(&late)
+                                 : static_cast<Player*>(ti++ == 0 ? &t1
+                                                                  : &t2);
+        std::ostringstream log;
+        EngineOptions opt;
+        opt.log = &log;
+        playHanchan(lu, seed * 99999989 + 41, opt);
+        const std::string text = log.str();
+        if (text.find("\"nukidora\"") == std::string::npos ||
+            text.find("\"hora\"") == std::string::npos)
+            continue;
+        ReplayState rp;
+        const auto events = parseLog(text);
+        int tsumoCount = 0;
+        for (size_t i = 0; i < events.size(); ++i) {
+            const auto& e = events[i];
+            const std::string ty = e.value("type", "");
+            if (ty == "start_kyoku") tsumoCount = 0;
+            if (ty == "tsumo") ++tsumoCount;
+            if (ty == "hora" && e.value("actor", -1) == lSeat &&
+                e.value("target", -2) == lSeat && tsumoCount == 55 &&
+                i >= 2 &&
+                events[i - 1].value("type", "") == "tsumo" &&
+                events[i - 1].value("actor", -1) == lSeat &&
+                events[i - 2].value("type", "") == "nukidora" &&
+                events[i - 2].value("actor", -1) == lSeat) {
+                bool wred = false;
+                const int wt = typeFromName(e.value("pai", ""), wred);
+                const OracleWin ow =
+                    oracleEval(rp, lSeat, wt, wred, true, true);
+                // Sensitivity: without the situational han the
+                // payment must differ (rinshan and haitei are both
+                // 1 han; what is pinned here is that the situational
+                // han is present at all on the rinshan route).
+                const sanma::Payments bare = sanma::paymentsFor(
+                    ow.han - 1, ow.fu, lSeat == rp.oya, true, ow.yakuman);
+                if (ow.complete && ow.han >= 2 &&
+                    bare.total != ow.pay.total) {
+                    if (tsumoDeltasMatch(e, rp, ow, lSeat))
+                        found = true;
+                    else
+                        detail = "last-tile rinshan tsumo payment "
+                                 "mismatch";
+                }
+            }
+            applyEvent(rp, e);
+            if (ty == "hora") rp.pool = 0;
+        }
+    }
+    check("M rinshan tsumo on the last tile pays the situational "
+          "han (rinshan route)",
+          found, detail);
+}
+
+static void testHouteiAfterRinshan() {
+    LateNukiPlayer late;
+    DamaRonner d1, d2;
+    bool found = false;
+    std::string detail;
+    for (uint64_t seed = 1; seed <= 600 && !found; ++seed) {
+        const int lSeat = static_cast<int>(seed % 3);
+        std::array<Player*, 3> lu{};
+        int di = 0;
+        for (int s = 0; s < 3; ++s)
+            lu[s] = (s == lSeat) ? static_cast<Player*>(&late)
+                                 : static_cast<Player*>(di++ == 0 ? &d1
+                                                                  : &d2);
+        std::ostringstream log;
+        EngineOptions opt;
+        opt.log = &log;
+        playHanchan(lu, seed * 641 + 43, opt);
+        const std::string text = log.str();
+        if (text.find("\"nukidora\"") == std::string::npos ||
+            text.find("\"hora\"") == std::string::npos)
+            continue;
+        ReplayState rp;
+        const auto events = parseLog(text);
+        int tsumoCount = 0;
+        for (size_t i = 0; i < events.size(); ++i) {
+            const auto& e = events[i];
+            const std::string ty = e.value("type", "");
+            if (ty == "start_kyoku") tsumoCount = 0;
+            if (ty == "tsumo") ++tsumoCount;
+            if (ty == "hora" && e.value("target", -2) == lSeat &&
+                e.value("actor", -1) != lSeat && tsumoCount == 55 &&
+                i >= 3 &&
+                events[i - 1].value("type", "") == "dahai" &&
+                events[i - 1].value("actor", -1) == lSeat &&
+                events[i - 2].value("type", "") == "tsumo" &&
+                events[i - 2].value("actor", -1) == lSeat &&
+                events[i - 3].value("type", "") == "nukidora" &&
+                events[i - 3].value("actor", -1) == lSeat) {
+                const int w = e.value("actor", -1);
+                bool wred = false;
+                const int wt = typeFromName(e.value("pai", ""), wred);
+                const OracleWin ow =
+                    oracleEval(rp, w, wt, wred, false, true);
+                const sanma::Payments bare = sanma::paymentsFor(
+                    ow.han - 1, ow.fu, w == rp.oya, false, ow.yakuman);
+                if (ow.complete && ow.han >= 2 &&
+                    bare.ron != ow.pay.ron) {
+                    const int pay = ow.pay.ron + 200 * rp.honba;
+                    const auto& d = e["deltas"];
+                    if (d[lSeat].get<int>() == -pay &&
+                        d[w].get<int>() == pay)
+                        found = true;
+                    else
+                        detail = "houtei ron payment mismatch";
+                }
+            }
+            applyEvent(rp, e);
+            if (ty == "hora") rp.pool = 0;
+        }
+    }
+    check("M ron on the discard after the last rinshan draw is "
+          "houtei",
+          found, detail);
+}
+
+// ------------------------------------------------------------------
+// N. Double ron kyotaku + leftover pool at hanchan end (incl. the
+// West-extension finish, GPT review addition): on a double ron each
+// winner is paid their own hand by the discarder, and the pool goes
+// ONLY to the winner nearest counterclockwise from the discarder;
+// sticks still unclaimed when the hanchan ends go to the top
+// player (ties: earliest seat from seat 0).
+// ------------------------------------------------------------------
+
+static void testDoubleRonKyotaku() {
+    FlexPlayer flex; // stocks the pool with its riichis
+    DamaRonner d1, d2;
+    bool found = false;
+    std::string detail;
+    for (uint64_t seed = 1; seed <= 800 && !found; ++seed) {
+        const int fSeat = static_cast<int>(seed % 3);
+        std::array<Player*, 3> lu{};
+        int di = 0;
+        for (int s = 0; s < 3; ++s)
+            lu[s] = (s == fSeat) ? static_cast<Player*>(&flex)
+                                 : static_cast<Player*>(di++ == 0 ? &d1
+                                                                  : &d2);
+        std::ostringstream log;
+        EngineOptions opt;
+        opt.log = &log;
+        playHanchan(lu, seed * 104729 + 47, opt);
+        const std::string text = log.str();
+        if (text.find("\"hora_scores\"") == std::string::npos) continue;
+        ReplayState rp;
+        const auto events = parseLog(text);
+        std::array<int, 3> reachIdx{-1, -1, -1};
+        std::array<bool, 3> drewAfterReach{false, false, false};
+        int tsumoCount = 0;
+        for (size_t i = 0; i < events.size() && !found; ++i) {
+            const auto& e = events[i];
+            const std::string ty = e.value("type", "");
+            if (ty == "start_kyoku") {
+                reachIdx = {-1, -1, -1};
+                drewAfterReach = {false, false, false};
+                tsumoCount = 0;
+            }
+            if (ty == "tsumo") {
+                ++tsumoCount;
+                const int a = e.value("actor", -1);
+                if (a >= 0 && reachIdx[a] >= 0) drewAfterReach[a] = true;
+            }
+            if (ty == "reach") {
+                const int a = e.value("actor", -1);
+                if (a >= 0) {
+                    reachIdx[a] = static_cast<int>(i);
+                    drewAfterReach[a] = false;
+                }
+            }
+            if (ty == "hora" && i + 2 < events.size() &&
+                events[i + 1].value("type", "") == "hora" &&
+                events[i + 2].value("type", "") == "hora_scores" &&
+                events[i + 1].value("target", -2) ==
+                    e.value("target", -1) &&
+                events[i + 1].value("pai", "") == e.value("pai", "")) {
+                const int target = e.value("target", -1);
+                const int w1 = e.value("actor", -1);
+                const int w2 = events[i + 1].value("actor", -1);
+                bool wred = false;
+                const int wt = typeFromName(e.value("pai", ""), wred);
+                const bool houtei = (55 - tsumoCount) == 0;
+                auto verifiable = [&](int w) {
+                    // A riichi winner whose ippatsu window is still
+                    // open is not oracle-checkable; skip those.
+                    return !rp.p[w].riichi || drewAfterReach[w];
+                };
+                if (rp.pool >= 1 && w1 != w2 && verifiable(w1) &&
+                    verifiable(w2)) {
+                    const OracleWin o1 =
+                        oracleEval(rp, w1, wt, wred, false, houtei);
+                    const OracleWin o2 =
+                        oracleEval(rp, w2, wt, wred, false, houtei);
+                    if (o1.complete && o2.complete) {
+                        const int pay1 = o1.pay.ron + 200 * rp.honba;
+                        const int pay2 = o2.pay.ron + 200 * rp.honba;
+                        bool ok = true;
+                        const auto& dA = e["deltas"];
+                        const auto& dB = events[i + 1]["deltas"];
+                        if (dA[target].get<int>() != -pay1 ||
+                            dA[w1].get<int>() != pay1)
+                            ok = false;
+                        if (dB[target].get<int>() != -pay2 ||
+                            dB[w2].get<int>() != pay2)
+                            ok = false;
+                        // Pool to the nearest winner only.
+                        int nearest = -1;
+                        for (int k = 1; k <= 2; ++k) {
+                            const int cand = (target + k) % 3;
+                            if (cand == w1 || cand == w2) {
+                                nearest = cand;
+                                break;
+                            }
+                        }
+                        const auto& sc = events[i + 2]["scores"];
+                        const int payN = (nearest == w1) ? pay1 : pay2;
+                        const int payO = (nearest == w1) ? pay2 : pay1;
+                        const int other = (nearest == w1) ? w2 : w1;
+                        if (sc[nearest].get<int>() - rp.scores[nearest] !=
+                            payN + 1000 * rp.pool)
+                            ok = false;
+                        if (sc[other].get<int>() - rp.scores[other] !=
+                            payO)
+                            ok = false;
+                        if (sc[target].get<int>() - rp.scores[target] !=
+                            -(pay1 + pay2))
+                            ok = false;
+                        if (ok)
+                            found = true;
+                        else
+                            detail = "double ron settlement mismatch";
+                    }
+                }
+            }
+            applyEvent(rp, e);
+            if (ty == "hora") rp.pool = 0;
+        }
+    }
+    check("N double ron: each winner paid own hand, pool only to "
+          "the nearest winner",
+          found, detail);
+}
+
+// Verifies one hanchan's leftover-pool distribution against the
+// replay; returns 1 on a verified distribution, 0 when the hanchan
+// is not a candidate (pool empty at the end), -1 on mismatch.
+static int verifyLeftoverPool(const std::string& text,
+                              const HanchanResult& res,
+                              std::string& lastBakaze) {
+    ReplayState rp;
+    lastBakaze.clear();
+    for (const auto& e : parseLog(text)) {
+        if (e.value("type", "") == "start_kyoku")
+            lastBakaze = e.value("bakaze", "");
+        applyEvent(rp, e);
+        if (e.value("type", "") == "hora") rp.pool = 0;
+    }
+    if (rp.pool < 1) return 0;
+    int top = 0;
+    for (int p = 1; p < 3; ++p)
+        if (rp.scores[p] > rp.scores[top]) top = p;
+    std::array<int, 3> want = rp.scores;
+    want[top] += 1000 * rp.pool;
+    return want == res.finalScores ? 1 : -1;
+}
+
+static void testLeftoverPoolAtEnd() {
+    bool foundAny = false, foundWest = false;
+    std::string detail;
+    {
+        HeuristicPlayer h0, h1, h2;
+        std::array<Player*, 3> lu{&h0, &h1, &h2};
+        for (uint64_t seed = 1; seed <= 1500 && !foundAny; ++seed) {
+            std::ostringstream log;
+            EngineOptions opt;
+            opt.log = &log;
+            const HanchanResult res = playHanchan(lu, seed * 641 + 53, opt);
+            const std::string text = log.str();
+            if (text.find("\"reach\"") == std::string::npos) continue;
+            std::string bakaze;
+            const int v = verifyLeftoverPool(text, res, bakaze);
+            if (v == 1) foundAny = true;
+            if (v == -1) detail = "leftover pool distribution mismatch";
+        }
+    }
+    check("N leftover pool at hanchan end goes to the top player",
+          foundAny, detail);
+    // A West finish with an unclaimed pool is rare under heuristic
+    // play (West entry ~7%, pool survival ~1%), so the West half
+    // hunts with kokushi seekers instead: they riichi (stocking
+    // the pool) but essentially never win, so sticks survive
+    // through exhaustive draws while the score top drifts slowly
+    // enough to reach -- and end in -- the West extension.
+    {
+        KokushiSeeker k0, k1, k2;
+        std::array<Player*, 3> lu{&k0, &k1, &k2};
+        for (uint64_t seed = 1; seed <= 600 && !foundWest; ++seed) {
+            std::ostringstream log;
+            EngineOptions opt;
+            opt.log = &log;
+            const HanchanResult res =
+                playHanchan(lu, seed * 31337 + 59, opt);
+            const std::string text = log.str();
+            if (text.find("\"reach\"") == std::string::npos) continue;
+            std::string bakaze;
+            const int v = verifyLeftoverPool(text, res, bakaze);
+            if (v == 1 && bakaze == "W") foundWest = true;
+            if (v == -1) detail = "West leftover pool mismatch";
+        }
+    }
+    check("N leftover pool at a West-extension end goes to the top "
+          "player",
+          foundWest, detail);
+}
+
 int main() {
     // SIM_TEST_ONLY=D (etc.) runs a single scenario group; a
     // diagnostic aid, unset in normal `make test` runs.
@@ -1945,6 +3005,21 @@ int main() {
     }
     if (want("H")) testWestBoundary40000();
     if (want("I")) testNukiRiichiGate();
+    if (want("J")) {
+        testNukiOwnIppatsuCancel();
+        testNukiRonIppatsuCounts();
+        testNukiClearsOthersIppatsu();
+    }
+    if (want("K")) testHonbaPlainDrawVsNagashi();
+    if (want("L")) testHaiteiRonOnly();
+    if (want("M")) {
+        testRinshanAtWallEnd();
+        testHouteiAfterRinshan();
+    }
+    if (want("N")) {
+        testDoubleRonKyotaku();
+        testLeftoverPoolAtEnd();
+    }
     std::printf("test_sim_engine: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

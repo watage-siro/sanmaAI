@@ -174,9 +174,12 @@ int shantenFast(const Counts& c);
 // shanten both are), so the DP memo keys -- hand counts plus turns
 // -- stay sound: two states with equal counts have equal gates.
 // Note gated == ungated on every complete (14-tile, shanten -1)
-// hand: a chiitoi completion has 7 pairs and standard shanten 3,
-// which opens the gate, and kokushi is never gated -- so win
-// detection through the gated oracle is exact.
+// hand, so win detection through the gated oracle is exact:
+// standard and kokushi completions are never gated, and a chiitoi
+// completion always counts via the gate's exception (chiitoi <= 0
+// is never gated out -- a completed chiitoi whose pairs also form
+// sequences can have standard shanten as low as 1, so the bare
+// pairs/standard condition alone would NOT open the gate for it).
 int shantenFastGated(const Counts& c);
 
 // Value of a 3n+1 (waiting) hand over the next `turns` own draws

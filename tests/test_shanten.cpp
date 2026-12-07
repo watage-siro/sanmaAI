@@ -402,6 +402,31 @@ int main() {
         }
         check("gate (f): gated bestDiscard takes the standard route (7p)",
               bestDiscard(h14) == tileIndex("7p"));
+
+        // (g) Exception: chiitoi TENPAI whose pairs also form
+        // sequences. 11p 22p 55p 66p 77p 99s + E: the 567p sequence
+        // twice leaves the standard form at 1 (2 sets + pair-blocks),
+        // so the bare gate (standard < 3) would read this tenpai as
+        // 1-shanten. The chiitoi <= 0 exception keeps it at 0.
+        auto g = countsFromTiles(
+            {"1p","1p","2p","2p","5p","5p","6p","6p","7p","7p","9s","9s","E"});
+        check("gate (g): fixture has 6 pairs / standard 1 / chiitoi 0",
+              pairCount(g) == 6 && shantenStandard(g) == 1 &&
+                  shantenChiitoi(g) == 0 && shanten(g) == 0);
+        check("gate (g): exception -> gated == 0 (chiitoi tenpai)",
+              shantenGated(g) == 0);
+
+        // (h) Exception at completion: (g) + E is a completed
+        // chiitoi whose standard form is still 1. The bare gate read
+        // it as 1 (unfinished), breaking gated == -1 on complete
+        // hands; with the exception it reads -1 again.
+        auto h = countsFromTiles(
+            {"1p","1p","2p","2p","5p","5p","6p","6p","7p","7p","9s","9s","E","E"});
+        check("gate (h): fixture has 7 pairs / standard 1 / chiitoi -1",
+              pairCount(h) == 7 && shantenStandard(h) == 1 &&
+                  shantenChiitoi(h) == -1 && shanten(h) == -1);
+        check("gate (h): exception -> gated == -1 (chiitoi win)",
+              shantenGated(h) == -1);
     }
 
     // --- shantenStandardFor: closed part with melds fixed ----------
