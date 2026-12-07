@@ -1,0 +1,80 @@
+#!/bin/bash
+# Run ONE chunk of a CRN measurement. This script is the single chunk runner
+# used by BOTH local runs (scripts/measure_local.sh) and GitHub Actions
+# (.github/workflows/measure.yml), so a measurement can move between this
+# machine and CI mid-way: same chunk index + same base seed + same
+# games-per-chunk => same chunk seed => same walls.
+#
+# Usage: measure_chunk.sh <chunk_index> <base_seed> <games> <profile> <out_dir>
+#   <profile> is sim_run's --ev-seat-profile value: sim | live
+#
+# Seed scheme (mirrors sim/run_main.cpp and the chunked local baseline runs):
+# inside sim_run --crn, wall set i of a run uses seed (run seed + i*7919).
+# A measurement is a sequence of wall sets 0..N-1 off <base_seed>, so chunk
+# <chunk_index> covering sets [chunk_index*games, chunk_index*games+games)
+# must be started with
+#   chunk_seed = base_seed + chunk_index * games * 7919
+# which reproduces exactly the walls of one monolithic
+#   sim_run --games N --seed <base_seed> --crn
+# run, and of the in-flight chunked local baseline
+# (base 20261208, 28 games/chunk: chunk seeds 20261208, 20482940, 20704672,
+# 20926404, ...).
+#
+# Outputs in <out_dir> (same names locally and as CI artifacts):
+#   measure-<base_seed>-chunk<idx>.log    header + sim_run stdout/stderr
+#   measure-<base_seed>-chunk<idx>.jsonl  sim_run --log (mjai JSONL)
+#
+# Optional env:
+#   VALIDATE=1|0   pass --validate to sim_run (default 1)
+#   TOTAL_SETS=N   if set (and CHUNKS set), the last chunk runs only the
+#                  remaining sets, e.g. TOTAL_SETS=167 with 6 chunks x 28
+#                  games makes the last chunk 27 games (the local baseline).
+#   CHUNKS=N       total chunk count (only used together with TOTAL_SETS)
+#   SIM_RUN=path   sim_run binary (default: <repo>/build/sim_run; build it
+#                  first with `make sim_run` -- this script never builds, so
+#                  it is safe to run while another measurement uses build/)
+set -u
+
+if [ $# -ne 5 ]; then
+  echo "usage: $0 <chunk_index> <base_seed> <games> <profile> <out_dir>" >&2
+  exit 2
+fi
+IDX=$1; BASE=$2; GAMES=$3; PROFILE=$4; OUT_DIR=$5
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+SIM_RUN=${SIM_RUN:-"$ROOT/build/sim_run"}
+if [ ! -x "$SIM_RUN" ]; then
+  echo "error: sim_run not found/executable at $SIM_RUN (run 'make sim_run' first)" >&2
+  exit 2
+fi
+
+START=$(( IDX * GAMES ))
+if [ -n "${TOTAL_SETS:-}" ] && [ -n "${CHUNKS:-}" ] && [ "$IDX" -eq $(( CHUNKS - 1 )) ]; then
+  GAMES=$(( TOTAL_SETS - START ))
+  if [ "$GAMES" -le 0 ]; then
+    echo "error: TOTAL_SETS=$TOTAL_SETS leaves no sets for chunk $IDX" >&2
+    exit 2
+  fi
+fi
+CHUNK_SEED=$(( BASE + START * 7919 ))
+
+mkdir -p "$OUT_DIR"
+OUT_DIR=$(cd "$OUT_DIR" && pwd)
+NAME="measure-${BASE}-chunk${IDX}"
+LOG="$OUT_DIR/${NAME}.log"
+JSONL="$OUT_DIR/${NAME}.jsonl"
+
+{
+  echo "=== chunk $IDX: sets $START..$((START + GAMES - 1)) seed=$CHUNK_SEED games=$GAMES ==="
+} > "$LOG"
+
+ARGS="--games $GAMES --ev-seat-profile $PROFILE --seed $CHUNK_SEED --crn --log $JSONL"
+if [ "${VALIDATE:-1}" = "1" ] || [ "${VALIDATE:-1}" = "true" ]; then
+  ARGS="$ARGS --validate"
+fi
+
+# shellcheck disable=SC2086
+"$SIM_RUN" $ARGS >> "$LOG" 2>&1
+RC=$?
+echo "=== chunk $IDX done exit=$RC ===" >> "$LOG"
+exit $RC
