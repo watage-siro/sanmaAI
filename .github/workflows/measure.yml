@@ -77,7 +77,7 @@ jobs:
           TOTAL_SETS: ${{ inputs.total_sets }}
           CHUNKS: ${{ inputs.chunks }}
         run: >-
-          scripts/measure_chunk.sh
+          bash scripts/measure_chunk.sh
           "${{ matrix.chunk }}"
           "${{ inputs.base_seed }}"
           "${{ inputs.games_per_chunk }}"
