@@ -6,7 +6,10 @@
 //
 // v1 strategy (menzen only, Majsoul sanma), default:
 //   * tsumo agari when scoreHand confirms the win
-//   * always nukidora (kita) when holding North on our draw (not riichi)
+//   * nukidora (kita) when holding North on our draw (not riichi),
+//     unless the North is structural for the hand's live route
+//     (nukiGuardOk: never strand kokushi's 13th type, never raise
+//     the hand's gated shanten by removing it)
 //   * discards chosen by the one-player EV evaluator (engine/ev.cpp);
 //     falls back to the v0 shanten/ukeire heuristic if EV fails
 //   * riichi when the EV of the tenpai hand in riichi mode beats its
@@ -40,6 +43,28 @@ using nlohmann::json;
 using namespace sanma;
 
 namespace {
+
+// Nukidora policy guard (developer review, close-out pack section
+// 6): the old policy nukied any held North, which destroyed live
+// routes -- most fatally kokushi, whose 13th tile type the North
+// is. Nuki is allowed only when the North is not structural:
+//   * Kokushi clause: while kokushi is a live route (its shanten
+//     <= 1, or it is the hand's argmin route), never nuki down to
+//     zero Norths -- that strands the 13th tile type.
+//   * Structural clause: removing one North must not raise the
+//     hand's gated (decision) shanten; a floating North passes.
+// `hand` is the 3n+2 counts including the drawn tile. Identical
+// to the simulator players' guard (sim/players.cpp, nukiGuardOk).
+bool nukiGuardOk(const Counts& hand) {
+    if (hand[kNorth] <= 0) return false;
+    Counts after = hand;
+    after[kNorth]--;
+    const int kokushi = shantenKokushi(hand);
+    if ((kokushi <= 1 || kokushi == shanten(hand)) &&
+        after[kNorth] == 0)
+        return false;
+    return shantenGated(after) <= shantenGated(hand);
+}
 
 struct Bot {
     bool useEv = true;
@@ -239,7 +264,7 @@ struct Bot {
             // Riichi'd hand cannot change: tsumogiri (agari handled above).
             return {{"type", "dahai"}, {"actor", id}, {"pai", drawn}, {"tsumogiri", true}};
         }
-        if (c[kNorth] > 0) {
+        if (c[kNorth] > 0 && nukiGuardOk(c)) {
             return {{"type", "nukidora"}, {"actor", id}, {"pai", "N"}};
         }
         const int turns = turnsAhead();
@@ -315,7 +340,7 @@ struct Bot {
         if (riichiDeclared || riichi) {
             return {{"type", "dahai"}, {"actor", id}, {"pai", drawn}, {"tsumogiri", true}};
         }
-        if (c[kNorth] > 0) {
+        if (c[kNorth] > 0 && nukiGuardOk(c)) {
             return {{"type", "nukidora"}, {"actor", id}, {"pai", "N"}};
         }
         if (!riichi && !riichiDeclared) {

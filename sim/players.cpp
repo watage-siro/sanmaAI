@@ -62,6 +62,35 @@ Action discardAction(int type, bool red) {
     return a;
 }
 
+// Nukidora policy guard (developer review, close-out pack section
+// 6): the old policy nukied any held North, which destroyed live
+// routes -- most fatally kokushi, whose 13th tile type the North
+// is (the bot nukied every North out of a kokushi hand). Nuki is
+// allowed only when the North is not structural for the hand:
+//   * Kokushi clause: while kokushi is a live route (its shanten
+//     <= 1, or it is the hand's argmin route), never nuki down to
+//     zero Norths -- that strands the 13th tile type.
+//   * Structural clause: removing one North must not raise the
+//     hand's gated (decision) shanten. A North serving as the
+//     pair, a triplet member, or a chiitoi pair on the live route
+//     fails this; a floating North passes (the rinshan replacement
+//     draw keeps the hand's shape class).
+// `hand` is the 3n+2 counts including the drawn tile. Riichi-
+// declared hands never reach the nuki decision (they tsumogiri);
+// nuki under riichi is the engine's wait-preservation rule, not
+// this policy. The mjai bot applies the identical guard (bot/
+// main.cpp, nukiGuardOk).
+bool nukiGuardOk(const Counts& hand) {
+    if (hand[kNorth] <= 0) return false;
+    Counts after = hand;
+    after[kNorth]--;
+    const int kokushi = shantenKokushi(hand);
+    if ((kokushi <= 1 || kokushi == shanten(hand)) &&
+        after[kNorth] == 0)
+        return false;
+    return shantenGated(after) <= shantenGated(hand);
+}
+
 Action tsumogiriAction(const View& v) {
     return discardAction(v.drawn.type, v.drawn.red);
 }
@@ -178,7 +207,9 @@ Action HeuristicPlayer::onDraw(const View& v) {
     if (v.riichi[v.self]) return tsumogiriAction(v);
     const Counts c = countsOf(v.hand);
     // Nuki needs a replacement draw: illegal when the wall is empty.
-    if (c[kNorth] > 0 && v.drawable > 0) {
+    // The policy guard (nukiGuardOk) additionally refuses to nuki
+    // a North the hand's live route needs.
+    if (c[kNorth] > 0 && v.drawable > 0 && nukiGuardOk(c)) {
         Action a;
         a.type = ActType::Nuki;
         return a;
@@ -307,7 +338,11 @@ Action EvPlayer::onDraw(const View& v) {
     if (v.riichi[v.self]) return tsumogiriAction(v);
     const Counts c = countsOf(v.hand);
     // Nuki needs a replacement draw: illegal when the wall is empty.
-    if (c[kNorth] > 0 && v.drawable > 0) {
+    // The policy guard (nukiGuardOk) additionally refuses to nuki
+    // a North the hand's live route needs (e.g. kokushi's 13th
+    // type) -- the developer review found the unconditional policy
+    // nuking every North out of a kokushi hand.
+    if (c[kNorth] > 0 && v.drawable > 0 && nukiGuardOk(c)) {
         Action a;
         a.type = ActType::Nuki;
         return a;

@@ -51,6 +51,10 @@
 //      only when the wait set is preserved (drawing the North
 //      itself always qualifies; nuking one North of a North pair
 //      on a non-North draw breaks the pair and is rejected).
+//   P. Nukidora policy guard (player level): a North the live
+//      route needs is not nukied -- kokushi's 13th type, a North
+//      pair serving as the head -- while a floating North still
+//      is. (Developer review, close-out pack section 6.)
 
 #include <algorithm>
 #include <cstdio>
@@ -3214,6 +3218,82 @@ static void testLeftoverPoolAtEnd() {
           foundWest, detail);
 }
 
+// ------------------------------------------------------------------
+// P. Nukidora policy guard (developer review, close-out pack
+// section 6): the players must not nuki a North their live route
+// needs. Direct View-level tests (the players are stateless):
+//   (a) a kokushi tenpai holding its only North keeps it;
+//   (b) a standard hand with a floating North still nukis;
+//   (c) a North pair serving as the head is structural: removing
+//       one raises the gated shanten, so it is kept.
+// ------------------------------------------------------------------
+
+static View drawViewOf(const std::vector<int>& types, int drawnType) {
+    View v;
+    v.self = 0;
+    v.dealer = 0; // self is dealer (seat wind E)
+    v.roundWind = 27;
+    v.scores = {35000, 35000, 35000};
+    for (int t : types) v.hand.push_back({t, false});
+    v.hasDrawn = true;
+    v.drawn = {drawnType, false};
+    v.drawable = 30;
+    return v;
+}
+
+static void testNukiPolicyGuard() {
+    // (a) Kokushi tenpai: 12 types + E pair, North held once,
+    // drawn tile is a second F (pair). Missing type is C.
+    {
+        const std::vector<int> tiles = {0, 8, 9, 17, 18, 26, 27, 27,
+                                        28, 29, 30, 31, 32, 32};
+        View v = drawViewOf(tiles, 32);
+        const Counts c = countsOf(v.hand);
+        check("P kokushi fixture is kokushi tenpai",
+              sanma::shantenKokushi(c) == 0 && c[sanma::kNorth] == 1);
+        EvPlayer ev(evSimProfile());
+        const Action a = ev.onDraw(v);
+        check("P EvPlayer keeps North on the kokushi route",
+              a.type != ActType::Nuki && a.type != ActType::Tsumo,
+              "action type " + std::to_string((int)a.type));
+        HeuristicPlayer h;
+        const Action b = h.onDraw(v);
+        check("P HeuristicPlayer keeps North on the kokushi route",
+              b.type != ActType::Nuki && b.type != ActType::Tsumo,
+              "action type " + std::to_string((int)b.type));
+    }
+    // (b) Standard 1-shanten hand, North a pure floater.
+    {
+        const std::vector<int> tiles = {10, 11, 12, 12, 13, 14, 20,
+                                        21, 22, 23, 24, 26, 30, 19};
+        View v = drawViewOf(tiles, 19);
+        EvPlayer ev(evSimProfile());
+        check("P EvPlayer nukis a floating North",
+              ev.onDraw(v).type == ActType::Nuki);
+        HeuristicPlayer h;
+        check("P HeuristicPlayer nukis a floating North",
+              h.onDraw(v).type == ActType::Nuki);
+    }
+    // (c) North pair is the head of a tenpai-shape hand: removing
+    // one North raises the gated shanten 0 -> 1.
+    {
+        const std::vector<int> tiles = {9,  10, 11, 12, 13, 14, 15,
+                                        16, 17, 18, 19, 30, 30, 22};
+        View v = drawViewOf(tiles, 22);
+        const Counts c = countsOf(v.hand);
+        Counts after = c;
+        after[sanma::kNorth]--;
+        check("P North-pair fixture: removal raises gated shanten",
+              sanma::shantenGated(after) > sanma::shantenGated(c));
+        EvPlayer ev(evSimProfile());
+        check("P EvPlayer keeps a structural North pair",
+              ev.onDraw(v).type != ActType::Nuki);
+        HeuristicPlayer h;
+        check("P HeuristicPlayer keeps a structural North pair",
+              h.onDraw(v).type != ActType::Nuki);
+    }
+}
+
 int main() {
     // SIM_TEST_ONLY=D (etc.) runs a single scenario group; a
     // diagnostic aid, unset in normal `make test` runs.
@@ -3255,6 +3335,7 @@ int main() {
         testNukiMenzenTsumo();
         testRiichiNukiWaitPreserved();
     }
+    if (want("P")) testNukiPolicyGuard();
     std::printf("test_sim_engine: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

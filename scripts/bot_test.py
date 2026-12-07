@@ -15,6 +15,9 @@ Scenarios:
   8. pon visible count: a called tile is counted once in the EV
      `visible` set (at its dahai), not again at the pon -- with the
      old double count the EV discard on this stream flips to 3p
+  9. nuki guard: a kokushi tenpai holding its only North does not
+     nukidora (both bot modes); a floating North on a standard
+     hand still does
 """
 import json
 import subprocess
@@ -210,6 +213,35 @@ def scenario_pon_visible_count():
           r.get("type") == "dahai" and r.get("pai") == "1p", str(r))
 
 
+def scenario_nuki_guard():
+    # Close-out review (pack section 6): the bot nukied every
+    # North out of a kokushi hand, stranding the 13th tile type.
+    # Kokushi tenpai holding its only North must NOT nukidora;
+    # a floating North on a standard hand still nukies.
+    kokushi = ["1m", "9m", "1p", "9p", "1s", "9s", "E",
+               "E", "S", "W", "N", "P", "F"]  # tenpai, waits C
+    lines = [
+        start_game(),
+        start_kyoku(kokushi, oya=1),
+        ev({"type": "tsumo", "actor": 0, "pai": "F"}),
+    ]
+    for args in ((), ("--heuristic",)):
+        r = run_bot(lines, args=args)[2]
+        check(f"9 kokushi North is kept {args or '(ev)'}",
+              r.get("type") in ("dahai", "reach"), str(r))
+    control = ["2p", "3p", "4p", "4p", "5p", "6p", "3s",
+               "4s", "5s", "6s", "7s", "9s", "N"]
+    lines = [
+        start_game(),
+        start_kyoku(control, oya=1),
+        ev({"type": "tsumo", "actor": 0, "pai": "2s"}),
+    ]
+    for args in ((), ("--heuristic",)):
+        r = run_bot(lines, args=args)[2]
+        check(f"9 floating North still nukies {args or '(ev)'}",
+              r.get("type") == "nukidora", str(r))
+
+
 def scenario_tsumo_hora():
     lines = [
         start_game(),
@@ -299,5 +331,6 @@ if __name__ == "__main__":
     scenario_riichi_not_overriding_better_dama()
     scenario_tsumo_hora()
     scenario_pon_visible_count()
+    scenario_nuki_guard()
     print(f"bot_test: {PASS} passed, {FAIL} failed")
     sys.exit(1 if FAIL else 0)
