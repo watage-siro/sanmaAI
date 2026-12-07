@@ -25,7 +25,9 @@
 //      beats the abort; one player making all 4 kans plays on.
 //   H. West boundary: top exactly 40000 at the end of South 3 ends
 //      the hanchan without entering West.
-//   I. Riichi after nukidora is rejected (nuki counts as a call).
+//   I. Riichi after nukidora is accepted and scored as riichi
+//      (nukidora preserves menzen -- it is exactly an ankan for
+//      menzen purposes; user correction 2026-12-07).
 //   J. Nuki/ippatsu asymmetry: own nuki cancels own ippatsu (the
 //      rinshan tsumo pays rinshan only); a ron on another's nukied
 //      North keeps the ronner's ippatsu; any player's nuki clears
@@ -44,6 +46,11 @@
 //      goes only to the winner nearest counterclockwise from the
 //      discarder. Leftover pool at hanchan end (incl. a West
 //      finish) goes to the top player.
+//   O. Nukidora / menzen equivalence: a menzen tsumo is still
+//      awarded after a nuki, and a nuki under riichi is legal
+//      only when the wait set is preserved (drawing the North
+//      itself always qualifies; nuking one North of a North pair
+//      on a non-North draw breaks the pair and is rejected).
 
 #include <algorithm>
 #include <cstdio>
@@ -1855,9 +1862,10 @@ static void testWestBoundary40000() {
 
 // Nukis North at the first chance, then builds greedily and declares
 // riichi at every tenpai discard (with the score / wall conditions
-// met, so the nuki gate is the only legality condition that can fail).
-// The engine must reject every post-nuki declaration: the log must
-// show the nukidora but never a reach by this seat.
+// met). Since the 2026-12-07 rule correction, nukidora preserves
+// menzen (ankan-equivalent), so the engine must ACCEPT a post-nuki
+// declaration, and a later win must be scored with the riichi yaku.
+// (This test asserted the exact opposite before the correction.)
 class NukiRiichiProber : public Player {
 public:
     int riichiAttemptsAfterNuki = 0;
@@ -1868,6 +1876,20 @@ public:
             v.drawable > 0) {
             Action a;
             a.type = ActType::Nuki;
+            return a;
+        }
+        if (v.riichi[v.self]) {
+            // Locked: declare a completion (the engine validates
+            // the yaku), otherwise tsumogiri.
+            Action a;
+            if (v.hasDrawn && sanma::shantenFast(c) == -1) {
+                a.type = ActType::Tsumo;
+                return a;
+            }
+            a.type = ActType::Discard;
+            const PhysTile d = v.hasDrawn ? v.drawn : v.hand.front();
+            a.tileType = d.type;
+            a.discardRed = d.red;
             return a;
         }
         if (v.nuki[v.self] > 0) {
@@ -1904,16 +1926,18 @@ public:
         return a;
     }
     Action onDiscard(const View&, int, PhysTile, bool) override {
-        return {};
+        Action a; // ron-attempt everything; the engine validates
+        a.type = ActType::Ron;
+        return a;
     }
     Action onKan(const View&, int, KanWindow, int) override { return {}; }
     Action onNuki(const View&, int) override { return {}; }
 };
 
 static void testNukiRiichiGate() {
-    bool found = false;     // nukied, then attempted riichi at tenpai
-    bool reachSeen = false; // a reach by the prober would be the bug
-    for (uint64_t seed = 1; seed <= 300 && !found; ++seed) {
+    bool foundAccept = false; // nukied, attempted riichi, reach seen
+    bool foundScored = false; // ... and a ron that pays the riichi
+    for (uint64_t seed = 1; seed <= 6000 && !foundScored; ++seed) {
         NukiRiichiProber prober;
         TsumogiriPlayer t1, t2;
         const int pSeat = static_cast<int>(seed % 3);
@@ -1927,19 +1951,53 @@ static void testNukiRiichiGate() {
         EngineOptions opt;
         opt.log = &log;
         playHanchan(lu, seed * 104729 + 11, opt);
-        bool nukied = false;
+        // Replay: a reach by the prober with nuki > 0 already on
+        // record proves acceptance. A ron win later in that kyoku
+        // is decisive for scoring when the engine's payment equals
+        // the with-riichi oracle exactly and differs from the
+        // no-riichi counterfactual (ron has no ura dora; an
+        // ippatsu ron matches neither oracle and is skipped).
+        ReplayState rp;
+        bool reachedAfterNuki = false;
         for (const auto& e : parseLog(log.str())) {
-            if (e.value("type", "") == "nukidora" &&
-                e.value("actor", -1) == pSeat)
-                nukied = true;
-            if (e.value("type", "") == "reach" &&
-                e.value("actor", -1) == pSeat)
-                reachSeen = true;
+            const std::string ty = e.value("type", "");
+            if (ty == "start_kyoku") reachedAfterNuki = false;
+            if (ty == "reach" && e.value("actor", -1) == pSeat &&
+                rp.p[pSeat].nuki > 0) {
+                reachedAfterNuki = true;
+                if (prober.riichiAttemptsAfterNuki > 0) foundAccept = true;
+            }
+            if (ty == "hora" && e.value("actor", -1) == pSeat &&
+                e.value("target", -2) != pSeat && reachedAfterNuki &&
+                e.contains("deltas")) {
+                bool wred = false;
+                const int wt = typeFromName(e.value("pai", ""), wred);
+                const int discarder = e.value("target", -2);
+                const OracleWin ow =
+                    oracleEval(rp, pSeat, wt, wred, false, false);
+                ReplayState rpNo = rp;
+                rpNo.p[pSeat].riichi = false;
+                rpNo.p[pSeat].dblRiichi = false;
+                const OracleWin owNo =
+                    oracleEval(rpNo, pSeat, wt, wred, false, false);
+                // A ron hora's "deltas" are exactly this win's
+                // payment (honba included, pool settled separately
+                // in hora_scores).
+                if (ow.complete &&
+                    (!owNo.complete || owNo.pay.ron != ow.pay.ron)) {
+                    const int pay = ow.pay.ron + 200 * rp.honba;
+                    const auto& d = e["deltas"];
+                    if (d[pSeat].get<int>() == pay &&
+                        d[discarder].get<int>() == -pay)
+                        foundScored = true;
+                }
+            }
+            applyEvent(rp, e);
         }
-        if (nukied && prober.riichiAttemptsAfterNuki > 0) found = true;
     }
-    check("I riichi after nukidora rejected by the engine",
-          found && !reachSeen);
+    check("I riichi after nukidora accepted by the engine", foundAccept);
+    check("I riichi after nukidora scored as riichi (ron payment)",
+          foundScored);
 }
 
 // ------------------------------------------------------------------
@@ -1987,6 +2045,8 @@ public:
     bool nukiPostRiichi = false;      // riichi + held North pair ->
                                       // nuki before anything else
     bool ronOnNuki = false;           // ron-attempt nukied Norths
+    int nukiAttemptsDrawnNorth = 0;   // post-riichi nuki proposals
+    int nukiAttemptsOtherDraw = 0;    //   by drawn tile (group O)
     const char* name() const override { return "flex"; }
     Action onDraw(const View& v) override {
         const Counts c = countsOf(v.hand);
@@ -1994,6 +2054,10 @@ public:
             if (v.hasDrawn) {
                 if (!v.drawnFromRinshan && nukiPostRiichi &&
                     c[sanma::kNorth] >= 2 && v.drawable > 0) {
+                    if (v.drawn.type == sanma::kNorth)
+                        ++nukiAttemptsDrawnNorth;
+                    else
+                        ++nukiAttemptsOtherDraw;
                     Action a;
                     a.type = ActType::Nuki;
                     return a;
@@ -2368,6 +2432,173 @@ static void testNukiClearsOthersIppatsu() {
 }
 
 // ------------------------------------------------------------------
+// ------------------------------------------------------------------
+// O. Nukidora / menzen equivalence (rule correction 2026-12-07):
+// nuki is exactly an ankan for menzen purposes. (1) A closed hand
+// that nukied still earns menzen tsumo. (2) A nuki under riichi is
+// legal only when the wait set is preserved: drawing the North
+// itself always qualifies (the nukied copy is the drawn one, the
+// shape is unchanged), while nuking one North of a North pair on
+// a non-North draw breaks the pair and must be rejected.
+// ------------------------------------------------------------------
+
+// Nukis at the first chance, then builds a closed hand greedily
+// and declares every scoreHand-confirmed tsumo. Never riichis,
+// never calls.
+class NukiTsumoProber : public Player {
+public:
+    const char* name() const override { return "nuki-tsumo-prober"; }
+    Action onDraw(const View& v) override {
+        const Counts c = countsOf(v.hand);
+        if (v.hasDrawn && v.nuki[v.self] == 0 &&
+            c[sanma::kNorth] > 0 && v.drawable > 0) {
+            Action a;
+            a.type = ActType::Nuki;
+            return a;
+        }
+        if (v.hasDrawn && flexTsumoWin(v)) {
+            Action a;
+            a.type = ActType::Tsumo;
+            return a;
+        }
+        Action a;
+        a.type = ActType::Discard;
+        a.tileType = greedyDiscardType(v);
+        for (const auto& pt : v.hand)
+            if (pt.type == a.tileType && pt.red) {
+                a.discardRed = true;
+                break;
+            }
+        return a;
+    }
+    Action onDiscard(const View&, int, PhysTile, bool) override {
+        return {};
+    }
+    Action onKan(const View&, int, KanWindow, int) override { return {}; }
+    Action onNuki(const View&, int) override { return {}; }
+};
+
+static void testNukiMenzenTsumo() {
+    bool found = false;
+    for (uint64_t seed = 1; seed <= 4000 && !found; ++seed) {
+        NukiTsumoProber prober;
+        TsumogiriPlayer t1, t2;
+        const int pSeat = static_cast<int>(seed % 3);
+        std::array<Player*, 3> lu{};
+        int ti = 0;
+        for (int s = 0; s < 3; ++s)
+            lu[s] = (s == pSeat) ? static_cast<Player*>(&prober)
+                                 : static_cast<Player*>(ti++ == 0 ? &t1
+                                                                  : &t2);
+        std::ostringstream log;
+        EngineOptions opt;
+        opt.log = &log;
+        playHanchan(lu, seed * 104729 + 31, opt);
+        ReplayState rp;
+        for (const auto& e : parseLog(log.str())) {
+            const std::string ty = e.value("type", "");
+            if (ty == "hora" && e.value("actor", -1) == pSeat &&
+                e.value("target", -2) == pSeat &&
+                rp.p[pSeat].nuki >= 1 && !rp.p[pSeat].riichi) {
+                bool wred = false;
+                const int wt = typeFromName(e.value("pai", ""), wred);
+                // Direct re-score of the replayed hand: the yaku
+                // list itself must contain menzen tsumo even though
+                // a North was nukied this kyoku.
+                const auto& pl = rp.p[pSeat];
+                Counts closedC = countsOf(pl.hand);
+                closedC[wt]--;
+                sanma::ScoreContext ctx;
+                ctx.seatWind = seatWindOf(pSeat, rp.oya);
+                ctx.roundWind = rp.roundWind;
+                ctx.tsumo = true;
+                ctx.doraIndicators = rp.indicators;
+                ctx.nukidora = pl.nuki;
+                ctx.redFives =
+                    redsOf(pl.hand) + redsOfMelds(pl.melds);
+                const sanma::ScoreResult sr = sanma::scoreHand(
+                    closedC, toScoreMelds(pl.melds), wt, ctx);
+                bool hasMenzenTsumo = false;
+                for (const auto& y : sr.yaku)
+                    if (y.name == "menzen tsumo") hasMenzenTsumo = true;
+                const OracleWin ow =
+                    oracleEval(rp, pSeat, wt, wred, true, false);
+                // Decisive only when dropping the menzen-tsumo han
+                // would change the payment (no limit plateau), and
+                // the engine payment matches the oracle exactly (a
+                // rinshan / haitei bonus han would break the match
+                // and the candidate is skipped).
+                if (sr.win && sr.yakuman == 0 && hasMenzenTsumo &&
+                    ow.complete &&
+                    sanma::paymentsFor(sr.han - 1, sr.fu,
+                                       pSeat == rp.oya, true, 0)
+                            .total != ow.pay.total &&
+                    tsumoScoresMatch(e, rp, ow, pSeat))
+                    found = true;
+            }
+            applyEvent(rp, e);
+        }
+    }
+    check("O menzen tsumo still awarded after a nukidora", found);
+}
+
+static void testRiichiNukiWaitPreserved() {
+    bool foundAccept = false; // post-riichi nuki on a drawn North
+    bool foundReject = false; // pair-breaking attempts, none accepted
+    for (uint64_t seed = 1; seed <= 4000 &&
+         !(foundAccept && foundReject);
+         ++seed) {
+        FlexPlayer flex;
+        flex.protectNorth = true;
+        flex.riichiPreferNorthPair = true;
+        flex.nukiPostRiichi = true;
+        TsumogiriPlayer t1, t2;
+        const int rSeat = static_cast<int>(seed % 3);
+        std::array<Player*, 3> lu{};
+        int ti = 0;
+        for (int s = 0; s < 3; ++s)
+            lu[s] = (s == rSeat) ? static_cast<Player*>(&flex)
+                                 : static_cast<Player*>(ti++ == 0 ? &t1
+                                                                  : &t2);
+        std::ostringstream log;
+        EngineOptions opt;
+        opt.log = &log;
+        playHanchan(lu, seed * 104729 + 29, opt);
+        // Every post-riichi nukidora by the flex seat must be the
+        // wait-preserving kind: the draw that triggered the
+        // decision (the flex seat's latest own tsumo event) is the
+        // North itself. A nukidora after any other draw would be
+        // the pair-breaking case leaking through.
+        bool riichiSeen = false;
+        std::string lastDraw;
+        bool invariantOk = true;
+        bool acceptedHere = false;
+        for (const auto& e : parseLog(log.str())) {
+            const std::string ty = e.value("type", "");
+            const int actor = e.value("actor", -1);
+            if (ty == "start_kyoku") {
+                riichiSeen = false;
+                lastDraw.clear();
+            }
+            if (ty == "tsumo" && actor == rSeat)
+                lastDraw = e.value("pai", "");
+            if (ty == "reach" && actor == rSeat) riichiSeen = true;
+            if (ty == "nukidora" && actor == rSeat && riichiSeen) {
+                if (lastDraw == "N")
+                    acceptedHere = true;
+                else
+                    invariantOk = false;
+            }
+        }
+        if (acceptedHere) foundAccept = true;
+        if (invariantOk && flex.nukiAttemptsOtherDraw > 0)
+            foundReject = true;
+    }
+    check("O riichi-then-nuki on a drawn North accepted", foundAccept);
+    check("O riichi-then-nuki breaking a North pair rejected",
+          foundReject);
+}
+
 // K. Honba transitions (Fix C + GPT contrast pair): a plain
 // exhaustive draw always adds a honba; a nagashi mangan settlement
 // follows the dealer-tenpai renchan judgment instead -- dealer
@@ -3019,6 +3250,10 @@ int main() {
     if (want("N")) {
         testDoubleRonKyotaku();
         testLeftoverPoolAtEnd();
+    }
+    if (want("O")) {
+        testNukiMenzenTsumo();
+        testRiichiNukiWaitPreserved();
     }
     std::printf("test_sim_engine: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

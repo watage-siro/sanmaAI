@@ -186,10 +186,9 @@ Action HeuristicPlayer::onDraw(const View& v) {
     // Riichi: tenpai discard where the hand has value (yakuhai pair/
     // triplet or a dora) or a good wait (>= 2 wait types or >= 4
     // winning copies left). Deterministic: best ukeire, then type.
-    // Nuki counts as an open call and bars riichi (menzen() alone
-    // does not see it), so it is gated explicitly.
-    if (v.scores[v.self] >= 1000 && v.drawable >= 3 && v.menzen() &&
-        v.nuki[v.self] == 0) {
+    // Nukidora preserves menzen (ankan-equivalent), so it does not
+    // bar riichi and needs no gate here.
+    if (v.scores[v.self] >= 1000 && v.drawable >= 3 && v.menzen()) {
         const Counts visible = visibleCounts(v);
         int bestType = -1, bestUkeire = -1;
         for (const auto& e : fastEvaluateDiscards(c)) {
@@ -329,10 +328,10 @@ Action EvPlayer::onDraw(const View& v) {
 
     // Riichi decision, mirroring the mjai bot (incl. the audit 8-2
     // guard: the riichi candidate must also beat the best overall
-    // discard outcome). Nuki bars riichi (open call); this player
-    // never opens otherwise, so menzen is implied.
-    if (v.scores[v.self] >= 1000 && v.drawable >= 3 &&
-        v.nuki[v.self] == 0) {
+    // discard outcome). Nukidora preserves menzen (ankan-
+    // equivalent) and this player never opens otherwise, so
+    // menzen is implied and no nuki gate is needed.
+    if (v.scores[v.self] >= 1000 && v.drawable >= 3) {
         int bestReachTile = -1;
         double bestReachEv = 0.0;
         for (const auto& e : evals) {
@@ -466,7 +465,7 @@ Action RandomPlayer::onDraw(const View& v) {
         }
     }
     if (v.scores[v.self] >= 1000 && v.drawable >= 3 && v.menzen() &&
-        v.nuki[v.self] == 0 && chance(0.3)) {
+        chance(0.3)) {
         std::vector<int> tenpaiDiscards;
         for (const auto& e : fastEvaluateDiscards(c))
             if (e.shanten == 0) tenpaiDiscards.push_back(e.tile);

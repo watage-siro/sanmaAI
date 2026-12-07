@@ -43,9 +43,6 @@ struct PState {
     std::vector<PhysTile> nukiTiles;
     bool riichi = false;
     bool dblRiichi = false;
-    int nukiAtRiichi = 0; // nuki count when riichi was declared
-                          // (declaration after a nuki is barred;
-                          // a nuki AFTER declaring is legal)
     bool ippatsuOpen = false;
     // Tile type of the pon this player just made; the immediate
     // post-pon discard must not be this type (kuikae). Cleared by
@@ -189,25 +186,21 @@ struct Game {
                     " - pendingKanDora " + std::to_string(pendingKanDora));
         // Riichi state sanity: an open meld (pon / daiminkan /
         // kakan) can never coexist with riichi -- those calls are
-        // barred under riichi, and riichi requires menzen. A nuki
-        // is different in each direction: declaring riichi AFTER a
-        // nuki is barred (nuki counts as an open call), but a nuki
-        // AFTER declaring riichi is legal Majsoul play, so the
-        // order is checked against the declaration-time snapshot
-        // (nukiAtRiichi), not the current count. Double riichi
-        // implies riichi. (An ankan-only hand is still menzen and
-        // may riichi. The naive global form -- dblRiichi set while
-        // callsMade > 0 -- is NOT an invariant: another player's
-        // later call raises callsMade after a legitimate double
-        // riichi declaration.)
+        // barred under riichi, and riichi requires menzen.
+        // Nukidora is NOT an opening call: for menzen it is
+        // exactly an ankan (user-confirmed 2026-12-07), so riichi
+        // may be declared after any number of nukis, and a nuki
+        // after riichi is constrained by the wait-preservation
+        // legality check (legalDrawAction), not by state sanity.
+        // Double riichi implies riichi. (An ankan-only hand is
+        // still menzen and may riichi. The naive global form --
+        // dblRiichi set while callsMade > 0 -- is NOT an
+        // invariant: another player's later call raises callsMade
+        // after a legitimate double riichi declaration.)
         for (int p = 0; p < 3; ++p) {
             if (!st[p].menzen() && st[p].riichi)
                 violate(std::string(where) + ": seat " +
                         std::to_string(p) + " riichi with an open meld");
-            if (st[p].riichi && st[p].nukiAtRiichi > 0)
-                violate(std::string(where) + ": seat " +
-                        std::to_string(p) +
-                        " riichi declared after a nuki");
             if (st[p].dblRiichi && !st[p].riichi)
                 violate(std::string(where) + ": seat " +
                         std::to_string(p) + " dblRiichi without riichi");
@@ -377,10 +370,12 @@ struct Game {
                 return true;
             }
             case ActType::Riichi: {
-                // Riichi requires a fully closed hand: no open melds
-                // (menzen) and no nukidora -- a nukied North is a call,
-                // so the hand counts as open even with no melds.
-                if (s.riichi || !s.menzen() || s.nuki() > 0 ||
+                // Riichi requires a fully closed hand (menzen).
+                // Nukidora does not open the hand -- it is exactly
+                // an ankan for menzen purposes (user-confirmed
+                // 2026-12-07) -- so any number of prior nukis is
+                // fine.
+                if (s.riichi || !s.menzen() ||
                     scores[p] < 1000 || drawable() < 3 || a.tileType < 0 ||
                     hc[a.tileType] == 0)
                     return false;
@@ -409,14 +404,44 @@ struct Game {
                         return true;
                 return false;
             }
-            case ActType::Nuki:
-                // Legal even after riichi (Majsoul: the hand stays
-                // closed; the nuki cancels that turn's ippatsu and
-                // the replacement draw is a rinshan draw --
-                // rules-notes). The barred order is the reverse:
-                // declaring riichi after a nuki (the Riichi case
-                // above rejects nuki() > 0 outright).
-                return hc[kNorth] > 0 && drawable() > 0;
+            case ActType::Nuki: {
+                // Nukidora never opens the hand (ankan-equivalent
+                // for menzen). Under riichi it is the one
+                // hand-changing action allowed besides tsumogiri,
+                // and only when the wait set is preserved -- the
+                // riichi-kan rule (rules-notes): after the nuki
+                // resolves, the rinshan draw is locked to
+                // tsumogiri, so the resulting tenpai shape is
+                // (hand - North) measured against the current
+                // (hand - drawn). Drawing the North itself always
+                // preserves the shape exactly; nuking one North of
+                // a North pair on a non-North draw breaks the pair
+                // and changes the wait, so it is rejected.
+                if (hc[kNorth] == 0 || drawable() <= 0) return false;
+                if (!s.riichi || !hasDrawn) return true;
+                Counts before = hc;
+                before[drawn.type]--;
+                Counts after = hc;
+                after[kNorth]--;
+                // Wait sets: with melds fixed, the standard-form
+                // waits (chiitoi / kokushi are impossible then);
+                // with no melds, the full-shanten waits, so a
+                // chiitoi / kokushi wait broken by removing the
+                // North is caught too.
+                const int meldSets = static_cast<int>(s.melds.size());
+                auto waitSet = [&](const Counts& shape) {
+                    std::vector<int> w;
+                    if (!s.melds.empty()) return shapeWaits(shape, meldSets);
+                    for (int t = 0; t < kTileTypes; ++t) {
+                        if (shape[t] >= 4) continue;
+                        Counts c = shape;
+                        c[t]++;
+                        if (shantenFast(c) == -1) w.push_back(t);
+                    }
+                    return w;
+                };
+                return waitSet(before) == waitSet(after);
+            }
             case ActType::Kyushu: {
                 if (!hasDrawn || s.liveDraws != 1 || callsMade != 0)
                     return false;
@@ -1049,7 +1074,6 @@ Game::Flow Game::runActorTurn(int actor, bool hasDrawn, PhysTile drawn,
                     scores[actor] -= 1000;
                     ++pool;
                     st[actor].riichi = true;
-                    st[actor].nukiAtRiichi = st[actor].nuki();
                     st[actor].dblRiichi =
                         (st[actor].dahaiCount == 0 && callsMade == 0);
                     out.riichiDeclared[actor] = 1;
