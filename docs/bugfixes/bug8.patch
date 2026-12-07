@@ -1,0 +1,208 @@
+--- a/sim/engine.cpp
++++ b/sim/engine.cpp
+@@ -389,6 +389,11 @@
+                                  after, 4 - (int)s.melds.size()) == 0;
+             }
+             case ActType::Ankan: {
++                // Kan is a draw-turn action: in the post-pon
++                // window (hasDrawn == false) the ponner must
++                // discard, so a kan there is illegal (bug 8 /
++                // GPT P2-1 -- this check used to be missing).
++                if (!hasDrawn) return false;
+                 // No kan at all once 4 kans exist (rinshan
+                 // exhausted).
+                 if (totalKans >= 4 || a.tileType < 0 ||
+@@ -423,6 +428,9 @@
+                        shapeWaits(after, meldSets + 1);
+             }
+             case ActType::Kakan: {
++                // Draw-turn action, like ankan: illegal in the
++                // post-pon window (bug 8 / GPT P2-1).
++                if (!hasDrawn) return false;
+                 if (totalKans >= 4 || drawable() <= 0 || a.tileType < 0 ||
+                     hc[a.tileType] == 0)
+                     return false;
+@@ -445,8 +453,14 @@
+                 // preserves the shape exactly; nuking one North of
+                 // a North pair on a non-North draw breaks the pair
+                 // and changes the wait, so it is rejected.
++                // Draw-turn action, like the kans: illegal in
++                // the post-pon window, where the ponner must
++                // discard (bug 8 / GPT P2-1 -- hasDrawn used to
++                // appear here only inside the riichi condition,
++                // which let a post-pon nuki through).
++                if (!hasDrawn) return false;
+                 if (hc[kNorth] == 0 || drawable() <= 0) return false;
+-                if (!s.riichi || !hasDrawn) return true;
++                if (!s.riichi) return true;
+                 Counts before = hc;
+                 before[drawn.type]--;
+                 Counts after = hc;
+--- a/tests/test_sim_engine.cpp
++++ b/tests/test_sim_engine.cpp
+@@ -4001,6 +4001,157 @@
+     check("S turns: drawable 55 -> 12 (horizon cap)", turns(55) == 12);
+ }
+ 
++// T. Post-pon action window (bug 8 / GPT P2-1): after a pon, the
++// ponner must discard -- the engine requests that action with
++// hasDrawn == false. legalDrawAction nevertheless accepted ankan,
++// kakan and nukidora in that window (the Ankan / Kakan cases had
++// no hasDrawn condition at all; the Nuki case used hasDrawn only
++// for the riichi wait-preservation check). Live players never
++// tried it, so the hole was latent in the legality layer only.
++// The prober pons at every opportunity and, in the post-pon
++// window, tries to nuki / ankan / kakan whenever it holds the
++// material; every such attempt must be rejected (engine fallback
++// to a discard), while the same actions on a normal draw turn
++// must still be accepted (control).
++class PonWindowProber : public Player {
++public:
++    int postPonAttempts = 0; // kan/nuki attempts with hasDrawn == false
++    const char* name() const override { return "pon-window-prober"; }
++
++    Action onDraw(const View& v) override {
++        const Counts c = countsOf(v.hand);
++        if (!v.hasDrawn) {
++            // Post-pon window: only a discard is legal here.
++            Action kan;
++            if (kanMaterial(v, c, kan)) {
++                ++postPonAttempts;
++                return kan;
++            }
++            Action a;
++            a.type = ActType::Discard;
++            a.tileType = greedyDiscardType(v);
++            for (const auto& pt : v.hand)
++                if (pt.type == a.tileType && pt.red) a.discardRed = true;
++            return a;
++        }
++        if (flexTsumoWin(v)) {
++            Action a;
++            a.type = ActType::Tsumo;
++            return a;
++        }
++        // Control: on a real draw turn, kan / nuki stay available.
++        if (v.drawable > 0) {
++            Action kan;
++            if (kanMaterial(v, c, kan)) return kan;
++        }
++        Action a;
++        a.type = ActType::Discard;
++        a.tileType = greedyDiscardType(v);
++        for (const auto& pt : v.hand)
++            if (pt.type == a.tileType && pt.red) a.discardRed = true;
++        return a;
++    }
++
++    Action onDiscard(const View& v, int, PhysTile tile, bool) override {
++        Action a;
++        const Counts c = countsOf(v.hand);
++        if (!v.riichi[v.self] && v.drawable > 0 && c[tile.type] >= 2)
++            a.type = ActType::Pon;
++        return a;
++    }
++
++    Action onKan(const View&, int, KanWindow, int) override {
++        return Action{};
++    }
++    Action onNuki(const View&, int) override { return Action{}; }
++
++private:
++    // Fills `a` with a nuki / ankan / kakan the hand's material
++    // allows (nuki first: a held North is the most common case),
++    // or returns false when none is possible.
++    bool kanMaterial(const View& v, const Counts& c, Action& a) const {
++        if (c[sanma::kNorth] > 0) {
++            a.type = ActType::Nuki;
++            a.tileType = sanma::kNorth;
++            return true;
++        }
++        for (int t = 0; t < sanma::kTileTypes; ++t)
++            if (c[t] == 4) {
++                a.type = ActType::Ankan;
++                a.tileType = t;
++                return true;
++            }
++        for (const auto& m : v.melds[v.self])
++            if (m.kind == MeldKind::Pon && c[m.tiles[0].type] > 0) {
++                a.type = ActType::Kakan;
++                a.tileType = m.tiles[0].type;
++                return true;
++            }
++        return false;
++    }
++};
++
++static void testPonWindowKanNukiRejected() {
++    long attempts = 0;
++    long fallbacks = 0;
++    int acceptedPostPon = 0; // prober kan/nuki right after its pon
++    int ponFlowOk = 0;       // prober pon followed by its own dahai
++    int acceptedDrawTurn = 0; // control: kan/nuki on real draw turns
++    for (uint64_t seed = 1; seed <= 600 && !(attempts > 0 && ponFlowOk > 0 && acceptedDrawTurn > 0 && acceptedPostPon == 0 && fallbacks >= attempts); ++seed) {
++        PonWindowProber prober;
++        TsumogiriPlayer t1, t2;
++        const int pSeat = static_cast<int>(seed % 3);
++        std::array<Player*, 3> lu{};
++        int ti = 0;
++        for (int s = 0; s < 3; ++s)
++            lu[s] = (s == pSeat) ? static_cast<Player*>(&prober)
++                                 : static_cast<Player*>(ti++ == 0 ? &t1
++                                                                  : &t2);
++        std::ostringstream log;
++        EngineOptions opt;
++        opt.log = &log;
++        const HanchanResult res = playHanchan(lu, seed * 7919 + 13, opt);
++        attempts += prober.postPonAttempts;
++        fallbacks += res.fallbacks;
++        // Scan: after the prober's pon, its next action event must
++        // be its dahai. A kan / nukidora event in between means
++        // the window accepted a non-discard action.
++        bool afterPon = false;
++        for (const auto& e : parseLog(log.str())) {
++            const std::string ty = e.value("type", "");
++            const int actor = e.value("actor", -1);
++            if (actor != pSeat) continue;
++            if (ty == "pon") {
++                afterPon = true;
++            } else if (ty == "dahai") {
++                if (afterPon) ++ponFlowOk;
++                afterPon = false;
++            } else if (ty == "ankan" || ty == "kakan" ||
++                       ty == "nukidora") {
++                if (afterPon) ++acceptedPostPon;
++                else ++acceptedDrawTurn;
++                afterPon = false;
++            } else if (ty == "tsumo" || ty == "reach" ||
++                       ty == "hora") {
++                afterPon = false;
++            }
++        }
++    }
++    check("T post-pon kan/nuki attempts were exercised", attempts > 0);
++    check("T post-pon kan/nuki attempts all rejected (no kan or "
++          "nukidora event between the prober's pon and its dahai)",
++          acceptedPostPon == 0);
++    check("T every rejected attempt went through the engine "
++          "fallback",
++          fallbacks >= attempts);
++    check("T post-pon discard flow unaffected (pon followed by "
++          "the ponner's dahai)",
++          ponFlowOk > 0);
++    check("T control: kan/nuki on normal draw turns still "
++          "accepted",
++          acceptedDrawTurn > 0);
++}
++
+ int main() {
+     // SIM_TEST_ONLY=D (etc.) runs a single scenario group; a
+     // diagnostic aid, unset in normal `make test` runs.
+@@ -4050,6 +4201,7 @@
+     }
+     if (want("R")) testRiichiAnkanWaitPreserved();
+     if (want("S")) testTurnsAheadConversion();
++    if (want("T")) testPonWindowKanNukiRejected();
+     std::printf("test_sim_engine: %d passed, %d failed\n", g_pass, g_fail);
+     return g_fail ? 1 : 0;
+ }

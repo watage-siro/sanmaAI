@@ -1,0 +1,144 @@
+--- a/engine/shanten.h
++++ b/engine/shanten.h
+@@ -16,6 +16,16 @@
+ constexpr int kTileTypes = 34;
+ constexpr int kNorth = 30;
+ 
++// Sanma wall composition: manzu exists only as 1m / 9m, so tile
++// types 1..7 (2m..8m) are NOT in the wall and can never be drawn.
++// Every "remaining copies" computation must treat them as
++// exhausted: the ukeire helpers here (audit 2026-12-08, P1-5) and
++// the EV draw pool in ev.cpp (which keeps its own copy of this
++// predicate) both do. Counting them inflates ukeire / draw pools
++// with tiles that do not exist and lets lookahead build sequences
++// (123m, 789m) out of nothing.
++bool isSanmaPhantom(int tile);
++
+ using Counts = std::array<int, kTileTypes>;
+ 
+ // mjai tile string -> 0..33, or -1 when invalid (e.g. "?", "x").
+@@ -71,7 +81,9 @@
+ };
+ 
+ // For a 3n+1 hand: every tile type whose addition lowers the
+-// shanten. NOTE: ukeire(), ukeireTotal(), evaluateDiscards() and
++// shanten. Phantom manzu middles (2m..8m) are never listed: they
++// are not in the sanma wall (see isSanmaPhantom). NOTE: ukeire(),
++// ukeireTotal(), evaluateDiscards() and
+ // bestDiscard() are DECISION helpers and use the gated shanten
+ // (shantenGated); shanten() itself stays the ungated rule value.
+ std::vector<UkeireEntry> ukeire(const Counts& c);
+--- a/engine/shanten.cpp
++++ b/engine/shanten.cpp
+@@ -210,15 +210,20 @@
+     return gated;
+ }
+ 
++bool isSanmaPhantom(int tile) { return tile >= 1 && tile <= 7; }
++
+ std::vector<UkeireEntry> ukeire(const Counts& c) {
+     // Decision ukeire: improvements are measured against the gated
+     // shanten, so with the chiitoi gate closed a pair-completing tile
+     // does not count as an improvement (and with it open it does).
++    // Phantom manzu middles are skipped entirely: they are not in
++    // the sanma wall, so their "remaining" copies are zero no
++    // matter what the shape math says (audit 2026-12-08, P1-5).
+     std::vector<UkeireEntry> out;
+     const int base = shantenGated(c);
+     Counts w = c;
+     for (int i = 0; i < kTileTypes; ++i) {
+-        if (w[i] >= 4) continue;
++        if (w[i] >= 4 || isSanmaPhantom(i)) continue;
+         w[i]++;
+         if (shantenGated(w) < base) out.push_back({i, 4 - c[i]});
+         w[i]--;
+@@ -315,7 +320,7 @@
+     int total = 0;
+     Counts w = c;
+     for (int t = 0; t < kTileTypes; ++t) {
+-        if (w[t] >= 4) continue;
++        if (w[t] >= 4 || isSanmaPhantom(t)) continue;
+         // A tile absent from the hand with no same-suit tile within
+         // two ranks (or an absent honor) can only float: adding it
+         // leaves shantenStandard unchanged. Such a tile improves the
+--- a/sim/players.cpp
++++ b/sim/players.cpp
+@@ -114,7 +114,10 @@
+     int total = 0;
+     Counts w = c;
+     for (int t = 0; t < kTileTypes; ++t) {
+-        if (w[t] >= 4) continue;
++        // Phantom manzu middles are not in the sanma wall: never
++        // ukeire (mirrors shanten.cpp's ukeire; audit 2026-12-08,
++        // P1-5).
++        if (w[t] >= 4 || isSanmaPhantom(t)) continue;
+         w[t]++;
+         if (shantenFastGated(w) < base) total += 4 - c[t];
+         w[t]--;
+--- a/tests/test_shanten.cpp
++++ b/tests/test_shanten.cpp
+@@ -97,17 +97,49 @@
+         // taatsu cap is 1, so the hand stays 1-shanten. E is NOT ukeire.
+         check("1-shanten ukeire excludes E", !hasE);
+     }
++    {
++        // Phantom manzu middles (audit 2026-12-08, P1-5): sanma has
++        // no 2m..8m tiles, so they must never appear as ukeire, no
++        // matter how much they would improve the shape on paper.
++        // Tenpai whose ONLY completing tile is 2m (the fake 123m
++        // sequence over a held 1m/3m kanchan): ukeire must be empty.
++        auto fake = countsFromTiles(
++            {"1m","3m","3p","4p","5p","3s","4s","5s","6s","7s","8s","E","E"});
++        check("phantom fixture is tenpai (gated 0)",
++              shantenGated(fake) == 0);
++        check("phantom: fake-sequence tenpai has no ukeire",
++              ukeire(fake).empty() && ukeireTotal(fake) == 0,
++              "total=" + std::to_string(ukeireTotal(fake)));
++        // 1-shanten hand (111p 222p 333s 44s + 1m + 9p floats):
++        // the real improvements are 1m x3, 7p x4, 8p x4, 9p x3,
++        // 4s x2 = 16; the fake 12m/13m taatsu draws (2m/3m, 4
++        // copies each) must contribute nothing.
++        auto h = countsFromTiles(
++            {"1p","1p","1p","2p","2p","2p","3s","3s","3s","4s","4s","1m","9p"});
++        check("phantom fixture is 1-shanten (gated 1)",
++              shantenGated(h) == 1);
++        bool anyPhantom = false;
++        for (const auto& e : ukeire(h))
++            if (e.tile >= 1 && e.tile <= 7) anyPhantom = true;
++        check("phantom: no 2m..8m entries in ukeire", !anyPhantom);
++        check("phantom: ukeireTotal counts real tiles only (16)",
++              ukeireTotal(h) == 16,
++              "total=" + std::to_string(ukeireTotal(h)));
++    }
+ 
+     // --- discard evaluation ----------------------------------------------
+     {
+-        // Tenpai hand + drawn 2m. Discarding 2m keeps tanki-E (ukeire 3),
+-        // but discarding E leaves 234m/345m flexibility: the 13-tile hand
+-        // wins on 2m (pair) and 5m (234m + 55m pair), ukeire 6. So the
+-        // best discard is E.
++        // Tenpai hand + drawn 2m. Discarding 2m keeps tanki-E (ukeire
++        // 3). Discarding E would leave a hand whose only winning
++        // tiles are 2m (pair) and 5m (234m + 55m pair) -- but 2m..8m
++        // do not exist in sanma, so that hand's ukeire is 0 and the
++        // best discard is the drawn 2m itself. (Pre-P1-5 the phantom
++        // middles counted 4 - in-hand each and this fixture expected
++        // ukeire 6 for the E discard; audit 2026-12-08.)
+         auto c = countsFromTiles(
+             {"3m","4m","5m","3p","4p","5p","3s","4s","5s","6s","7s","8s","E","2m"});
+         int best = bestDiscard(c);
+-        check("bestDiscard keeps tenpai (E, ukeire 6)", best == tileIndex("E"),
++        check("bestDiscard keeps tenpai (2m, ukeire 3)", best == tileIndex("2m"),
+               "got " + (best >= 0 ? tileName(best) : std::string("none")));
+         bool found2m = false, foundE = false;
+         for (auto& e : evaluateDiscards(c)) {
+@@ -119,7 +151,8 @@
+             }
+             if (e.tile == tileIndex("E")) {
+                 foundE = true;
+-                check("discard E eval is (0, 6)", e.shanten == 0 && e.ukeire == 6,
++                check("discard E eval is (0, 0): waits are phantom",
++                      e.shanten == 0 && e.ukeire == 0,
+                       "got (" + std::to_string(e.shanten) + ", " +
+                           std::to_string(e.ukeire) + ")");
+             }

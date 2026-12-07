@@ -1,0 +1,282 @@
+--- a/bot/main.cpp
++++ b/bot/main.cpp
+@@ -6,7 +6,10 @@
+ //
+ // v1 strategy (menzen only, Majsoul sanma), default:
+ //   * tsumo agari when scoreHand confirms the win
+-//   * always nukidora (kita) when holding North on our draw (not riichi)
++//   * nukidora (kita) when holding North on our draw (not riichi),
++//     unless the North is structural for the hand's live route
++//     (nukiGuardOk: never strand kokushi's 13th type, never raise
++//     the hand's gated shanten by removing it)
+ //   * discards chosen by the one-player EV evaluator (engine/ev.cpp);
+ //     falls back to the v0 shanten/ukeire heuristic if EV fails
+ //   * riichi when the EV of the tenpai hand in riichi mode beats its
+@@ -41,6 +44,28 @@
+ 
+ namespace {
+ 
++// Nukidora policy guard (developer review, close-out pack section
++// 6): the old policy nukied any held North, which destroyed live
++// routes -- most fatally kokushi, whose 13th tile type the North
++// is. Nuki is allowed only when the North is not structural:
++//   * Kokushi clause: while kokushi is a live route (its shanten
++//     <= 1, or it is the hand's argmin route), never nuki down to
++//     zero Norths -- that strands the 13th tile type.
++//   * Structural clause: removing one North must not raise the
++//     hand's gated (decision) shanten; a floating North passes.
++// `hand` is the 3n+2 counts including the drawn tile. Identical
++// to the simulator players' guard (sim/players.cpp, nukiGuardOk).
++bool nukiGuardOk(const Counts& hand) {
++    if (hand[kNorth] <= 0) return false;
++    Counts after = hand;
++    after[kNorth]--;
++    const int kokushi = shantenKokushi(hand);
++    if ((kokushi <= 1 || kokushi == shanten(hand)) &&
++        after[kNorth] == 0)
++        return false;
++    return shantenGated(after) <= shantenGated(hand);
++}
++
+ struct Bot {
+     bool useEv = true;
+ 
+@@ -239,7 +264,7 @@
+             // Riichi'd hand cannot change: tsumogiri (agari handled above).
+             return {{"type", "dahai"}, {"actor", id}, {"pai", drawn}, {"tsumogiri", true}};
+         }
+-        if (c[kNorth] > 0) {
++        if (c[kNorth] > 0 && nukiGuardOk(c)) {
+             return {{"type", "nukidora"}, {"actor", id}, {"pai", "N"}};
+         }
+         const int turns = turnsAhead();
+@@ -315,7 +340,7 @@
+         if (riichiDeclared || riichi) {
+             return {{"type", "dahai"}, {"actor", id}, {"pai", drawn}, {"tsumogiri", true}};
+         }
+-        if (c[kNorth] > 0) {
++        if (c[kNorth] > 0 && nukiGuardOk(c)) {
+             return {{"type", "nukidora"}, {"actor", id}, {"pai", "N"}};
+         }
+         if (!riichi && !riichiDeclared) {
+--- a/sim/players.cpp
++++ b/sim/players.cpp
+@@ -62,6 +62,35 @@
+     return a;
+ }
+ 
++// Nukidora policy guard (developer review, close-out pack section
++// 6): the old policy nukied any held North, which destroyed live
++// routes -- most fatally kokushi, whose 13th tile type the North
++// is (the bot nukied every North out of a kokushi hand). Nuki is
++// allowed only when the North is not structural for the hand:
++//   * Kokushi clause: while kokushi is a live route (its shanten
++//     <= 1, or it is the hand's argmin route), never nuki down to
++//     zero Norths -- that strands the 13th tile type.
++//   * Structural clause: removing one North must not raise the
++//     hand's gated (decision) shanten. A North serving as the
++//     pair, a triplet member, or a chiitoi pair on the live route
++//     fails this; a floating North passes (the rinshan replacement
++//     draw keeps the hand's shape class).
++// `hand` is the 3n+2 counts including the drawn tile. Riichi-
++// declared hands never reach the nuki decision (they tsumogiri);
++// nuki under riichi is the engine's wait-preservation rule, not
++// this policy. The mjai bot applies the identical guard (bot/
++// main.cpp, nukiGuardOk).
++bool nukiGuardOk(const Counts& hand) {
++    if (hand[kNorth] <= 0) return false;
++    Counts after = hand;
++    after[kNorth]--;
++    const int kokushi = shantenKokushi(hand);
++    if ((kokushi <= 1 || kokushi == shanten(hand)) &&
++        after[kNorth] == 0)
++        return false;
++    return shantenGated(after) <= shantenGated(hand);
++}
++
+ Action tsumogiriAction(const View& v) {
+     return discardAction(v.drawn.type, v.drawn.red);
+ }
+@@ -178,7 +207,9 @@
+     if (v.riichi[v.self]) return tsumogiriAction(v);
+     const Counts c = countsOf(v.hand);
+     // Nuki needs a replacement draw: illegal when the wall is empty.
+-    if (c[kNorth] > 0 && v.drawable > 0) {
++    // The policy guard (nukiGuardOk) additionally refuses to nuki
++    // a North the hand's live route needs.
++    if (c[kNorth] > 0 && v.drawable > 0 && nukiGuardOk(c)) {
+         Action a;
+         a.type = ActType::Nuki;
+         return a;
+@@ -307,7 +338,11 @@
+     if (v.riichi[v.self]) return tsumogiriAction(v);
+     const Counts c = countsOf(v.hand);
+     // Nuki needs a replacement draw: illegal when the wall is empty.
+-    if (c[kNorth] > 0 && v.drawable > 0) {
++    // The policy guard (nukiGuardOk) additionally refuses to nuki
++    // a North the hand's live route needs (e.g. kokushi's 13th
++    // type) -- the developer review found the unconditional policy
++    // nuking every North out of a kokushi hand.
++    if (c[kNorth] > 0 && v.drawable > 0 && nukiGuardOk(c)) {
+         Action a;
+         a.type = ActType::Nuki;
+         return a;
+--- a/scripts/bot_test.py
++++ b/scripts/bot_test.py
+@@ -15,6 +15,9 @@
+   8. pon visible count: a called tile is counted once in the EV
+      `visible` set (at its dahai), not again at the pon -- with the
+      old double count the EV discard on this stream flips to 3p
++  9. nuki guard: a kokushi tenpai holding its only North does not
++     nukidora (both bot modes); a floating North on a standard
++     hand still does
+ """
+ import json
+ import subprocess
+@@ -210,6 +213,35 @@
+           r.get("type") == "dahai" and r.get("pai") == "1p", str(r))
+ 
+ 
++def scenario_nuki_guard():
++    # Close-out review (pack section 6): the bot nukied every
++    # North out of a kokushi hand, stranding the 13th tile type.
++    # Kokushi tenpai holding its only North must NOT nukidora;
++    # a floating North on a standard hand still nukies.
++    kokushi = ["1m", "9m", "1p", "9p", "1s", "9s", "E",
++               "E", "S", "W", "N", "P", "F"]  # tenpai, waits C
++    lines = [
++        start_game(),
++        start_kyoku(kokushi, oya=1),
++        ev({"type": "tsumo", "actor": 0, "pai": "F"}),
++    ]
++    for args in ((), ("--heuristic",)):
++        r = run_bot(lines, args=args)[2]
++        check(f"9 kokushi North is kept {args or '(ev)'}",
++              r.get("type") in ("dahai", "reach"), str(r))
++    control = ["2p", "3p", "4p", "4p", "5p", "6p", "3s",
++               "4s", "5s", "6s", "7s", "9s", "N"]
++    lines = [
++        start_game(),
++        start_kyoku(control, oya=1),
++        ev({"type": "tsumo", "actor": 0, "pai": "2s"}),
++    ]
++    for args in ((), ("--heuristic",)):
++        r = run_bot(lines, args=args)[2]
++        check(f"9 floating North still nukies {args or '(ev)'}",
++              r.get("type") == "nukidora", str(r))
++
++
+ def scenario_tsumo_hora():
+     lines = [
+         start_game(),
+@@ -299,5 +331,6 @@
+     scenario_riichi_not_overriding_better_dama()
+     scenario_tsumo_hora()
+     scenario_pon_visible_count()
++    scenario_nuki_guard()
+     print(f"bot_test: {PASS} passed, {FAIL} failed")
+     sys.exit(1 if FAIL else 0)
+--- a/tests/test_sim_engine.cpp
++++ b/tests/test_sim_engine.cpp
+@@ -51,6 +51,10 @@
+ //      only when the wait set is preserved (drawing the North
+ //      itself always qualifies; nuking one North of a North pair
+ //      on a non-North draw breaks the pair and is rejected).
++//   P. Nukidora policy guard (player level): a North the live
++//      route needs is not nukied -- kokushi's 13th type, a North
++//      pair serving as the head -- while a floating North still
++//      is. (Developer review, close-out pack section 6.)
+ 
+ #include <algorithm>
+ #include <cstdio>
+@@ -3214,6 +3218,82 @@
+           foundWest, detail);
+ }
+ 
++// ------------------------------------------------------------------
++// P. Nukidora policy guard (developer review, close-out pack
++// section 6): the players must not nuki a North their live route
++// needs. Direct View-level tests (the players are stateless):
++//   (a) a kokushi tenpai holding its only North keeps it;
++//   (b) a standard hand with a floating North still nukis;
++//   (c) a North pair serving as the head is structural: removing
++//       one raises the gated shanten, so it is kept.
++// ------------------------------------------------------------------
++
++static View drawViewOf(const std::vector<int>& types, int drawnType) {
++    View v;
++    v.self = 0;
++    v.dealer = 0; // self is dealer (seat wind E)
++    v.roundWind = 27;
++    v.scores = {35000, 35000, 35000};
++    for (int t : types) v.hand.push_back({t, false});
++    v.hasDrawn = true;
++    v.drawn = {drawnType, false};
++    v.drawable = 30;
++    return v;
++}
++
++static void testNukiPolicyGuard() {
++    // (a) Kokushi tenpai: 12 types + E pair, North held once,
++    // drawn tile is a second F (pair). Missing type is C.
++    {
++        const std::vector<int> tiles = {0, 8, 9, 17, 18, 26, 27, 27,
++                                        28, 29, 30, 31, 32, 32};
++        View v = drawViewOf(tiles, 32);
++        const Counts c = countsOf(v.hand);
++        check("P kokushi fixture is kokushi tenpai",
++              sanma::shantenKokushi(c) == 0 && c[sanma::kNorth] == 1);
++        EvPlayer ev(evSimProfile());
++        const Action a = ev.onDraw(v);
++        check("P EvPlayer keeps North on the kokushi route",
++              a.type != ActType::Nuki && a.type != ActType::Tsumo,
++              "action type " + std::to_string((int)a.type));
++        HeuristicPlayer h;
++        const Action b = h.onDraw(v);
++        check("P HeuristicPlayer keeps North on the kokushi route",
++              b.type != ActType::Nuki && b.type != ActType::Tsumo,
++              "action type " + std::to_string((int)b.type));
++    }
++    // (b) Standard 1-shanten hand, North a pure floater.
++    {
++        const std::vector<int> tiles = {10, 11, 12, 12, 13, 14, 20,
++                                        21, 22, 23, 24, 26, 30, 19};
++        View v = drawViewOf(tiles, 19);
++        EvPlayer ev(evSimProfile());
++        check("P EvPlayer nukis a floating North",
++              ev.onDraw(v).type == ActType::Nuki);
++        HeuristicPlayer h;
++        check("P HeuristicPlayer nukis a floating North",
++              h.onDraw(v).type == ActType::Nuki);
++    }
++    // (c) North pair is the head of a tenpai-shape hand: removing
++    // one North raises the gated shanten 0 -> 1.
++    {
++        const std::vector<int> tiles = {9,  10, 11, 12, 13, 14, 15,
++                                        16, 17, 18, 19, 30, 30, 22};
++        View v = drawViewOf(tiles, 22);
++        const Counts c = countsOf(v.hand);
++        Counts after = c;
++        after[sanma::kNorth]--;
++        check("P North-pair fixture: removal raises gated shanten",
++              sanma::shantenGated(after) > sanma::shantenGated(c));
++        EvPlayer ev(evSimProfile());
++        check("P EvPlayer keeps a structural North pair",
++              ev.onDraw(v).type != ActType::Nuki);
++        HeuristicPlayer h;
++        check("P HeuristicPlayer keeps a structural North pair",
++              h.onDraw(v).type != ActType::Nuki);
++    }
++}
++
+ int main() {
+     // SIM_TEST_ONLY=D (etc.) runs a single scenario group; a
+     // diagnostic aid, unset in normal `make test` runs.
+@@ -3255,6 +3335,7 @@
+         testNukiMenzenTsumo();
+         testRiichiNukiWaitPreserved();
+     }
++    if (want("P")) testNukiPolicyGuard();
+     std::printf("test_sim_engine: %d passed, %d failed\n", g_pass, g_fail);
+     return g_fail ? 1 : 0;
+ }

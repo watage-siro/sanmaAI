@@ -1,0 +1,225 @@
+--- /home/hatch/workspace/sanma-ai-fixes/bug2-orig/ev.h	2026-12-07 17:44:26.354128890 +0000
++++ engine/ev.h	2026-12-07 17:45:14.186915703 +0000
+@@ -203,7 +203,12 @@
+ // horizon (the tier cap of the deeper group: tierCapShanten1 for a
+ // 0-vs-1 comparison, tierCapShanten2 for 1-vs-2) instead of their
+ // unequal tier caps; with tierCapsEnabled = false the full requested
+-// horizon is used for both groups. Sorted by ev desc, then
++// horizon is used for both groups. Each candidate is evaluated
++// with its own discard reflected in the inputs: the discarded
++// tile counts as visible (one fewer copy drawable) and as an own
++// discard (a resulting hand waiting on it is river-furiten),
++// matching the per-candidate correction the riichi decision
++// applies to evaluateHand. Sorted by ev desc, then
+ // winProb desc, then tile index asc (deterministic).
+ std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,
+                                           const Counts& visible,
+--- /home/hatch/workspace/sanma-ai-fixes/bug2-orig/ev.cpp	2026-12-07 17:44:26.353939506 +0000
++++ engine/ev.cpp	2026-12-07 17:45:11.860915710 +0000
+@@ -1119,7 +1119,6 @@
+                                           const EvParams& params,
+                                           int turns, EvStats* stats) {
+     turns = std::min(turns, 31); // see evaluateHand
+-    Evaluator ev(visible, ctx, params);
+     // Shanten of every resulting hand and the minimum over discards.
+     int sh13[kTileTypes];
+     int minSh = kTileTypes;
+@@ -1174,14 +1173,47 @@
+                        : std::min(turns, params.tierCapShanten2);
+     const int baseTurns = anyBack ? cmpTurns : turns;
+     std::vector<DiscardEv> out;
++    EvStats accStats;
++    bool haveStats = false;
+     for (int d = 0; d < kTileTypes; ++d) {
+         if (hand[d] == 0) continue;
+         Counts h13 = hand;
+         h13[d]--;
+-        EvPair r = ev.valueRoot(h13, tierTurns(sh13[d], baseTurns, params));
++        // Reflect the candidate discard itself (audit 2026-12-08,
++        // P1-2): the discarded tile leaves the drawable pool and
++        // joins our own river, so the candidate is evaluated with
++        // it counted as visible and as an own discard -- a
++        // resulting hand that waits on the discarded tile is
++        // river-furiten, and the tile's remaining copies drop by
++        // one. This mirrors the per-candidate visAfter correction
++        // the riichi path in sim/players.cpp already applied to
++        // evaluateHand. The Evaluator's caches are keyed by hand
++        // only (sound because visible/ctx are fixed for an
++        // Evaluator's lifetime), so each candidate needs its own
++        // Evaluator built from the reflected inputs.
++        Counts visAfter = visible;
++        visAfter[d]++;
++        EvContext ctxAfter = ctx;
++        ctxAfter.ownDiscards[d]++;
++        Evaluator evD(visAfter, ctxAfter, params);
++        EvPair r = evD.valueRoot(h13, tierTurns(sh13[d], baseTurns, params));
+         out.push_back({d, r.ev, r.wp});
++        if (stats) {
++            EvStats one;
++            evD.fillStats(one);
++            if (!haveStats) {
++                accStats = one;
++                haveStats = true;
++            } else {
++                // Capacity is per-Evaluator (identical for every
++                // candidate); the usage counters accumulate.
++                accStats.cacheEntriesUsed += one.cacheEntriesUsed;
++                accStats.cacheInserts += one.cacheInserts;
++                accStats.cacheEvictions += one.cacheEvictions;
++            }
++        }
+     }
+-    if (stats) ev.fillStats(*stats);
++    if (stats && haveStats) *stats = accStats;
+     std::sort(out.begin(), out.end(),
+               [](const DiscardEv& a, const DiscardEv& b) {
+                   if (a.ev != b.ev) return a.ev > b.ev;
+--- /home/hatch/workspace/sanma-ai-fixes/bug2-orig/test_ev.cpp	2026-12-07 17:44:26.354297022 +0000
++++ tests/test_ev.cpp	2026-12-07 17:45:38.244915628 +0000
+@@ -693,6 +693,9 @@
+     // back candidate qualifies and both groups share one horizon:
+     // tierCapShanten1 (=9) with tiers on, the full 12 with tiers
+     // off (no hidden 9/6 clamp; audit 2026-12-06, finding 3 note).
++    // The evaluateHand references use the reflected inputs
++    // (discarded 9s counted as visible and as an own discard), as
++    // evaluateDiscardsEv does since the P1-2 fix.
+     {
+         Counts h14 = hand({"2p", "3p", "3p", "4p", "5p", "6p", "7p",
+                            "3s", "4s", "5s", "6s", "7s", "9s", "9s"});
+@@ -701,7 +704,11 @@
+         EvParams pOff = neutralParams();
+         pOff.tierCapsEnabled = false;
+         auto eOff = evaluateDiscardsEv(h14, zero, ctx(false), pOff, 12);
+-        EvResult v12 = evaluateHand(h13, zero, ctx(false), pOff, 12);
++        Counts visAfter9 = zero;
++        visAfter9[tileIndex("9s")] = 1;
++        EvContext ctxAfter9 = ctx(false);
++        ctxAfter9.ownDiscards[tileIndex("9s")] = 1;
++        EvResult v12 = evaluateHand(h13, visAfter9, ctxAfter9, pOff, 12);
+         const DiscardEv* dOff = findEv(eOff, tileIndex("9s"));
+         check("cmpTurns tiers-off entry exists", dOff != nullptr);
+         if (dOff) {
+@@ -716,7 +723,7 @@
+         }
+         EvParams pOn = neutralParams(); // tiers on, caps 9 / 6
+         auto eOn = evaluateDiscardsEv(h14, zero, ctx(false), pOn, 12);
+-        EvResult v9 = evaluateHand(h13, zero, ctx(false), pOn, 9);
++        EvResult v9 = evaluateHand(h13, visAfter9, ctxAfter9, pOn, 9);
+         const DiscardEv* dOn = findEv(eOn, tileIndex("9s"));
+         check("cmpTurns tiers-on entry exists", dOn != nullptr);
+         if (dOn) {
+@@ -807,6 +814,114 @@
+               "wp=" + std::to_string(rp.winProb));
+     }
+ 
++    // ---- Candidate discard reflected in visible / own river (P1-2)
++    // evaluateDiscardsEv must evaluate each candidate with the
++    // discarded tile itself reflected: it leaves the drawable pool
++    // (counts as visible) and joins our own river (so a resulting
++    // hand that waits on the discarded tile is river-furiten).
++    // Before the fix a single Evaluator built from the ORIGINAL
++    // visible/ctx was shared by all candidates, overstating the
++    // discarded tile's remaining copies and missing the furiten
++    // the discard itself creates (audit 2026-12-08, finding P1-2;
++    // the riichi path in sim/players.cpp already applied the
++    // per-candidate visAfter correction). With tier caps and
++    // shanten-back off, every candidate is evaluated at exactly T,
++    // so each entry must equal evaluateHand of the resulting hand
++    // under the reflected visible/ctx -- for EVERY candidate.
++    {
++        Counts h14 = hand({"2p", "3p", "4p", "5p", "6p", "7p", "3s",
++                           "4s", "5s", "5s", "6s", "7s", "9s", "9s"});
++        Counts vis{};
++        vis[tileIndex("E")] = 2;
++        vis[tileIndex("1m")] = 1;
++        EvContext base = ctx(false);
++        base.ownDiscards[tileIndex("9p")] = 1;
++        EvParams pp = neutralParams(); // gamma = 1
++        pp.ronModel = true;
++        pp.tierCapsEnabled = false;
++        pp.enableShantenBack = false;
++        const int T = 4;
++        auto evs = evaluateDiscardsEv(h14, vis, base, pp, T);
++        bool allMatch = true;
++        std::string mismatch;
++        for (int d = 0; d < kTileTypes; ++d) {
++            if (h14[d] == 0) continue;
++            const DiscardEv* e = findEv(evs, d);
++            if (!e) { allMatch = false; mismatch = "missing entry"; break; }
++            Counts h13 = h14;
++            h13[d]--;
++            Counts visAfter = vis;
++            visAfter[d]++;
++            EvContext ctxAfter = base;
++            ctxAfter.ownDiscards[d]++;
++            EvResult ref = evaluateHand(h13, visAfter, ctxAfter, pp, T);
++            if (!near(e->ev, ref.ev, 1e-9) ||
++                !near(e->winProb, ref.winProb, 1e-9)) {
++                allMatch = false;
++                mismatch = "tile " + std::to_string(d) + ": got " +
++                           std::to_string(e->ev) + "/" +
++                           std::to_string(e->winProb) + " want " +
++                           std::to_string(ref.ev) + "/" +
++                           std::to_string(ref.winProb);
++                break;
++            }
++        }
++        check("P1-2: every candidate evaluated with its discard "
++              "reflected (visible + ownDiscards)",
++              allMatch, mismatch);
++    }
++
++    // Targeted pin: discarding 5s from hand A + 5s leaves hand A
++    // (tenpai, waits 2s/5s/8s) -- and 5s is itself a wait, so the
++    // discard creates river furiten: the ron part must vanish and
++    // the tsumo part must use the reflected pool (94 tiles, 5s down
++    // to 2 copies: wp == 10/94 at T=1). The un-reflected reference
++    // (the pre-fix value) keeps a positive ron part and the 11/95
++    // pool, so it is strictly higher.
++    {
++        Counts hA = hand({"2p", "3p", "4p", "5p", "6p", "7p", "3s",
++                          "4s", "5s", "6s", "7s", "9s", "9s"});
++        Counts h14 = hand({"2p", "3p", "4p", "5p", "6p", "7p", "3s",
++                           "4s", "5s", "5s", "6s", "7s", "9s", "9s"});
++        EvParams rp = neutralParams(); // gamma = 1
++        rp.ronModel = true;
++        rp.tierCapsEnabled = false;
++        rp.enableShantenBack = false;
++        auto evs = evaluateDiscardsEv(h14, zero, ctx(false), rp, 1);
++        const DiscardEv* e5 = findEv(evs, tileIndex("5s"));
++        check("P1-2 fixture: 5s entry exists", e5 != nullptr);
++        Counts visAfter{};
++        visAfter[tileIndex("5s")] = 1;
++        EvContext ctxAfter = ctx(false);
++        ctxAfter.ownDiscards[tileIndex("5s")] = 1;
++        EvResult refFur = evaluateHand(hA, visAfter, ctxAfter, rp, 1);
++        EvParams off = neutralParams(); // ron off
++        EvResult refOff = evaluateHand(hA, visAfter, ctxAfter, off, 1);
++        EvResult unref = evaluateHand(hA, zero, ctx(false), rp, 1);
++        if (e5) {
++            check("P1-2: discard-5s entry == reflected evaluateHand",
++                  near(e5->ev, refFur.ev, 1e-9) &&
++                      near(e5->winProb, refFur.winProb, 1e-9),
++                  std::to_string(e5->ev) + "/" +
++                      std::to_string(e5->winProb) + " vs " +
++                      std::to_string(refFur.ev) + "/" +
++                      std::to_string(refFur.winProb));
++            check("P1-2: own discard furiten zeroes the ron part (ev)",
++                  near(e5->ev, refOff.ev, 1e-9),
++                  std::to_string(e5->ev) + " vs " +
++                      std::to_string(refOff.ev));
++            check("P1-2: reflected pool wp == 10/94",
++                  near(e5->winProb, 10.0 / 94.0, 1e-9),
++                  "got " + std::to_string(e5->winProb));
++            check("P1-2: reflected value below the un-reflected one",
++                  e5->ev < unref.ev && e5->winProb < unref.winProb,
++                  std::to_string(e5->ev) + "/" +
++                      std::to_string(e5->winProb) + " vs unref " +
++                      std::to_string(unref.ev) + "/" +
++                      std::to_string(unref.winProb));
++        }
++    }
++
+     // ---- Timing (printed, not asserted) -------------------------------
+     {
+         const EvParams defParams; // shipped defaults (gamma, ron on)

@@ -1,0 +1,489 @@
+--- a/bot/main.cpp
++++ b/bot/main.cpp
+@@ -16,7 +16,11 @@
+ //     dama EV (and our score is >= 1000); after riichi, tsumogiri only
+ //   * ron on opponents' discards whenever the hand has a yaku and is
+ //     not furiten (own-discard / riichi-pass / temporary furiten are
+-//     all tracked); no pon/chi/kan responses
++//     all tracked); the same ron test also answers the kan and
++//     nukidora windows: chankan on a kakan (situational-only wins
++//     included), kokushi-only ron on an ankan, plain ron on a
++//     nukied North, and houtei ron on the final discard; no
++//     pon/chi responses
+ //
+ // With --heuristic the bot runs the exact v0 logic instead (shanten +
+ // ukeire discards, riichi on tenpai with >= 2 winning copies left,
+@@ -24,9 +28,12 @@
+ //
+ // Wall tracking: sanma starts with 55 drawable tiles (108 total - 39
+ // dealt - 14 dead wall). Every tsumo event decrements the estimate,
+-// except a tsumo right after a kan/nukidora event, which is a rinshan
+-// draw from the dead wall and does not decrement (approximation: the
+-// flag is consumed by the next tsumo event, whoever it belongs to).
++// rinshan draws included: they are carved out of the live wall's
++// tail (the sim's drawable() shrinks on them too), so the count
++// reaches zero exactly at the haitei draw/discard. The rinshan flag
++// is consumed by the next tsumo event, whoever it belongs to (the
++// draw right after a kan/nukidora event is always that player's
++// rinshan draw).
+ 
+ #include "ev.h"
+ #include "score.h"
+@@ -88,6 +95,8 @@
+     Counts ownDiscards{};              // our discarded tile types
+     int wallLeft = 55;                 // estimated drawable tiles left
+     bool pendingRinshan = false;       // next tsumo is a dead-wall draw
++    bool lastDrawRinshan = false;      // our latest draw was a rinshan draw
++    bool lastDrawHaitei = false;       // our latest draw emptied the wall
+     bool tempFuriten = false;          // passed a winning tile, until next draw
+     bool riichiFuriten = false;        // passed a winning tile while riichi
+     bool oppRiichi[3] = {};            // opponents' riichi (pressure)
+@@ -243,7 +252,18 @@
+             ctx.chiihou = (id != oya);
+         }
+         ScoreResult r = scoreHand(closed, {}, di, ctx);
+-        if (!r.win) return false;
++        if (!r.win) {
++            // Situational-only tsumo (rinshan / haitei as the sole
++            // yaku): scoreHand cannot express situational yaku, so
++            // mirror the sim evalWin's fallback to the yaku-free
++            // decomposition fu. For this menzen-only bot the branch
++            // is defensive -- menzen tsumo already scores every
++            // closed tsumo win above -- but it keeps the bot's win
++            // test the same shape as the sim's if the bot ever
++            // holds melds.
++            if (!lastDrawRinshan && !lastDrawHaitei) return false;
++            if (fuForCompleteHand(closed, {}, di, ctx) <= 0) return false;
++        }
+         out = {{"type", "hora"}, {"actor", id}, {"target", id}, {"pai", drawn}};
+         return true;
+     }
+@@ -375,37 +395,124 @@
+ 
+     // ---- responses to others' discards ----
+ 
++    // Situational context of a ron window, mirroring the sim
++    // engine's Sit for response wins (engine/score.cpp cannot
++    // express situational yaku; the sim's evalWin adds them).
++    enum class RonSit { None, Chankan, Houtei };
++
++    // Evaluate a ron on tile type `idx` in a response window. Sets
++    // `wasRonnable` when the hand legally wins on the tile ignoring
++    // furiten: a scoreHand yaku, kokushi-only in the ankan window,
++    // or a situational-only completion (yaku-free fu) when the
++    // window carries a situational yaku. Returns true when the ron
++    // may actually be taken: ronnable and not furiten -- all three
++    // furiten kinds apply in every window, exactly as the sim's
++    // legalRon / collectChankan check them.
++    bool evalRon(int idx, RonSit sit, bool kokushiOnly, bool& wasRonnable) {
++        wasRonnable = false;
++        if ((int)hand.size() % 3 != 1) return false;
++        Counts c = counts();
++        std::vector<int> waits = winningTiles(c);
++        if (std::find(waits.begin(), waits.end(), idx) == waits.end())
++            return false;
++        ScoreContext ctx = makeScoreCtx(false);
++        ScoreResult r = scoreHand(c, {}, idx, ctx);
++        if (kokushiOnly) {
++            // Ankan window: only a kokushi yakuman may ron an
++            // ankan (rules-notes; the sim's collectChankan checks
++            // for the same kokushi yaku name).
++            if (r.win && r.yakuman > 0)
++                for (const auto& y : r.yaku)
++                    if (y.name.rfind("kokushi", 0) == 0) wasRonnable = true;
++        } else if (r.win && !r.yaku.empty()) {
++            wasRonnable = true;
++        } else if (sit != RonSit::None) {
++            // Situational yaku as the sole yaku (chankan on a
++            // kakan tile, houtei on the final discard): scoreHand
++            // rejects it; fall back to the yaku-free fu, as the
++            // sim's evalWin does.
++            wasRonnable = fuForCompleteHand(c, {}, idx, ctx) > 0;
++        }
++        return wasRonnable && !isFuriten(waits);
++    }
++
+     json actOnOthersDahaiEv(const json& ev) {
+-        if ((int)hand.size() % 3 != 1) return {{"type", "none"}};
+         std::string pai = ev.value("pai", "");
+         int idx = tileIndex(pai);
+         if (idx < 0) return {{"type", "none"}};
+-        Counts c = counts();
+-        std::vector<int> waits = winningTiles(c);
+-        if (std::find(waits.begin(), waits.end(), idx) == waits.end())
+-            return {{"type", "none"}};
+-        // The tile completes our hand by shape. Ron only with a real
+-        // yaku and no furiten.
+-        ScoreResult r = scoreHand(c, {}, idx, makeScoreCtx(false));
+-        if (r.win && !r.yaku.empty() && !isFuriten(waits)) {
++        // A discard made from the last drawable tile is the haitei
++        // discard: a ron on it carries houtei (the sim's
++        // handleResponses picks the same Sit from drawable() == 0).
++        const RonSit sit =
++            (wallLeft == 0) ? RonSit::Houtei : RonSit::None;
++        bool wasRonnable = false;
++        if (evalRon(idx, sit, false, wasRonnable)) {
+             return {{"type", "hora"},
+                     {"actor", id},
+                     {"target", ev.value("actor", -1)},
+                     {"pai", pai}};
+         }
+         // Pass furiten only when the tile was actually ronnable --
+-        // a complete hand with a yaku, declined here only because
+-        // furiten already blocked the ron. A yaku-less completion
+-        // is not a ron opportunity, so passing it sets nothing
+-        // (bug 4 / GPT P1-6; the old code set the flags on any
+-        // shape-completing pass).
+-        if (r.win && !r.yaku.empty()) {
++        // a complete hand with a yaku (the houtei-only completion
++        // included, as in the sim's legalRon), declined here only
++        // because furiten already blocked the ron. A yaku-less
++        // completion is not a ron opportunity, so passing it sets
++        // nothing (bug 4 / GPT P1-6; the old code set the flags on
++        // any shape-completing pass).
++        if (wasRonnable) {
+             if (riichi || riichiDeclared) riichiFuriten = true;
+             else tempFuriten = true;
+         }
+         return {{"type", "none"}};
+     }
+ 
++    // Ron window on an opponent's kan: a kakan may be ronned by
++    // any winning hand (chankan; the situational-only case is
++    // included via evalRon), an ankan only by kokushi. Passing
++    // sets no furiten here -- the sim engine notes pass furiten
++    // only on dahai windows. The v0 heuristic bot never used these
++    // windows and stays frozen.
++    json actOnKanRon(const json& ev, bool kakan) {
++        if (!useEv) return {{"type", "none"}};
++        std::string pai;
++        if (kakan) {
++            pai = ev.value("pai", "");
++        } else if (ev.contains("consumed") && ev["consumed"].is_array() &&
++                   !ev["consumed"].empty() &&
++                   ev["consumed"][0].is_string()) {
++            pai = ev["consumed"][0].get<std::string>();
++        }
++        int idx = tileIndex(pai);
++        if (idx < 0) return {{"type", "none"}};
++        bool wasRonnable = false;
++        if (evalRon(idx, kakan ? RonSit::Chankan : RonSit::None,
++                    /*kokushiOnly=*/!kakan, wasRonnable)) {
++            return {{"type", "hora"},
++                    {"actor", id},
++                    {"target", ev.value("actor", -1)},
++                    {"pai", pai}};
++        }
++        return {{"type", "none"}};
++    }
++
++    // Ron window on an opponent's nukied North: a plain ron, no
++    // chankan yaku (rules-notes 2026-12-06). Ippatsu for a riichi
++    // player in whose ippatsu turn the North was nukied is part of
++    // the referee's scoring (the sim likewise evaluates the window
++    // before clearing ippatsu); the win itself already stands on
++    // the hand's own yaku. No pass furiten (sim parity).
++    json actOnNukiRon(const json& ev) {
++        if (!useEv) return {{"type", "none"}};
++        bool wasRonnable = false;
++        if (evalRon(kNorth, RonSit::None, false, wasRonnable)) {
++            return {{"type", "hora"},
++                    {"actor", id},
++                    {"target", ev.value("actor", -1)},
++                    {"pai", "N"}};
++        }
++        return {{"type", "none"}};
++    }
++
+     json actOnOthersDahaiHeuristic(const json& ev) {
+         if (riichi) {
+             std::string pai = ev.value("pai", "");
+@@ -456,6 +563,7 @@
+             ownDiscards.fill(0);
+             wallLeft = 55;
+             pendingRinshan = false;
++            lastDrawRinshan = lastDrawHaitei = false;
+             tempFuriten = riichiFuriten = false;
+             for (int p = 0; p < 3; ++p) oppRiichi[p] = false, oppMelds[p] = 0;
+             ownDahaiCount = ownDrawCount = 0;
+@@ -473,12 +581,21 @@
+                 for (const auto& t : tehai[id]) hand.push_back(t.get<std::string>());
+             }
+         } else if (type == "tsumo") {
+-            if (pendingRinshan) pendingRinshan = false;
+-            else if (wallLeft > 0) wallLeft--;
++            // Every draw consumes the shared wall pool: rinshan
++            // draws are carved out of the live wall's tail (the
++            // sim's drawable() shrinks on them too), so they
++            // decrement wallLeft as well -- otherwise the
++            // haitei/houtei boundary drifts one tile per kan or
++            // nukidora (GPT P1-7, bot side).
++            const bool wasRinshan = pendingRinshan;
++            pendingRinshan = false;
++            if (wallLeft > 0) wallLeft--;
+             if (actor == id) {
+                 drawn = ev.value("pai", "");
+                 hand.push_back(drawn);
+                 ownDrawCount++;
++                lastDrawRinshan = wasRinshan;
++                lastDrawHaitei = !wasRinshan && wallLeft == 0;
+                 tempFuriten = false; // temporary furiten ends at our draw
+             }
+         } else if (type == "dahai") {
+@@ -547,6 +664,9 @@
+         if (type == "tsumo" && actor == id) return actOnTsumo();
+         if (type == "reach" && actor == id && pendingReach) return actOnReachFollowUp();
+         if (type == "dahai" && actor != id) return actOnOthersDahai(last);
++        if (type == "kakan" && actor != id) return actOnKanRon(last, true);
++        if (type == "ankan" && actor != id) return actOnKanRon(last, false);
++        if (type == "nukidora" && actor != id) return actOnNukiRon(last);
+         return {{"type", "none"}};
+     }
+ };
+--- a/scripts/bot_test.py
++++ b/scripts/bot_test.py
+@@ -21,6 +21,19 @@
+  10. pass furiten: a yakuless tenpai pass (a wait tile the bot
+      cannot legally ron) must NOT set furiten -- a later discard
+      of the yaku-giving wait is ronned
++ 11. chankan: a kakan of a wait tile is ronned (yakuhai shanpon)
++ 12. chankan as the sole yaku: a yakuless shape completing on a
++     kakan tile is ronned (situational-only win)
++ 13. ankan ron: kokushi ron on an opponent's ankan fires; a
++     non-kokushi hand must NOT ron an ankan
++ 14. nukidora ron: ron on an opponent's nukied North fires
++     (kokushi wait and yakuhai tanki wait; plain ron, no chankan)
++ 15. houtei: a yakuless shape is ronned on the final discard
++     (wall exhausted); the same discard mid-kyoku is passed
++ 16. furiten control in a response window: a hand furiten on its
++     own discard passes a chankan it could otherwise ron
++ 17. rinshan draw: after its own nukidora, the rinshan draw
++     completing the hand is taken (tsumo win on a rinshan draw)
+ """
+ import json
+ import subprocess
+@@ -271,6 +284,211 @@
+           and replies[3].get("pai") == "F", str(replies[3]))
+ 
+ 
++def scenario_chankan_ron():
++    # Bug 6 (GPT P1-9): respond() never routed kakan events, so
++    # even a plain yakuhai ron on a kakan was dropped. Shanpon
++    # tenpai (same hand as scenario 10): ron on F is yakuhai.
++    tehai = ["3p", "4p", "5p", "6p", "7p", "8p", "2s",
++             "3s", "4s", "F", "F", "9m", "9m"]
++    lines = [
++        start_game(),
++        start_kyoku(tehai, oya=1),
++        ev({"type": "kakan", "actor": 1, "pai": "F",
++            "consumed": ["F", "F", "F", "F"]}),
++    ]
++    replies = run_bot(lines)
++    r = replies[2]
++    check("11 chankan ron fires on kakan",
++          r.get("type") == "hora" and r.get("target") == 1
++          and r.get("pai") == "F", str(r))
++
++
++def scenario_chankan_only_ron():
++    # Chankan as the SOLE yaku: 111p 345p 678p 234s + 5s tanki has
++    # no yaku on a plain ron; on a kakan tile the chankan han is
++    # the win (sim evalWin: fuForCompleteHand path).
++    tehai = ["1p", "1p", "1p", "3p", "4p", "5p", "6p",
++             "7p", "8p", "2s", "3s", "4s", "5s"]
++    lines = [
++        start_game(),
++        start_kyoku(tehai, oya=1),
++        ev({"type": "kakan", "actor": 2, "pai": "5s",
++            "consumed": ["5s", "5s", "5s", "5s"]}),
++    ]
++    replies = run_bot(lines)
++    r = replies[2]
++    check("12 chankan-only ron fires",
++          r.get("type") == "hora" and r.get("target") == 2
++          and r.get("pai") == "5s", str(r))
++
++
++def scenario_ankan_kokushi_ron():
++    # Only kokushi may ron an ankan (rules-notes; sim
++    # collectChankan). Kokushi tenpai waiting on C.
++    kokushi = ["1m", "9m", "1p", "9p", "1s", "9s", "E",
++               "S", "W", "N", "P", "F", "F"]  # waits C
++    lines = [
++        start_game(),
++        start_kyoku(kokushi, oya=1),
++        ev({"type": "ankan", "actor": 1,
++            "consumed": ["C", "C", "C", "C"]}),
++    ]
++    replies = run_bot(lines)
++    r = replies[2]
++    check("13 kokushi ron on ankan fires",
++          r.get("type") == "hora" and r.get("target") == 1
++          and r.get("pai") == "C", str(r))
++
++    # Negative: a normal tenpai must NOT ron an ankan, even on its
++    # wait tile (ankan is ron-proof except for kokushi).
++    lines = [
++        start_game(),
++        start_kyoku(PINFU, oya=0),
++        ev({"type": "ankan", "actor": 1,
++            "consumed": ["8s", "8s", "8s", "8s"]}),
++    ]
++    replies = run_bot(lines)
++    check("13 non-kokushi hand passes ankan",
++          replies[2].get("type") == "none", str(replies[2]))
++
++
++def scenario_nukidora_ron():
++    # Ron on a nukied North is a plain ron (no chankan yaku;
++    # rules-notes 2026-12-06). Kokushi tenpai waiting on N.
++    kokushi = ["1m", "9m", "1p", "9p", "1s", "9s", "E",
++               "S", "W", "P", "F", "C", "C"]  # waits N
++    lines = [
++        start_game(),
++        start_kyoku(kokushi, oya=1),
++        ev({"type": "nukidora", "actor": 2, "pai": "N"}),
++    ]
++    replies = run_bot(lines)
++    r = replies[2]
++    check("14 kokushi ron on nukied North fires",
++          r.get("type") == "hora" and r.get("target") == 2
++          and r.get("pai") == "N", str(r))
++
++    # Normal hand: yakuhai tanki wait on N.
++    tehai = ["2p", "3p", "4p", "3p", "4p", "5p", "6s",
++             "7s", "8s", "F", "F", "F", "N"]  # waits N (yakuhai)
++    lines = [
++        start_game(),
++        start_kyoku(tehai, oya=1),
++        ev({"type": "nukidora", "actor": 1, "pai": "N"}),
++    ]
++    replies = run_bot(lines)
++    r = replies[2]
++    check("14 yakuhai tanki ron on nukied North fires",
++          r.get("type") == "hora" and r.get("target") == 1
++          and r.get("pai") == "N", str(r))
++
++
++def _houtei_stream(final_discard):
++    """Drive the bot's wall estimate to the last draw, then have
++    seat 1 discard `final_discard`. The bot holds a yakuless
++    tenpai (111p 345p 678p 234s + 5s tanki; ron on 5s has no yaku)
++    and a 500 score so it never declares riichi. Opponents discard
++    W throughout; the bot tsumogiris its drawn C (the echo lines
++    below fix its state regardless of its chosen reply)."""
++    tehai = ["1p", "1p", "1p", "3p", "4p", "5p", "6p",
++             "7p", "8p", "2s", "3s", "4s", "5s"]  # waits 5s only
++    lines = [start_game(),
++             ev({"type": "start_kyoku", "bakaze": "E", "kyoku": 1,
++                 "honba": 0, "kyotaku": 0, "oya": 1,
++                 "scores": [500, 35000, 35000], "dora_marker": "9m",
++                 "tehai": [tehai, ["?"] * 13, ["?"] * 13]})]
++    # 55 draws total (wallLeft 55 -> 0); turn i is actor (1+i)%3,
++    # so the 55th draw (i=54) belongs to seat 1.
++    for i in range(55):
++        actor = (1 + i) % 3
++        if actor == 0:
++            lines.append(ev({"type": "tsumo", "actor": 0, "pai": "C"}))
++            lines.append(ev({"type": "dahai", "actor": 0, "pai": "C",
++                             "tsumogiri": True}))
++        else:
++            lines.append(ev({"type": "tsumo", "actor": actor, "pai": "?"}))
++            pai = final_discard if i == 54 else "W"
++            lines.append(ev({"type": "dahai", "actor": actor, "pai": pai,
++                             "tsumogiri": True}))
++    return lines
++
++
++def scenario_houtei_ron():
++    # The final discard (wall exhausted) of the bot's wait: houtei
++    # is the sole yaku, so the ron must fire.
++    replies = run_bot(_houtei_stream("5s"))
++    r = replies[-1]
++    check("15 houtei ron on the final discard fires",
++          r.get("type") == "hora" and r.get("target") == 1
++          and r.get("pai") == "5s", str(r))
++
++    # Control: the same yakuless completion discarded mid-kyoku
++    # (wall far from empty) is NOT a win and must be passed.
++    tehai = ["1p", "1p", "1p", "3p", "4p", "5p", "6p",
++             "7p", "8p", "2s", "3s", "4s", "5s"]
++    lines = [
++        start_game(),
++        start_kyoku(tehai, oya=1),
++        ev({"type": "dahai", "actor": 1, "pai": "5s",
++            "tsumogiri": False}),
++    ]
++    replies = run_bot(lines)
++    check("15 control: yakuless discard mid-kyoku passed",
++          replies[2].get("type") == "none", str(replies[2]))
++
++
++def scenario_window_furiten_control():
++    # Negative control (bug 6): furiten stays in force inside the
++    # new windows. The bot is steered (event echoes fix its state;
++    # intermediate replies are not asserted) into a shanpon tenpai
++    # whose F wait is in its own pond, then seat 1 kakans F: the
++    # chankan ron must be refused.
++    tehai = ["3p", "4p", "5p", "6p", "7p", "8p", "2s",
++             "3s", "4s", "F", "F", "F", "9m"]  # 1-shanten, FFF+9m
++    lines = [
++        start_game(),
++        ev({"type": "start_kyoku", "bakaze": "E", "kyoku": 1,
++            "honba": 0, "kyotaku": 0, "oya": 1,
++            "scores": [500, 35000, 35000], "dora_marker": "9m",
++            "tehai": [tehai, ["?"] * 13, ["?"] * 13]}),
++        ev({"type": "tsumo", "actor": 0, "pai": "E"}),
++        ev({"type": "dahai", "actor": 0, "pai": "F",
++            "tsumogiri": False}),  # F enters the bot's pond
++        ev({"type": "tsumo", "actor": 0, "pai": "9m"}),
++        ev({"type": "dahai", "actor": 0, "pai": "E",
++            "tsumogiri": False}),  # tenpai: shanpon F/9m, F furiten
++        ev({"type": "kakan", "actor": 1, "pai": "F",
++            "consumed": ["F", "F", "F", "F"]}),
++    ]
++    replies = run_bot(lines)
++    check("16 furiten: chankan on own-discard wait refused",
++          replies[-1].get("type") == "none", str(replies[-1]))
++
++
++def scenario_rinshan_draw_win():
++    # Characterization: the draw after the bot's own nukidora is a
++    # rinshan draw; a hand completed by it must be taken. (For
++    # this menzen-only bot the win also carries menzen tsumo, so
++    # the rinshan-only fu path is defensive; what is pinned here
++    # is that the post-nuki draw is treated as a live win check.)
++    tehai = ["1p", "1p", "1p", "3p", "4p", "5p", "6p",
++             "7p", "8p", "2s", "3s", "4s", "N"]  # 1-shanten + N
++    lines = [
++        start_game(),
++        start_kyoku(tehai, oya=1),
++        ev({"type": "tsumo", "actor": 0, "pai": "5s"}),
++        ev({"type": "nukidora", "actor": 0, "pai": "N"}),
++        ev({"type": "tsumo", "actor": 0, "pai": "5s"}),  # rinshan
++    ]
++    replies = run_bot(lines)
++    check("17 bot nukies the floating North",
++          replies[2].get("type") == "nukidora", str(replies[2]))
++    r = replies[4]
++    check("17 rinshan draw win fires",
++          r.get("type") == "hora" and r.get("target") == 0
++          and r.get("pai") == "5s", str(r))
++
++
+ def scenario_tsumo_hora():
+     lines = [
+         start_game(),
+@@ -362,5 +580,12 @@
+     scenario_pon_visible_count()
+     scenario_nuki_guard()
+     scenario_pass_furiten_yakuless()
++    scenario_chankan_ron()
++    scenario_chankan_only_ron()
++    scenario_ankan_kokushi_ron()
++    scenario_nukidora_ron()
++    scenario_houtei_ron()
++    scenario_window_furiten_control()
++    scenario_rinshan_draw_win()
+     print(f"bot_test: {PASS} passed, {FAIL} failed")
+     sys.exit(1 if FAIL else 0)

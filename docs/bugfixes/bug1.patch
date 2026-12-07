@@ -1,0 +1,130 @@
+--- a/engine/ev.cpp
++++ b/engine/ev.cpp
+@@ -667,11 +667,23 @@
+             // round after our draw. Accumulated raw, capped in
+             // total, and combined with the tsumo part by the
+             // callers, conditioned on our own draw not winning
+-            // first, so nothing double-counts. A winning tile we
+-            // have discarded ourselves is furiten for ron: its ron
+-            // part is skipped (the global ctx_.furiten -- temporary
+-            // / riichi furiten -- suppresses the whole ron part).
+-            const bool ronOn = params_.ronModel && !ctx_.furiten;
++            // first, so nothing double-counts. River furiten: if
++            // any tile that completes this hand is among our own
++            // discards, ron is blocked on EVERY wait, so the whole
++            // ron part is suppressed (audit 2026-12-08, P1-1; the
++            // global ctx_.furiten -- temporary / riichi furiten --
++            // suppresses it the same way). The tsumo part is
++            // unaffected. This mirrors the simulator's furiten()
++            // definition (shape waits vs own discard history).
++            bool riverFuriten = false;
++            for (int t = 0; t < kTileTypes && !riverFuriten; ++t) {
++                if (ctx_.ownDiscards[t] <= 0) continue;
++                Counts h14 = hand;
++                h14[t]++;
++                if (shantenOf(h14) == -1) riverFuriten = true;
++            }
++            const bool ronOn =
++                params_.ronModel && !ctx_.furiten && !riverFuriten;
+             const double alpha = ctx_.riichi ? params_.ronAlphaRiichi
+                                               : params_.ronAlpha;
+             double rawARon = 0.0, rawQRon = 0.0;
+@@ -686,7 +698,7 @@
+                     out.aT += p * sc;
+                     out.qT += p;
+                 }
+-                if (ronOn && ctx_.ownDiscards[t] <= 0) {
++                if (ronOn) {
+                     double scr = winScoreRon(hand, t);
+                     if (scr >= 0) {
+                         const double pr =
+--- a/engine/ev.h
++++ b/engine/ev.h
+@@ -120,10 +120,12 @@
+     // This flag covers temporary / riichi furiten, which block ron
+     // on every wait.
+     bool furiten = false;
+-    // Our own discards so far, by tile type. A winning tile among
+-    // them is furiten for ron only: the win aggregate skips the
+-    // ron part for such tiles individually (other waits still get
+-    // their ron part; the tsumo part is unaffected everywhere).
++    // Our own discards so far, by tile type. If a tile that
++    // completes the evaluated hand is among them, we are in river
++    // furiten: ron is blocked on every wait, so the win aggregate
++    // suppresses the whole ron part (the tsumo part is unaffected
++    // everywhere). Corrected from a per-tile skip in audit
++    // 2026-12-08, P1-1.
+     Counts ownDiscards{};
+     // An opponent has declared riichi or has >= 2 open melds:
+     // selects EvParams::gammaPressure over EvParams::gamma.
+--- a/tests/test_ev.cpp
++++ b/tests/test_ev.cpp
+@@ -636,11 +636,16 @@
+         }
+     }
+ 
+-    // ---- Per-tile furiten via EvContext::ownDiscards --------------
+-    // Hand A again (waits 2s/5s/8s). A wait tile in our own
+-    // discards loses only its ron part; all waits discarded == ron
+-    // off. T=1 keeps the hand on the closed form (no sideways
+-    // swaps), so the equalities are exact.
++    // ---- River furiten via EvContext::ownDiscards (P1-1) -------
++    // Real rule: if ANY wait tile is among our own discards, ron
++    // is blocked on EVERY wait (river furiten). So a single
++    // furiten wait makes the whole ron part vanish and the value
++    // equals the ron-off value exactly, while the tsumo part is
++    // unaffected. (This block previously encoded the wrong
++    // per-tile rule -- only the discarded wait's ron part was
++    // skipped; audit 2026-12-08, finding P1-1.) Hand A again
++    // (waits 2s/5s/8s). T=1 keeps the hand on the closed form (no
++    // sideways swaps), so the equalities are exact.
+     {
+         Counts hA = hand({"2p", "3p", "4p", "5p", "6p", "7p", "3s", "4s",
+                           "5s", "6s", "7s", "9s", "9s"});
+@@ -657,16 +662,22 @@
+         EvResult vBoth = evaluateHand(hA, zero, c2, rp, 1);
+         EvParams off = neutralParams(); // ron off
+         EvResult vOff = evaluateHand(hA, zero, ctx(false), off, 1);
+-        check("ownDiscards: one furiten wait lowers ev",
+-              vNone.ev > vOne.ev && vOne.ev > vBoth.ev,
+-              std::to_string(vNone.ev) + " / " + std::to_string(vOne.ev) +
+-                  " / " + std::to_string(vBoth.ev));
+-        check("ownDiscards: one furiten wait lowers wp",
+-              vNone.winProb > vOne.winProb &&
+-                  vOne.winProb > vBoth.winProb,
+-              std::to_string(vNone.winProb) + " / " +
+-                  std::to_string(vOne.winProb) + " / " +
+-                  std::to_string(vBoth.winProb));
++        check("ownDiscards regression P1-1: ron part positive with no "
++              "furiten wait (control)",
++              vNone.ev > vOff.ev && vNone.winProb > vOff.winProb,
++              std::to_string(vNone.ev) + " / " +
++                  std::to_string(vNone.winProb) + " vs off " +
++                  std::to_string(vOff.ev) + " / " +
++                  std::to_string(vOff.winProb));
++        check("ownDiscards regression P1-1: one furiten wait zeroes the "
++              "whole ron part (ev)",
++              near(vOne.ev, vOff.ev, 1e-9),
++              std::to_string(vOne.ev) + " vs " + std::to_string(vOff.ev));
++        check("ownDiscards regression P1-1: one furiten wait zeroes the "
++              "whole ron part (wp)",
++              near(vOne.winProb, vOff.winProb, 1e-9),
++              std::to_string(vOne.winProb) + " vs " +
++                  std::to_string(vOff.winProb));
+         check("ownDiscards: all waits furiten == ron off (ev)",
+               near(vBoth.ev, vOff.ev, 1e-9),
+               std::to_string(vBoth.ev) + " vs " + std::to_string(vOff.ev));
+--- a/README.md
++++ b/README.md
+@@ -115,8 +115,9 @@
+   一律に縮小。ロンは「自分のツモで和了しなかった場合」に条件
+   付ける（q = qツモ + (1−qツモ)×qロン）ので二重計上はない。
+   フリテン（`EvContext::furiten`）ではロン分は消える。さらに
+-  自分の捨て牌にある待ち牌は牌ごとにロン分だけが消える
+-  （`EvContext::ownDiscards`、ツモ分は不変）。聴牌の横ばい
++  待ち牌が1種でも自分の捨て牌にあれば河フリテンとなり、全ての
++  待ちでロン分が消える（`EvContext::ownDiscards`、ツモ分は不変。
++  2026-12-08 監査 P1-1 で牌ごとの除外から訂正）。聴牌の横ばい
+   展開でも、各巡のロン分は打牌後の手（残る場合も組み替え先も）
+   の集計から取るので、閉形式と一貫する（監査 2026-12-06 で
+   展開側のロン欠落を修正）。DP の状態はツモのみのままで、

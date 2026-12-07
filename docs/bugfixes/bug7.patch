@@ -1,0 +1,152 @@
+--- a/sim/players.h
++++ b/sim/players.h
+@@ -32,6 +32,12 @@
+ EvProfile evLiveProfile(); // shipped bot v1 defaults
+ EvProfile evSimProfile();  // tier caps 8/5 + high-shanten bypass
+ 
++// EV horizon for a draw decision: how many of the acting player's
++// own draws remain, derived from View::drawable (live-wall tiles
++// left after this draw). Exposed for the regression test in
++// tests/test_sim_engine.cpp (group S).
++int evTurnsAhead(const View& v);
++
+ class EvPlayer : public Player {
+ public:
+     explicit EvPlayer(EvProfile profile) : profile_(std::move(profile)) {}
+--- a/sim/players.cpp
++++ b/sim/players.cpp
+@@ -316,11 +316,6 @@
+     return c;
+ }
+ 
+-int turnsAhead(const View& v) {
+-    const int t = (v.drawable + 2) / 3;
+-    return std::max(1, std::min(12, t));
+-}
+-
+ std::vector<int> handTypes(const View& v) {
+     const Counts c = countsOf(v.hand);
+     std::vector<int> types;
+@@ -331,6 +326,21 @@
+ 
+ } // namespace
+ 
++int evTurnsAhead(const View& v) {
++    // Own draws remaining after this discard: two opponent draws
++    // intervene between own draws, so own draws sit at positions
++    // 3, 6, 9, ... of the remaining wall -- exactly drawable / 3
++    // (floor). The old ceiling form (drawable + 2) / 3 overcounted
++    // by one whenever drawable % 3 != 0, worst at the endgame
++    // (drawable 4-5 claimed 2 own draws where only 1 exists;
++    // bug 7 / GPT P1-7). The [1, 12] clamp is a documented
++    // approximation, not part of the conversion: the DP memo key
++    // requires turns >= 1 (at drawable <= 2 the true count is 0),
++    // and 12 caps the DP horizon.
++    const int t = v.drawable / 3;
++    return std::max(1, std::min(12, t));
++}
++
+ Action EvPlayer::onDraw(const View& v) {
+     if (!v.hasDrawn) return postPonDiscard(v); // unreachable: we never pon
+     if (tsumoWin(v)) {
+@@ -352,7 +362,7 @@
+     }
+     if (profile_.bypassHighShanten && shantenFastGated(c) >= 3)
+         return heuristicDiscard(v);
+-    const int turns = turnsAhead(v);
++    const int turns = evTurnsAhead(v);
+     const EvParams& params = profile_.params;
+     const EvContext ectx = makeEvCtx(v);
+     const Counts visible = visibleCounts(v);
+--- a/bot/main.cpp
++++ b/bot/main.cpp
+@@ -120,7 +120,15 @@
+ 
+     // Estimated own draws still ahead after the current one.
+     int turnsAhead() const {
+-        int t = (wallLeft + 2) / 3;
++        // Same conversion as the sim's evTurnsAhead (players.cpp):
++        // wallLeft counts drawable tiles after this draw, and own
++        // draws sit at positions 3, 6, 9, ... of the remainder --
++        // exactly wallLeft / 3 (floor). The old ceiling form
++        // overcounted by one whenever wallLeft % 3 != 0 (bug 7 /
++        // GPT P1-7). The [1, 12] clamp mirrors the sim: 1 is the
++        // DP minimum horizon, 12 the horizon cap (approximation,
++        // see README).
++        int t = wallLeft / 3;
+         return std::max(1, std::min(12, t));
+     }
+ 
+--- a/tests/test_sim_engine.cpp
++++ b/tests/test_sim_engine.cpp
+@@ -3962,6 +3962,45 @@
+           foundOtherExercised && invariantOk);
+ }
+ 
++// S. EV horizon conversion (bug 7 / GPT P1-7): evTurnsAhead maps
++// the live-wall remainder (View::drawable, tiles left after this
++// draw) to the acting player's own remaining draws. Two opponent
++// draws intervene between own draws, so own draws sit at positions
++// 3, 6, 9, ... of the remainder: exactly drawable/3 (floor). The
++// old ceiling form (drawable + 2) / 3 overcounted by one whenever
++// drawable % 3 != 0 -- worst at the endgame (drawable 4-5 gave 2
++// own draws where only 1 exists). The [1, 12] clamp is pinned
++// too: 1 is the DP's minimum horizon (the ev.cpp memo key requires
++// turns >= 1), 12 the horizon cap; both are documented
++// approximations, not part of the conversion.
++static void testTurnsAheadConversion() {
++    auto turns = [](int drawable) {
++        View v;
++        v.drawable = drawable;
++        return evTurnsAhead(v);
++    };
++    check("S turns: drawable 0 -> 1 (DP minimum)", turns(0) == 1);
++    check("S turns: drawable 1 -> 1 (DP minimum)", turns(1) == 1);
++    check("S turns: drawable 2 -> 1 (DP minimum)", turns(2) == 1);
++    check("S turns: drawable 3 -> 1", turns(3) == 1);
++    check("S turns: drawable 4 -> 1 (was 2 under ceiling)",
++          turns(4) == 1);
++    check("S turns: drawable 5 -> 1 (was 2 under ceiling)",
++          turns(5) == 1);
++    check("S turns: drawable 6 -> 2", turns(6) == 2);
++    check("S turns: drawable 7 -> 2 (was 3 under ceiling)",
++          turns(7) == 2);
++    check("S turns: drawable 8 -> 2 (was 3 under ceiling)",
++          turns(8) == 2);
++    check("S turns: drawable 9 -> 3", turns(9) == 3);
++    check("S turns: drawable 34 -> 11 (was 12 under ceiling)",
++          turns(34) == 11);
++    check("S turns: drawable 35 -> 11 (was 12 under ceiling)",
++          turns(35) == 11);
++    check("S turns: drawable 36 -> 12", turns(36) == 12);
++    check("S turns: drawable 55 -> 12 (horizon cap)", turns(55) == 12);
++}
++
+ int main() {
+     // SIM_TEST_ONLY=D (etc.) runs a single scenario group; a
+     // diagnostic aid, unset in normal `make test` runs.
+@@ -4010,6 +4049,7 @@
+         testPassFuritenRiichiPermanent();
+     }
+     if (want("R")) testRiichiAnkanWaitPreserved();
++    if (want("S")) testTurnsAheadConversion();
+     std::printf("test_sim_engine: %d passed, %d failed\n", g_pass, g_fail);
+     return g_fail ? 1 : 0;
+ }
+--- a/README.md
++++ b/README.md
+@@ -180,6 +180,14 @@
+   T≦6、3向聴以上は T≦向聴数+2 の浅い DP（値ベースのまま。
+   ヒューリスティクスへの置き換えはしない）。聴牌は上限なし
+   （閉形式で安い）
++- EV ホライズンのクランプ（`evTurnsAhead` / bot の `turnsAhead`）：
++  残りツモ回数への換算そのものは床関数で正確（残り山を3で割る。
++  自分のツモは残り山の 3, 6, 9, ... 番目に来るため。2026-12-08
++  に切り上げ→床へ修正、GPT P1-7）。ただし換算結果は [1, 12] に
++  クランプする近似が残る：下限 1 は DP のメモキーが turns >= 1
++  を要求するためで、残り山 2 枚以下では本来 0 回のところを 1 回
++  と数える。上限 12 は DP ホライズンの打ち切りで、流局までなら
++  本来 18 回前後あるツモを 12 回までしか見ない
+ - ルート限定シャンテンバック（`evaluateDiscardsEv` のみ、
+   フェーズ2バッチA）：最小向聴+1 の打牌のうち、切る牌がドラ
+   でなく、（最小向聴側の最良受け入れより広い）か（七対・

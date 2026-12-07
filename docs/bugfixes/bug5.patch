@@ -1,0 +1,300 @@
+--- a/sim/engine.cpp
++++ b/sim/engine.cpp
+@@ -388,12 +388,40 @@
+                            : sanma::shantenStandardFor(
+                                  after, 4 - (int)s.melds.size()) == 0;
+             }
+-            case ActType::Ankan:
+-                // Engine restriction: no kan while riichi (Majsoul
+-                // allows a narrow wait-preserving case we do not model).
+-                // No kan at all once 4 kans exist (rinshan exhausted).
+-                return !s.riichi && totalKans < 4 && a.tileType >= 0 &&
+-                       hc[a.tileType] == 4 && drawable() > 0;
++            case ActType::Ankan: {
++                // No kan at all once 4 kans exist (rinshan
++                // exhausted).
++                if (totalKans >= 4 || a.tileType < 0 ||
++                    hc[a.tileType] != 4 || drawable() <= 0)
++                    return false;
++                if (!s.riichi) return true;
++                // Riichi (rules-notes): the kan must preserve the
++                // wait set exactly -- the same shapeWaits check as
++                // the riichi nuki below, with the kan moving four
++                // tiles into a new fixed meld (before: hand minus
++                // the drawn tile, melds unchanged; after: hand
++                // minus the four kan tiles, one more meld) -- and
++                // it must be made with the tile just drawn:
++                // okurikikan (a kan of four copies already held,
++                // declared on an unrelated draw) is prohibited.
++                // A sampling pass over ~1M tenpai shapes holding
++                // four of a kind found no case where wait
++                // preservation alone would accept an other-draw
++                // kan, so the two conditions coincide in practice;
++                // both are enforced to match the stated rule.
++                // Chiitoi / kokushi waits enter through the
++                // meldSets == 0 branch of shapeWaits (full
++                // shanten); with melds fixed, only the standard
++                // form counts -- exactly as in the nuki check.
++                if (!hasDrawn || drawn.type != a.tileType) return false;
++                Counts before = hc;
++                before[drawn.type]--;
++                Counts after = hc;
++                after[a.tileType] -= 4;
++                const int meldSets = static_cast<int>(s.melds.size());
++                return shapeWaits(before, meldSets) ==
++                       shapeWaits(after, meldSets + 1);
++            }
+             case ActType::Kakan: {
+                 if (totalKans >= 4 || drawable() <= 0 || a.tileType < 0 ||
+                     hc[a.tileType] == 0)
+--- a/tests/test_sim_engine.cpp
++++ b/tests/test_sim_engine.cpp
+@@ -55,6 +55,11 @@
+ //      route needs is not nukied -- kokushi's 13th type, a North
+ //      pair serving as the head -- while a floating North still
+ //      is. (Developer review, close-out pack section 6.)
++//   R. Riichi ankan: legal only when the wait set is preserved
++//      and the kan uses the tile just drawn (okurikikan is
++//      prohibited -- rules-notes); a wait-changing kan is
++//      rejected. The kan dora flip still waits for the player's
++//      next discard.
+ 
+ #include <algorithm>
+ #include <cstdio>
+@@ -3765,6 +3770,198 @@
+           found);
+ }
+ 
++// ------------------------------------------------------------------
++// R. Riichi ankan (P1-3): after riichi, an ankan is legal only when
++// the wait set is preserved, and only with the tile just drawn
++// (okurikikan is prohibited -- rules-notes, user-confirmed
++// 2026-12-07). The prober riichis greedily and, under riichi,
++// attempts an ankan whenever it holds four of a kind, classifying
++// each attempt exactly as the engine does (same shapeWaits
++// comparison), so the mjai log can be checked class by class: a
++// wait-preserving drawn kan must appear as an ankan event followed
++// by the rinshan draw, with the kan dora flip still deferred to
++// the player's next discard; wait-changing drawn kans and
++// other-draw (okurikikan) attempts must never appear.
++// ------------------------------------------------------------------
++
++class RiichiAnkanProber : public Player {
++public:
++    int attemptsPreservingDrawn = 0; // drawn == kan type, waits equal
++    int attemptsChangingDrawn = 0;   // drawn == kan type, waits differ
++    int attemptsOtherDraw = 0;       // drawn != kan type (okurikikan)
++    const char* name() const override { return "riichi-ankan-prober"; }
++    Action onDraw(const View& v) override {
++        const Counts c = countsOf(v.hand);
++        if (v.riichi[v.self]) {
++            if (v.hasDrawn && v.drawable > 0) {
++                for (int t = 0; t < sanma::kTileTypes; ++t) {
++                    if (c[t] != 4) continue;
++                    Counts before = c;
++                    before[v.drawn.type]--;
++                    Counts after = c;
++                    after[t] -= 4;
++                    const int meldSets =
++                        static_cast<int>(v.melds[v.self].size());
++                    const bool preserved =
++                        shapeWaits(before, meldSets) ==
++                        shapeWaits(after, meldSets + 1);
++                    if (v.drawn.type == t) {
++                        if (preserved)
++                            ++attemptsPreservingDrawn;
++                        else
++                            ++attemptsChangingDrawn;
++                    } else {
++                        ++attemptsOtherDraw;
++                    }
++                    Action a;
++                    a.type = ActType::Ankan;
++                    a.tileType = t;
++                    return a;
++                }
++            }
++            if (v.hasDrawn && flexTsumoWin(v)) {
++                Action a;
++                a.type = ActType::Tsumo;
++                return a;
++            }
++            if (v.hasDrawn) {
++                Action a; // tsumogiri (also the rinshan tile)
++                a.type = ActType::Discard;
++                a.tileType = v.drawn.type;
++                a.discardRed = v.drawn.red;
++                return a;
++            }
++            Action a; // unreachable in practice (no pon under riichi)
++            a.type = ActType::Discard;
++            a.tileType = v.hand.front().type;
++            return a;
++        }
++        if (v.hasDrawn && flexTsumoWin(v)) {
++            Action a;
++            a.type = ActType::Tsumo;
++            return a;
++        }
++        // Riichi scan (mirrors FlexPlayer): a discard that leaves
++        // a menzen tenpai.
++        if (v.hasDrawn && v.menzen() && v.nuki[v.self] == 0 &&
++            v.scores[v.self] >= 1000 && v.drawable >= 3) {
++            for (int t = 0; t < sanma::kTileTypes; ++t) {
++                if (c[t] == 0) continue;
++                Counts after = c;
++                after[t]--;
++                if (sanma::shantenFast(after) != 0) continue;
++                Action a;
++                a.type = ActType::Riichi;
++                a.tileType = t;
++                for (const auto& pt : v.hand)
++                    if (pt.type == t && pt.red) a.discardRed = true;
++                return a;
++            }
++        }
++        Action a;
++        a.type = ActType::Discard;
++        a.tileType = greedyDiscardType(v);
++        for (const auto& pt : v.hand)
++            if (pt.type == a.tileType && pt.red) {
++                a.discardRed = true;
++                break;
++            }
++        return a;
++    }
++    Action onDiscard(const View&, int, PhysTile, bool) override {
++        return {};
++    }
++    Action onKan(const View&, int, KanWindow, int) override { return {}; }
++    Action onNuki(const View&, int) override { return {}; }
++};
++
++static void testRiichiAnkanWaitPreserved() {
++    bool foundAccept = false;  // wait-preserving drawn kan accepted
++    bool acceptFlowOk = false; // rinshan follows; dora flip deferred
++    bool foundRejectChanging = false;
++    bool foundOtherExercised = false; // okurikikan attempts happened
++    bool invariantOk = true; // no post-riichi ankan ever used a tile
++                             // other than the one just drawn
++    for (uint64_t seed = 1; seed <= 6000 &&
++         !(foundAccept && acceptFlowOk && foundRejectChanging &&
++           foundOtherExercised);
++         ++seed) {
++        RiichiAnkanProber prober;
++        TsumogiriPlayer t1, t2;
++        const int pSeat = static_cast<int>(seed % 3);
++        std::array<Player*, 3> lu{};
++        int ti = 0;
++        for (int s = 0; s < 3; ++s)
++            lu[s] = (s == pSeat) ? static_cast<Player*>(&prober)
++                                 : static_cast<Player*>(ti++ == 0 ? &t1
++                                                                  : &t2);
++        std::ostringstream log;
++        EngineOptions opt;
++        opt.log = &log;
++        playHanchan(lu, seed * 104729 + 37, opt);
++        bool riichiSeen = false;
++        int lastDrawType = -1;
++        bool ankanHere = false;
++        // Kan flow tracking within a kyoku: 0 idle, 1 ankan seen
++        // (rinshan draw due), 2 rinshan seen (dahai due). A "dora"
++        // event while the phase is 1 or 2 means the kan dora flip
++        // leaked before the player's next discard.
++        int kanPhase = 0;
++        bool doraEarly = false;
++        bool flowOkHere = false;
++        for (const auto& e : parseLog(log.str())) {
++            const std::string ty = e.value("type", "");
++            const int actor = e.value("actor", -1);
++            if (ty == "start_kyoku") {
++                riichiSeen = false;
++                lastDrawType = -1;
++                kanPhase = 0;
++            }
++            if (ty == "reach" && actor == pSeat) riichiSeen = true;
++            if (ty == "tsumo" && actor == pSeat) {
++                bool red = false;
++                lastDrawType = typeFromName(e.value("pai", ""), red);
++                if (kanPhase == 1) kanPhase = 2;
++            }
++            if (ty == "dora" && kanPhase > 0) doraEarly = true;
++            if (ty == "hora" && kanPhase > 0) kanPhase = 0;
++            if (ty == "dahai" && actor == pSeat && kanPhase == 2) {
++                kanPhase = 0;
++                if (!doraEarly) flowOkHere = true;
++            }
++            if (ty == "ankan" && actor == pSeat && riichiSeen) {
++                ankanHere = true;
++                int kanType = -1;
++                if (e.contains("consumed") && e["consumed"].is_array() &&
++                    !e["consumed"].empty()) {
++                    bool red = false;
++                    kanType = typeFromName(
++                        e["consumed"][0].get<std::string>(), red);
++                }
++                if (kanType != lastDrawType) invariantOk = false;
++                kanPhase = 1;
++                doraEarly = false;
++            }
++        }
++        if (ankanHere && prober.attemptsPreservingDrawn > 0)
++            foundAccept = true;
++        if (flowOkHere) acceptFlowOk = true;
++        if (prober.attemptsChangingDrawn > 0 &&
++            prober.attemptsPreservingDrawn == 0 && !ankanHere)
++            foundRejectChanging = true;
++        if (prober.attemptsOtherDraw > 0) foundOtherExercised = true;
++    }
++    check("R riichi ankan with preserved waits accepted", foundAccept);
++    check("R accepted riichi ankan: rinshan draw follows and the "
++          "kan dora flip waits for the next discard",
++          acceptFlowOk);
++    check("R riichi ankan that changes the waits rejected",
++          foundRejectChanging);
++    check("R okurikikan under riichi rejected (kan must use the "
++          "drawn tile)",
++          foundOtherExercised && invariantOk);
++}
++
+ int main() {
+     // SIM_TEST_ONLY=D (etc.) runs a single scenario group; a
+     // diagnostic aid, unset in normal `make test` runs.
+@@ -3812,6 +4009,7 @@
+         testPassFuritenGenuineTemp();
+         testPassFuritenRiichiPermanent();
+     }
++    if (want("R")) testRiichiAnkanWaitPreserved();
+     std::printf("test_sim_engine: %d passed, %d failed\n", g_pass, g_fail);
+     return g_fail ? 1 : 0;
+ }
+--- a/README.md
++++ b/README.md
+@@ -380,8 +380,10 @@
+ - 食い替え（ポン直後にポンした牌そのものを切る）は禁止として
+   エンジンで強制する（プレイヤーには View の `ponCalledType` で
+   通知され、組み込みプレイヤーはその牌を避けて切る）。
+-- 立直中の槓は全面禁止（雀魂の「待ちが変わらない暗槓のみ可」は
+-  未モデル化）。
++- 立直中の暗槓は、待ちが変わらず、かつツモ牌自体が4枚目になる
++  場合のみ可（送り槓は禁止。rules-notes.md の確定ルール通り、
++  北抜きと同じ待ち不変チェックで判定）。立直中の加槓は、立直手が
++  門前でポン副露を持ち得ないため到達不能として扱う。
+ - 流局時の聴牌判定は形聴ベース（副露は固定として、閉じた部分の
+   向聴で判定する。ポン・槓の副露を手牌に混ぜて数えると副露が
+   分割され、完成していない手を完成と誤判定するため、その方式は
+--- a/docs/status-2026-12-07.md
++++ b/docs/status-2026-12-07.md
+@@ -170,3 +170,12 @@
+ - 対応：監査パック（フェーズ3締め）第6節に所見と修正候補を記入済み。修正バッチ（北抜きガード・七対子過剰コミット抑制・七対子時ドラ評価）は深夜バッチで実施。
+ - 開発者の総合評価（2026-12-08）：牌効率のクオリティは「少し下手な雀傑くらい」の精度。人間が踏まないタイプのミスはあるが、土台の牌効率は実用域という評価。
+ - 外部監査の帰属訂正（2026-12-08 本人指摘）：フェーズ3締め回答は、ファイル名に日付入りの長文コード監査（47KB）がGPT、もう一方（21KB）がGemini。今回は両者にzipを渡したため、GPTもコード実読の深い監査を返した（従来の「Gemini=コード／GPT=設計」の分担はzip配布時は崩れる）。
++
++## バグ5修正（2026-12-08、GPT P1-3：立直後暗槓の全面禁止を解除）
++- 機序：sim/engine.cpp の ActType::Ankan 合法判定が `!s.riichi` を要求し、待ち不変の合法ケースまで全面禁止だった（コード内コメントで自認済みの制限）。北抜きには待ち不変チェックがあるのに暗槓には無い非対称。
++- 修正：立直中の暗槓は「待ち集合が不変」かつ「ツモ牌自体が4枚目」の場合のみ合法化。前者は北抜きと同じ shapeWaits 比較を再利用（before=手牌−ツモ牌／melds不変、after=手牌−槓4枚／melds+1。チートイ・国士の待ちは melds=0 の全向聴分岐で入る）。後者は rules-notes の送り槓禁止（わたげ確定）に対応。両条件の関係は実測で検証：四枚持ち聴牌形 約100万通りのツモ候補で、待ち不変だけでは送り槓形は一度も受理されず、両条件は実質一致（コードには両方を明記）。
++- bot側の調査：mjai bot は立直の有無によらず暗槓自体を宣言しない設計（ヘッダ明記「no pon/chi/kan responses」、立直後はツモ切りのみ）のため、立直限定の全面禁止は存在せず bot の変更なし。sim の EvPlayer／HeuristicPlayer も立直後はツモ切り方針で、エンジン合法化と方針は独立。
++- 一発への干渉：completeKan→noteKanCompleted の clearAllIppatsu() が既存の槓全般の経路で処理済み（立直暗槓も同一経路）。槓ドラは従来通り次の打牌後にめくられる（pendingKanDora）。
++- テスト：シナリオグループRを新設（4件）。修正前は受理系2件が正しくFAIL、拒否系2件はPASS（空虚）。修正後は全PASS——受理（嶺上ツモが続き、槓ドラめくりが次の打牌まで遅延することまでログで検証）、待ち変化の拒否、送り槓の拒否。
++- ゲート：クリーンビルド（-Wall 警告なし）、make test 全パス（shanten 76 / score 96 / ev 82 / sim 60）、bot_test 22/22、fuzz 2シード各約1000局 violations=0・fallbacks=0。
++- 差分：~/workspace/sanma-ai-fixes/bug5.patch（原本は bug5-orig/）。変更ファイル：sim/engine.cpp、tests/test_sim_engine.cpp、README.md（エンジン側の制限記載を実態に更新。bot側の「立直後はツモ切りのみ」は bot の記述として現行も正しいため不変）。
