@@ -346,18 +346,18 @@ int nextDoraTile(int ind) {
     return 31 + (ind - 31 + 1) % 3;               // P->F->C->P
 }
 
-// ukeireTotal() equivalent via shantenFast (identical results on
-// 13-tile hands; the engine version is DFS-bound): total copies of
-// tiles whose draw lowers the hand's shanten (for a tenpai hand,
-// its winning tiles).
+// ukeireTotal() equivalent via the gated fast shanten (identical
+// results on 13-tile hands; the engine version is DFS-bound): total
+// copies of tiles whose draw lowers the hand's gated shanten (for a
+// tenpai hand, its winning tiles).
 int ukeireFastImpl(const Counts& c) {
-    const int base = shantenFast(c);
+    const int base = shantenFastGated(c);
     int total = 0;
     Counts w = c;
     for (int t = 0; t < kTileTypes; ++t) {
         if (w[t] >= 4) continue;
         w[t]++;
-        if (shantenFast(w) < base) total += 4 - c[t];
+        if (shantenFastGated(w) < base) total += 4 - c[t];
         w[t]--;
     }
     return total;
@@ -425,7 +425,7 @@ public:
     void fillStats(EvStats& st) const { memo_.fillStats(st); }
 
 private:
-    int shantenOf(const Counts& c) { return shantenFast(c); }
+    int shantenOf(const Counts& c) { return shantenFastGated(c); }
 
     int ukeireFast(const Counts& c) { return ukeireFastImpl(c); }
 
@@ -1022,6 +1022,35 @@ int shantenFast(const Counts& c) {
     return s;
 }
 
+int shantenFastGated(const Counts& c) {
+    int total = 0;
+    for (int v : c) total += v;
+    if (total != 13 && total != 14) return shantenGated(c);
+    // Same bounded-memo pattern as shantenFast (separate table: the
+    // gated value differs from the ungated one on pair-heavy hands).
+    // The gate is a function of the counts alone, so a counts-keyed
+    // memo is sound.
+    struct MemoEntry {
+        HandKey key;
+        int8_t value;
+        bool valid;
+    };
+    static MemoEntry memo[1 << 18];
+    const HandKey key = packHand(c);
+    MemoEntry& slot =
+        memo[static_cast<size_t>(hash128(key)) & ((1 << 18) - 1)];
+    if (slot.valid && slot.key == key) return slot.value;
+    const int standard = fastStandard(c);
+    const int kokushi = shantenKokushi(c);
+    const int s = (pairCount(c) >= 4 && standard >= 3)
+                      ? std::min({standard, shantenChiitoi(c), kokushi})
+                      : std::min(standard, kokushi);
+    slot.key = key;
+    slot.value = static_cast<int8_t>(s);
+    slot.valid = true;
+    return s;
+}
+
 namespace {
 
 // Root tier policy: cap the lookahead by the root hand's shanten so
@@ -1048,7 +1077,7 @@ EvResult evaluateHand(const Counts& hand, const Counts& visible,
     // finding 6 note). Real horizons are <= ~18.
     turns = std::min(turns, 31);
     Evaluator ev(visible, ctx, params);
-    EvPair r = ev.valueRoot(hand, tierTurns(shantenFast(hand), turns, params));
+    EvPair r = ev.valueRoot(hand, tierTurns(shantenFastGated(hand), turns, params));
     if (stats) ev.fillStats(*stats);
     return {r.ev, r.wp};
 }
@@ -1068,7 +1097,7 @@ std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,
         if (hand[d] == 0) continue;
         Counts h13 = hand;
         h13[d]--;
-        sh13[d] = shantenFast(h13);
+        sh13[d] = shantenFastGated(h13);
         if (sh13[d] < minSh) minSh = sh13[d];
     }
     // Root-only shanten-back (consult Q3): a discard landing at

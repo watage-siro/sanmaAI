@@ -141,6 +141,13 @@ int shantenStandard(const Counts& counts) {
     return shantenStandardFor(counts, 4);
 }
 
+int pairCount(const Counts& c) {
+    int pairs = 0;
+    for (int i = 0; i < kTileTypes; ++i)
+        if (c[i] >= 2) pairs++;
+    return pairs;
+}
+
 int shantenChiitoi(const Counts& c) {
     int pairs = 0, kinds = 0;
     for (int i = 0; i < kTileTypes; ++i) {
@@ -167,14 +174,42 @@ int shanten(const Counts& c) {
     return std::min({shantenStandard(c), shantenChiitoi(c), shantenKokushi(c)});
 }
 
+namespace {
+
+// Gated shanten and standard shanten from one pass over the forms
+// (the standard DFS dominates the cost; the closed forms are cheap).
+void gatedAndStandard(const Counts& c, int& gated, int& standard) {
+    standard = shantenStandard(c);
+    const int kokushi = shantenKokushi(c);
+    gated = (pairCount(c) >= 4 && standard >= 3)
+                ? std::min({standard, shantenChiitoi(c), kokushi})
+                : std::min(standard, kokushi);
+}
+
+} // namespace
+
+int shantenGated(const Counts& c) {
+    // Chiitoi gate (see shanten.h): chiitoi is a decision route only
+    // for pair-heavy hands whose standard form is still far away.
+    // Everything the gate reads (pair count, standard shanten) is a
+    // function of the counts alone, so the gate is too -- callers may
+    // memoize gated values keyed by counts.
+    int gated, standard;
+    gatedAndStandard(c, gated, standard);
+    return gated;
+}
+
 std::vector<UkeireEntry> ukeire(const Counts& c) {
+    // Decision ukeire: improvements are measured against the gated
+    // shanten, so with the chiitoi gate closed a pair-completing tile
+    // does not count as an improvement (and with it open it does).
     std::vector<UkeireEntry> out;
-    const int base = shanten(c);
+    const int base = shantenGated(c);
     Counts w = c;
     for (int i = 0; i < kTileTypes; ++i) {
         if (w[i] >= 4) continue;
         w[i]++;
-        if (shanten(w) < base) out.push_back({i, 4 - c[i]});
+        if (shantenGated(w) < base) out.push_back({i, 4 - c[i]});
         w[i]--;
     }
     return out;
@@ -192,7 +227,7 @@ std::vector<DiscardEval> evaluateDiscards(const Counts& c) {
     for (int i = 0; i < kTileTypes; ++i) {
         if (w[i] == 0) continue;
         w[i]--;
-        out.push_back({i, shanten(w), ukeireTotal(w)});
+        out.push_back({i, shantenGated(w), ukeireTotal(w)});
         w[i]++;
     }
     return out;
@@ -260,20 +295,23 @@ int bestDiscardRanked(const Counts& c, int seatWind, int roundWind,
 
 namespace {
 
-// Ukeire total of a 3n+1 hand whose shanten is already known.
-// Exactly equivalent to ukeireTotal(c) when base == shanten(c), but
-// avoids recomputing shanten(c) and skips the standard-form search
-// for tiles that cannot possibly improve the standard form.
-int ukeireTotalKnownBase(const Counts& c, int base) {
+// Ukeire total of a 3n+1 hand whose gated shanten is already known
+// (`base` == shantenGated(c), `standardBase` == shantenStandard(c)).
+// Exactly equivalent to ukeireTotal(c), but avoids recomputing the
+// shanten values and skips the standard-form search for tiles that
+// cannot possibly improve the standard form.
+int ukeireTotalKnownBase(const Counts& c, int base, int standardBase) {
     int total = 0;
     Counts w = c;
     for (int t = 0; t < kTileTypes; ++t) {
         if (w[t] >= 4) continue;
         // A tile absent from the hand with no same-suit tile within
         // two ranks (or an absent honor) can only float: adding it
-        // leaves shantenStandard unchanged. Since
-        // shantenStandard(c) >= base, such a tile improves the hand
-        // only via chiitoi/kokushi -- cheap closed forms, no DFS.
+        // leaves shantenStandard unchanged. Such a tile improves the
+        // hand only through the gated closed forms, evaluated here
+        // directly: the added tile forms no pair, so the gate state
+        // of the enlarged hand is decided by c's pair count and by
+        // standardBase.
         bool isolated = false;
         if (w[t] == 0) {
             if (t >= 27) {
@@ -289,9 +327,16 @@ int ukeireTotalKnownBase(const Counts& c, int base) {
             }
         }
         w[t]++;
-        const bool improves =
-            isolated ? (std::min(shantenChiitoi(w), shantenKokushi(w)) < base)
-                     : (shanten(w) < base);
+        bool improves;
+        if (isolated) {
+            int best = standardBase;
+            if (pairCount(c) >= 4 && standardBase >= 3)
+                best = std::min(best, shantenChiitoi(w));
+            best = std::min(best, shantenKokushi(w));
+            improves = best < base;
+        } else {
+            improves = shantenGated(w) < base;
+        }
         if (improves) total += 4 - c[t];
         w[t]--;
     }
@@ -312,18 +357,19 @@ Counts canonicalHonors(Counts c) {
 
 int bestDiscard(const Counts& c) {
     // Two passes. Pass 1 computes only the post-discard shanten of
-    // every candidate (one shanten call each) and finds the minimum.
-    // Pass 2 computes the ukeire total only for discards achieving
-    // that minimum; the old implementation paid a full ukeire
-    // computation (~34 shanten calls) for every discard.
-    std::array<int, kTileTypes> afterShanten;
+    // every candidate (one gated/standard pair each) and finds the
+    // minimum. Pass 2 computes the ukeire total only for discards
+    // achieving that minimum; the old implementation paid a full
+    // ukeire computation (~34 shanten calls) for every discard.
+    std::array<int, kTileTypes> afterShanten, afterStandard;
     afterShanten.fill(-1);
+    afterStandard.fill(-1);
     int minShanten = 99;
     Counts w = c;
     for (int i = 0; i < kTileTypes; ++i) {
         if (w[i] == 0) continue;
         w[i]--;
-        afterShanten[i] = shanten(w);
+        gatedAndStandard(w, afterShanten[i], afterStandard[i]);
         minShanten = std::min(minShanten, afterShanten[i]);
         w[i]++;
     }
@@ -343,7 +389,7 @@ int bestDiscard(const Counts& c) {
             }
         }
         if (u < 0) {
-            u = ukeireTotalKnownBase(w, minShanten);
+            u = ukeireTotalKnownBase(w, minShanten, afterStandard[i]);
             ukeireCache.push_back({key, u});
         }
         w[i]++;

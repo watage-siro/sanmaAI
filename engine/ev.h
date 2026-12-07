@@ -164,6 +164,21 @@ struct EvStats {
 // shanten-bound.
 int shantenFast(const Counts& c);
 
+// Gated counterpart of shantenFast: identical to shantenGated()
+// (validated in tests), with the same 13/14-tile fast path and a
+// fallback to shantenGated() for other sizes. This is the shanten
+// oracle for DECISIONS inside the evaluator: with the chiitoi gate
+// closed, pair completions do not lower the DP's shanten, so the
+// search never steers toward a chiitoi line the gate forbids. The
+// gate is a pure function of the counts (pair count and standard
+// shanten both are), so the DP memo keys -- hand counts plus turns
+// -- stay sound: two states with equal counts have equal gates.
+// Note gated == ungated on every complete (14-tile, shanten -1)
+// hand: a chiitoi completion has 7 pairs and standard shanten 3,
+// which opens the gate, and kokushi is never gated -- so win
+// detection through the gated oracle is exact.
+int shantenFastGated(const Counts& c);
+
 // Value of a 3n+1 (waiting) hand over the next `turns` own draws
 // (subject to the EvParams tier cap for the hand's shanten, unless
 // tierCapsEnabled is false). Tenpai values include ron wins when

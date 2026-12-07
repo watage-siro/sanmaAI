@@ -71,20 +71,23 @@ Action tsumogiriAction(const View& v) {
 // ------------------------------------------------------------------
 
 // Fast mirrors of shanten.cpp's evaluateDiscards / bestDiscard /
-// bestDiscardRanked on top of shantenFast (results verified identical
-// on 420k random hands; the public versions run the slow DFS shanten
-// and are far too slow for per-draw simulator use). The tie-break
-// logic itself is shared: both sides funnel into
+// bestDiscardRanked on top of shantenFastGated (results verified
+// identical on 420k random hands; the public versions run the slow
+// DFS shanten and are far too slow for per-draw simulator use). The
+// tie-break logic itself is shared: both sides funnel into
 // sanma::pickDiscardFromEvals, so only the (shanten, ukeire) numbers
 // can differ -- and those are what the equivalence check covers.
+// The mirrors use the GATED shanten, exactly like the public
+// decision helpers (shantenGated): with the chiitoi gate closed,
+// pair completions do not count as improvements here either.
 int fastUkeireTotal(const Counts& c) {
-    const int base = shantenFast(c);
+    const int base = shantenFastGated(c);
     int total = 0;
     Counts w = c;
     for (int t = 0; t < kTileTypes; ++t) {
         if (w[t] >= 4) continue;
         w[t]++;
-        if (shantenFast(w) < base) total += 4 - c[t];
+        if (shantenFastGated(w) < base) total += 4 - c[t];
         w[t]--;
     }
     return total;
@@ -96,7 +99,7 @@ std::vector<DiscardEval> fastEvaluateDiscards(const Counts& c) {
     for (int i = 0; i < kTileTypes; ++i) {
         if (w[i] == 0) continue;
         w[i]--;
-        out.push_back({i, shantenFast(w), fastUkeireTotal(w)});
+        out.push_back({i, shantenFastGated(w), fastUkeireTotal(w)});
         w[i]++;
     }
     return out;
@@ -310,7 +313,7 @@ Action EvPlayer::onDraw(const View& v) {
         a.type = ActType::Nuki;
         return a;
     }
-    if (profile_.bypassHighShanten && shantenFast(c) >= 3)
+    if (profile_.bypassHighShanten && shantenFastGated(c) >= 3)
         return heuristicDiscard(v);
     const int turns = turnsAhead(v);
     const EvParams& params = profile_.params;
@@ -335,7 +338,7 @@ Action EvPlayer::onDraw(const View& v) {
         for (const auto& e : evals) {
             Counts after = c;
             after[e.tile]--;
-            if (shantenFast(after) != 0) continue;
+            if (shantenFastGated(after) != 0) continue;
             Counts visAfter = visible;
             visAfter[e.tile]++;
             EvContext hctx = ectx;

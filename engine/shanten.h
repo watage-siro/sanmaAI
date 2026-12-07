@@ -30,6 +30,22 @@ Counts countsFromTiles(const std::vector<std::string>& tiles);
 // Works for any tile count; meaningful for 3n+1 (waiting) and 3n+2 hands.
 int shanten(const Counts& c);
 int shantenStandard(const Counts& c);
+// Number of pairs (tile types held in >= 2 copies) -- the chiitoi
+// pair count.
+int pairCount(const Counts& c);
+// Decision shanten with the chiitoi gate (2026-12-07, user spec):
+// chiitoi counts toward the shanten used for DECISIONS only when
+// the hand holds >= 4 pairs AND its standard-form shanten is >= 3;
+// otherwise the decision shanten is min(standard, kokushi). Without
+// the gate, pair-heavy hands look artificially close via chiitoi
+// (a 4-pair hand reads 2-shanten when its standard form may be far
+// from any real shape), and the discard logic drifts into chiitoi
+// lines that wreck strong standard shapes. Kokushi is never gated,
+// and scoreHand is never gated (a completed chiitoi is a chiitoi).
+// The gate is a pure function of the tile counts (pairs and the
+// standard shanten both are), so memoized decision values keyed by
+// counts stay sound.
+int shantenGated(const Counts& c);
 // Standard-form shanten of a CLOSED part whose remaining sets are
 // partly supplied by melds: the closed part must still form
 // `targetSets` sets + a pair (targetSets = 4 - meld count). Unlike
@@ -47,7 +63,10 @@ struct UkeireEntry {
     int remaining; // copies not in the hand (4 - copies in hand)
 };
 
-// For a 3n+1 hand: every tile type whose addition lowers the shanten.
+// For a 3n+1 hand: every tile type whose addition lowers the
+// shanten. NOTE: ukeire(), ukeireTotal(), evaluateDiscards() and
+// bestDiscard() are DECISION helpers and use the gated shanten
+// (shantenGated); shanten() itself stays the ungated rule value.
 std::vector<UkeireEntry> ukeire(const Counts& c);
 int ukeireTotal(const Counts& c); // sum of remaining over ukeire()
 

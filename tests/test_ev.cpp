@@ -240,6 +240,86 @@ int main() {
               mismatches == 0, std::to_string(mismatches) + " mismatches");
     }
 
+    // ---- shantenFastGated cross-validation vs shantenGated() --------
+    // Same seeded walls as above; the gated fast path (table-driven
+    // standard form + gate) must match the reference gated shanten
+    // on every hand, pair-heavy ones included.
+    {
+        unsigned rng = 67890;
+        auto nextRand = [&]() {
+            rng = rng * 1664525u + 1013904223u;
+            return (rng >> 16) & 0x7fff;
+        };
+        int mismatches = 0;
+        for (int wallKind = 0; wallKind < 2; ++wallKind) {
+            std::vector<int> wall;
+            for (int t = 0; t < kTileTypes; ++t) {
+                if (wallKind == 1 && t >= 1 && t <= 7) continue; // sanma
+                for (int k = 0; k < 4; ++k) wall.push_back(t);
+            }
+            for (int iter = 0; iter < 20000; ++iter) {
+                for (int i = 0; i < 14; ++i) {
+                    int j = i + nextRand() % (static_cast<int>(wall.size()) - i);
+                    std::swap(wall[i], wall[j]);
+                }
+                Counts c{};
+                c.fill(0);
+                const int n = (iter % 2 == 0) ? 13 : 14;
+                for (int i = 0; i < n; ++i) c[wall[i]]++;
+                if (shantenFastGated(c) != shantenGated(c)) mismatches++;
+            }
+        }
+        check("shantenFastGated == shantenGated on 40000 random hands",
+              mismatches == 0, std::to_string(mismatches) + " mismatches");
+    }
+
+    // ---- Chiitoi gate at the EV level --------------------------------
+    {
+        // Gate CLOSED hand (test_shanten case (c)): 3 pairs,
+        // standard 4, chiitoi 3. The DP must price it as a
+        // 4-shanten hand: with T = 4 draws a win is impossible
+        // (the exact cutoff turns <= shanten), while the ungated
+        // value (3) would leave room for one. Over a long horizon
+        // the standard route still wins sometimes.
+        Counts closed = hand({"2m", "2m", "8p", "8p", "4s", "4s", "1m",
+                              "9m", "1p", "E", "S", "2s", "3s"});
+        check("gate EV: fixture gated 4 / ungated 3",
+              shantenGated(closed) == 4 && shanten(closed) == 3);
+        EvResult v4 = evaluateHand(closed, zero, ctx(false), params, 4);
+        check("gate EV: closed hand cannot win in 4 draws",
+              v4.winProb == 0.0 && v4.ev == 0.0,
+              "winProb=" + std::to_string(v4.winProb));
+        EvResult v12 = evaluateHand(closed, zero, ctx(false), params, 12);
+        check("gate EV: closed hand still wins over 12 draws",
+              v12.winProb > 0.0 && v12.ev > 0.0,
+              "winProb=" + std::to_string(v12.winProb));
+
+        // Gate OPEN chiitoi tenpai (6 pairs + single; standard 3):
+        // the DP still plays the chiitoi line and wins with it.
+        // (All-terminal/honor pairs + 2s/5s pairs: no standard
+        // decomposition exists, so the completion is chiitoi only.)
+        Counts chiiTen = hand({"1m", "1m", "9m", "9m", "1p", "1p", "9p",
+                               "9p", "5s", "5s", "2s", "2s", "E"});
+        check("gate EV: chiitoi tenpai gated 0 (gate open)",
+              shantenFastGated(chiiTen) == 0 && shantenGated(chiiTen) == 0);
+        EvResult vc = evaluateHand(chiiTen, zero, ctx(false), params, 8);
+        check("gate EV: chiitoi tenpai wins via the DP",
+              vc.winProb > 0.0 && vc.ev > 0.0,
+              "winProb=" + std::to_string(vc.winProb));
+        // ... and the completed chiitoi still scores as chiitoi
+        // (scoreHand is never gated).
+        ScoreContext sc;
+        sc.seatWind = 28;
+        sc.roundWind = 27;
+        sc.tsumo = true;
+        ScoreResult sr = scoreHand(chiiTen, {}, tileIndex("E"), sc);
+        bool hasChiitoi = false;
+        for (const auto& y : sr.yaku)
+            if (y.name == "chiitoi") hasChiitoi = true;
+        check("gate EV: completed chiitoi scores as chiitoi",
+              sr.win && hasChiitoi);
+    }
+
     // ---- Tenpai sideways: shanpon -> ryanmen swap ----------------------
     // Hand: 222p 345p 678p 5s5s 6s6s -- shanpon tenpai (tanyao),
     // winning copies 5s x2 + 6s x2 out of a 123-tile pool. The pure

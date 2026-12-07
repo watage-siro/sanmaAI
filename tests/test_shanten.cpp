@@ -295,6 +295,115 @@ int main() {
                   discardCutKey(E, S, E, false, false));
     }
 
+    // --- chiitoi gate (decision shanten) -------------------------------
+    {
+        // (a) 4 pairs + standard 3: gate OPEN, chiitoi counts.
+        // 1m1m 9m9m 1p1p 9p9p + 2s3s taatsu + floats: standard best is
+        // pair + 4 taatsu = 5 -> 3; chiitoi = 6 - 4 = 2.
+        auto a = countsFromTiles(
+            {"1m","1m","9m","9m","1p","1p","9p","9p","2s","3s","6s","8s","E"});
+        check("gate (a): fixture has 4 pairs / standard 3 / chiitoi 2",
+              pairCount(a) == 4 && shantenStandard(a) == 3 &&
+                  shantenChiitoi(a) == 2);
+        check("gate (a): open -> gated == chiitoi value",
+              shantenGated(a) == 2);
+
+        // (b) 4 pairs + standard 2: gate CLOSED, decision shanten is
+        // the standard value even though chiitoi ties it, and the
+        // gated ukeire no longer counts pair-completing draws (4s/9p
+        // would take chiitoi to 1) -- only standard improvements
+        // (triplet completions 2p/3s/7s/E) count.
+        auto b = countsFromTiles(
+            {"3m","4m","5m","2p","2p","3s","3s","7s","7s","E","E","9p","4s"});
+        check("gate (b): fixture has 4 pairs / standard 2 / chiitoi 2",
+              pairCount(b) == 4 && shantenStandard(b) == 2 &&
+                  shantenChiitoi(b) == 2);
+        check("gate (b): closed -> gated == standard",
+              shantenGated(b) == shantenStandard(b));
+        {
+            bool hasE = false, has2p = false, has4s = false, has9p = false;
+            for (const auto& e : ukeire(b)) {
+                if (e.tile == tileIndex("E")) hasE = true;
+                if (e.tile == tileIndex("2p")) has2p = true;
+                if (e.tile == tileIndex("4s")) has4s = true;
+                if (e.tile == tileIndex("9p")) has9p = true;
+            }
+            check("gate (b): ukeire keeps standard improvements (E/2p)",
+                  hasE && has2p);
+            check("gate (b): ukeire drops chiitoi-only draws (4s/9p)",
+                  !has4s && !has9p);
+        }
+
+        // (c) 3 pairs + standard 4: gate CLOSED (too few pairs);
+        // ungated shanten follows chiitoi (3), gated stays standard.
+        auto c = countsFromTiles(
+            {"2m","2m","8p","8p","4s","4s","1m","9m","1p","E","S","2s","3s"});
+        check("gate (c): fixture has 3 pairs / standard 4 / chiitoi 3",
+              pairCount(c) == 3 && shantenStandard(c) == 4 &&
+                  shantenChiitoi(c) == 3 && shanten(c) == 3);
+        check("gate (c): closed -> gated == standard (4)",
+              shantenGated(c) == 4);
+
+        // (d) 5 pairs + standard 3: gate OPEN.
+        auto d = countsFromTiles(
+            {"1m","1m","9m","9m","1p","1p","9p","9p","5s","5s","2s","6s","E"});
+        check("gate (d): fixture has 5 pairs / standard 3 / chiitoi 1",
+              pairCount(d) == 5 && shantenStandard(d) == 3 &&
+                  shantenChiitoi(d) == 1);
+        check("gate (d): open -> gated == chiitoi value",
+              shantenGated(d) == 1);
+
+        // Gate-open hands are bit-identical to the ungated value,
+        // and a completed chiitoi (7 pairs, standard 3) still reads
+        // -1 through the gated oracle (win detection stays exact).
+        auto chiiWin = countsFromTiles(
+            {"1m","1m","9m","9m","1p","1p","9p","9p","5s","5s","2s","2s","E","E"});
+        check("gate: completed chiitoi reads -1 gated and ungated",
+              shantenGated(chiiWin) == -1 && shanten(chiiWin) == -1);
+
+        // (f) Scenario: 6p 7p7p 8p / 3s3s 4s 5s / SS WW PP.
+        // Cutting 8p chases chiitoi: the result has 5 pairs and
+        // chiitoi 1, but its standard form is still 2 (only the
+        // 345s sequence is complete) -- the chiitoi line's 9-wide
+        // pair-up ukeire beats the standard line under the UNGATED
+        // numbers (both read 1-shanten). Cutting 7p completes
+        // 678p + 345s for a genuine standard 1-shanten (ukeire 6:
+        // the S/W/P triplet draws). The gate closes on the bait
+        // (standard 2 < 3), so the gated pick must be 7p.
+        auto h14 = countsFromTiles(
+            {"6p","7p","7p","8p","3s","3s","4s","5s","S","S","W","W","P","P"});
+        Counts bait = h14;
+        bait[tileIndex("8p")]--;
+        check("gate (f): bait is 5 pairs / chiitoi 1 / standard 2",
+              pairCount(bait) == 5 && shantenChiitoi(bait) == 1 &&
+                  shantenStandard(bait) == 2 && shanten(bait) == 1 &&
+                  shantenGated(bait) == 2);
+        {
+            // Rebuild the pre-gate pick from ungated numbers.
+            std::vector<DiscardEval> ev;
+            Counts w = h14;
+            for (int i = 0; i < kTileTypes; ++i) {
+                if (w[i] == 0) continue;
+                w[i]--;
+                int base = shanten(w), tot = 0;
+                Counts u = w;
+                for (int t = 0; t < kTileTypes; ++t) {
+                    if (u[t] >= 4) continue;
+                    u[t]++;
+                    if (shanten(u) < base) tot += 4 - w[t];
+                    u[t]--;
+                }
+                ev.push_back({i, base, tot});
+                w[i]++;
+            }
+            check("gate (f): ungated pick is the chiitoi bait (8p)",
+                  pickDiscardFromEvals(ev, -1, -1, {}, {}) ==
+                      tileIndex("8p"));
+        }
+        check("gate (f): gated bestDiscard takes the standard route (7p)",
+              bestDiscard(h14) == tileIndex("7p"));
+    }
+
     // --- shantenStandardFor: closed part with melds fixed ----------
     {
         // Pon-split trap (sim seed 205): closed part 123456p + 23456s

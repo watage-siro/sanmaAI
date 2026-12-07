@@ -261,7 +261,7 @@ struct Bot {
             for (const auto& e : evals) {
                 Counts after = c;
                 after[e.tile]--;
-                if (shanten(after) != 0) continue;
+                if (shantenGated(after) != 0) continue;
                 Counts visAfter = visible;
                 visAfter[e.tile]++;
                 // Furiten is defined over this candidate hand's
