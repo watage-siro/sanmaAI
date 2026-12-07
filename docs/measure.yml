@@ -1,0 +1,92 @@
+name: measure
+
+# Chunked CRN measurement on GitHub-hosted runners (public repo => free).
+# Each chunk is an independent matrix job running scripts/measure_chunk.sh,
+# the same runner as local measurements (scripts/measure_local.sh), with the
+# same seed scheme (chunk seed = base_seed + chunk_index*games_per_chunk*7919,
+# mirroring sim_run --crn's per-set seeds). A measurement can therefore move
+# between this machine and Actions mid-way: collect every
+# measure-<base_seed>-chunk<idx>.* file from either side and merge.
+#
+# Dispatch: Actions tab -> measure -> Run workflow, or
+#   gh workflow run measure.yml -f base_seed=20261208 -f games_per_chunk=28 \
+#     -f chunks=6 -f profile=sim -f validate=true [-f total_sets=167]
+# Download results: open the run -> Artifacts, or
+#   gh run download <run-id> --dir measure-dl
+# Merge: concatenate the chunk .jsonl files in chunk order; the per-chunk
+# .log files hold the stats blocks (grep '^games=' / '^ev-').
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_seed:
+        description: "Base seed (wall set 0)"
+        required: true
+        default: "20261208"
+      games_per_chunk:
+        description: "Wall sets (games) per chunk"
+        required: true
+        default: "28"
+      chunks:
+        description: "Number of chunks (matrix jobs)"
+        required: true
+        default: "6"
+      total_sets:
+        description: "Optional total wall sets; if set, the last chunk runs only the remainder (e.g. 167 = 28*5 + 27)"
+        required: false
+        default: ""
+      profile:
+        description: "EV seat profile"
+        type: choice
+        options:
+          - sim
+          - live
+        default: sim
+      validate:
+        description: "Run sim_run with --validate"
+        type: boolean
+        default: true
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      chunk_list: ${{ steps.gen.outputs.chunk_list }}
+    steps:
+      - id: gen
+        run: |
+          python3 -c 'import json; print("chunk_list=" + json.dumps(list(range(int("${{ inputs.chunks }}")))))' >> "$GITHUB_OUTPUT"
+
+  measure:
+    needs: setup
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        chunk: ${{ fromJSON(needs.setup.outputs.chunk_list) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build sim_run
+        run: make sim_run
+
+      - name: Run chunk ${{ matrix.chunk }}
+        env:
+          VALIDATE: ${{ inputs.validate && '1' || '0' }}
+          TOTAL_SETS: ${{ inputs.total_sets }}
+          CHUNKS: ${{ inputs.chunks }}
+        run: >-
+          scripts/measure_chunk.sh
+          "${{ matrix.chunk }}"
+          "${{ inputs.base_seed }}"
+          "${{ inputs.games_per_chunk }}"
+          "${{ inputs.profile }}"
+          artifacts
+
+      - name: Upload chunk artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: measure-${{ inputs.base_seed }}-chunk${{ matrix.chunk }}
+          path: artifacts/measure-${{ inputs.base_seed }}-chunk${{ matrix.chunk }}.*
+          if-no-files-found: error
