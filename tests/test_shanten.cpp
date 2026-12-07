@@ -192,6 +192,143 @@ int main() {
     expectShanten("112233m445566p7s -> 0",
                   {"1m","1m","2m","2m","3m","3m","4p","4p","5p","5p","6p","6p","7s"}, 0);
 
+    // --- value-aware discard tie-break -----------------------------------
+    {
+        // Chiitoi-shaped hands: 4 pairs (2p 5p 3s 7s) + 6 singletons.
+        // Every singleton discard ties at (2 shanten, 15 ukeire) and
+        // every pair discard is worse (3 shanten), so the pick is
+        // decided purely by the cut order. (Verified against
+        // evaluateDiscards when these tests were written.)
+        auto chiitoiBase = [](std::vector<std::string> singles) {
+            std::vector<std::string> t = {"2p", "2p", "5p", "5p",
+                                          "3s", "3s", "7s", "7s"};
+            t.insert(t.end(), singles.begin(), singles.end());
+            return countsFromTiles(t);
+        };
+        auto expectPick = [&](const std::string& name, const Counts& c,
+                              int got, const std::string& wantTile) {
+            check(name, got == tileIndex(wantTile),
+                  "want " + wantTile + ", got " +
+                      (got >= 0 ? tileName(got) : std::string("none")));
+        };
+        const int E = tileIndex("E"), S = tileIndex("S"), W = tileIndex("W");
+        const int M1 = tileIndex("1m");
+
+        // Non-dora 1m is cut before guest winds and number tiles.
+        auto handA = chiitoiBase({"1m", "E", "W", "9s", "4p", "6s"});
+        expectPick("tie-break: 1m before guest winds (ranked)",
+                   handA, bestDiscardRanked(handA, S, S, {}, {}), "1m");
+        expectPick("tie-break: 1m before guest winds (context-free)",
+                   handA, bestDiscard(handA), "1m");
+        // Context-free, winds (all guests) now beat number tiles; the
+        // old scan-order tie-break would have cut 4p here.
+        auto handC2 = chiitoiBase({"E", "W", "9s", "4p", "6s", "2s"});
+        expectPick("tie-break: guest wind before numbers (context-free)",
+                   handC2, bestDiscard(handC2), "E");
+        // Manzu dora sits in the seat-wind zone: after a round wind...
+        auto handB1 = chiitoiBase({"1m", "E", "9s", "4p", "6s", "2s"});
+        expectPick("tie-break: round wind before manzu dora", handB1,
+                   bestDiscardRanked(handB1, S, E, {M1}, {}), "E");
+        // ...but before a pinzu/souzu terminal.
+        auto handB2 = chiitoiBase({"1m", "9s", "4p", "6s", "2s", "8p"});
+        expectPick("tie-break: manzu dora before 9s", handB2,
+                   bestDiscardRanked(handB2, E, E, {M1}, {}), "1m");
+        // Guest wind before seat wind; double wind is round-wind class.
+        auto handC = chiitoiBase({"W", "S", "9s", "4p", "6s", "2s"});
+        expectPick("tie-break: guest wind before seat wind", handC,
+                   bestDiscardRanked(handC, S, E, {}, {}), "W");
+        expectPick("tie-break: guest wind before double wind", handC2,
+                   bestDiscardRanked(handC2, E, E, {}, {}), "W");
+        auto handC3 = chiitoiBase({"E", "9s", "4p", "6s", "2s", "8p"});
+        expectPick("tie-break: double wind before numbers", handC3,
+                   bestDiscardRanked(handC3, E, E, {}, {}), "E");
+        // North is protected (nukidora): guests E/W tie in zone 1 and
+        // resolve by ascending type; N is never the pick here.
+        auto handF = chiitoiBase({"N", "E", "W", "9s", "4p", "6s"});
+        expectPick("tie-break: North protected, guest E first", handF,
+                   bestDiscardRanked(handF, S, S, {}, {}), "E");
+
+        // Synthetic evals: number subranks and protection, isolated
+        // from hand-shape interactions.
+        auto ev = [](const char* t, int s, int u) {
+            return DiscardEval{tileIndex(t), s, u};
+        };
+        check("tie-break: terminal before 2/8 before 5",
+              pickDiscardFromEvals({ev("9s", 2, 15), ev("2s", 2, 15),
+                                    ev("5s", 2, 15)},
+                                   -1, -1, {}, {}) == tileIndex("9s"));
+        check("tie-break: equal subrank resolves by ascending type",
+              pickDiscardFromEvals({ev("2s", 2, 15), ev("8p", 2, 15),
+                                    ev("3p", 2, 15)},
+                                   -1, -1, {}, {}) == tileIndex("8p"));
+        check("tie-break: non-manzu dora is protected",
+              pickDiscardFromEvals({ev("9s", 2, 15), ev("2s", 2, 15)}, -1,
+                                   -1, {tileIndex("9s")}, {}) ==
+                  tileIndex("2s"));
+        check("tie-break: caller-protected type (red five) is protected",
+              pickDiscardFromEvals({ev("5p", 2, 15), ev("9s", 2, 15)}, -1,
+                                   -1, {}, {tileIndex("5p")}) ==
+                  tileIndex("9s"));
+        check("tie-break: North protected without dora context",
+              pickDiscardFromEvals({ev("N", 2, 15), ev("9s", 2, 15)}, -1,
+                                   -1, {}, {}) == tileIndex("9s"));
+
+        // Cut-key zone sanity: guest < round < seat == dragon ==
+        // manzu dora < numbers (outside-in) < protected.
+        check("cut key: zone ordering",
+              discardCutKey(W, S, E, false, false) <
+                      discardCutKey(E, S, E, false, false) &&
+                  discardCutKey(E, S, E, false, false) <
+                      discardCutKey(S, S, E, false, false) &&
+                  discardCutKey(S, S, E, false, false) ==
+                      discardCutKey(tileIndex("P"), S, E, false, false) &&
+                  discardCutKey(S, S, E, false, false) ==
+                      discardCutKey(M1, S, E, true, false) &&
+                  discardCutKey(M1, S, E, true, false) <
+                      discardCutKey(tileIndex("9s"), S, E, false, false) &&
+                  discardCutKey(tileIndex("9s"), S, E, false, false) <
+                      discardCutKey(tileIndex("5s"), S, E, false, false) &&
+                  discardCutKey(tileIndex("5s"), S, E, false, false) <
+                      discardCutKey(tileIndex("N"), S, E, false, false));
+        check("cut key: double wind == round wind class",
+              discardCutKey(E, E, E, false, false) ==
+                  discardCutKey(E, S, E, false, false));
+    }
+
+    // --- shantenStandardFor: closed part with melds fixed ----------
+    {
+        // Pon-split trap (sim seed 205): closed part 123456p + 23456s
+        // with a 1s pon. Merged-count shanten splits the pon (pair +
+        // 123s) and claims a win; with the pon fixed the closed part
+        // is only tenpai.
+        check("meld-aware: pon-split trap is tenpai, not complete",
+              shantenStandardFor(countsFromTiles(
+                                     {"1p","2p","3p","4p","5p","6p",
+                                      "2s","3s","4s","5s","6s"}),
+                                 3) == 0);
+        // Kan-split trap (sim seed 154): closed part 567p 234s 78s SS
+        // + White with a 9s kan: tenpai-shaped at best, never -1.
+        check("meld-aware: kan-split trap is not complete",
+              shantenStandardFor(countsFromTiles(
+                                     {"5p","6p","7p","2s","3s","4s",
+                                      "7s","8s","S","S","P"}),
+                                 3) == 0);
+        // A genuinely complete share: 123p 456p + pair 5s, two melds.
+        check("meld-aware: complete closed share -> -1",
+              shantenStandardFor(countsFromTiles(
+                                     {"1p","2p","3p","4p","5p","6p",
+                                      "5s","5s"}),
+                                 2) == -1);
+        // Four melds: only the pair remains in the closed part.
+        check("meld-aware: pair-only closed part, target 0 -> -1",
+              shantenStandardFor(countsFromTiles({"5s","5s"}), 0) == -1);
+        // Target 4 must agree with shantenStandard.
+        const Counts full = countsFromTiles(
+            {"3m","4m","5m","3p","4p","5p","3s","4s","5s","6s","7s","8s","E"});
+        check("meld-aware: target 4 == shantenStandard",
+              shantenStandardFor(full, 4) == shantenStandard(full));
+    }
+
     std::cout << "\n"
               << g_pass << " passed, " << g_fail << " failed\n";
     return g_fail == 0 ? 0 : 1;

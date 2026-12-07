@@ -37,6 +37,13 @@ sanma::ScoreResult run(std::vector<std::string> closed,
                             sanma::tileIndex(win), ctx);
 }
 
+int runFu(std::vector<std::string> closed,
+          std::vector<sanma::Meld> melds, const std::string& win,
+          const sanma::ScoreContext& ctx) {
+    return sanma::fuForCompleteHand(sanma::countsFromTiles(closed), melds,
+                                    sanma::tileIndex(win), ctx);
+}
+
 void expect(const std::string& name, const sanma::ScoreResult& r, int han,
             int fu, int total) {
     const bool ok = r.win && r.han == han && r.fu == fu &&
@@ -535,6 +542,86 @@ int main() {
                       "6s","7s","N","N"}, {}, "8s", ctx);
         expect("north pair pinfu riichi ron 2han30fu", r, 2, 30, 2000);
         check("north pair pinfu yaku", yakuHan(r, "pinfu") == 1);
+    }
+
+    // ---- fuForCompleteHand: fu without a yaku requirement ----
+    // (drives the simulator's situational-only wins; expectations
+    // below are hand-computed from the standard fu table).
+    {
+        // Open ron, guest-wind pon (open TOH triplet 4) + closed 1p
+        // triplet (8) + tanki wait (2): 20+4+8+2 = 34 -> 40 fu.
+        // The hand itself has NO yaku (scoreHand must reject it).
+        auto ctx = baseCtx(S, E);
+        std::vector<Meld> melds = {{MeldKind::Pon, {29, 29, 29}}};
+        auto r = run({"1p","1p","1p","6p","7p","8p","2s","3s","4s","5p"},
+                     melds, "5p", ctx);
+        check("fuHelper: open no-yaku hand is not a scoreHand win", !r.win);
+        const int fu = runFu({"1p","1p","1p","6p","7p","8p","2s","3s",
+                              "4s","5p"}, melds, "5p", ctx);
+        check("fuHelper: open tanki ron = 40 fu", fu == 40,
+              "got " + std::to_string(fu));
+    }
+    {
+        // Open simple pon (2) + all-sequence rest, ryanmen ron:
+        // 20+2 = 22 -> 30 fu (the standard open 30-fu shape).
+        auto ctx = baseCtx(S, E);
+        std::vector<Meld> melds = {{MeldKind::Pon, {11, 11, 11}}};
+        auto r = run({"2p","3p","4p","4s","5s","7p","8p","9p","2s","2s"},
+                     melds, "6s", ctx);
+        check("fuHelper: open seq hand is not a scoreHand win", !r.win);
+        const int fu = runFu({"2p","3p","4p","4s","5s","7p","8p","9p",
+                              "2s","2s"}, melds, "6s", ctx);
+        check("fuHelper: open ryanmen ron = 30 fu", fu == 30,
+              "got " + std::to_string(fu));
+    }
+    {
+        // Closed ron, guest-wind triplet (8) + tanki (2) + menzen
+        // ron (10): 20+8+2+10 = 40 fu, still no yaku.
+        auto ctx = baseCtx(S, E);
+        auto r = run({"W","W","W","2p","3p","4p","6p","7p","8p","5s","6s",
+                      "7s","3p"}, {}, "3p", ctx);
+        check("fuHelper: closed no-yaku hand is not a scoreHand win",
+              !r.win);
+        const int fu = runFu({"W","W","W","2p","3p","4p","6p","7p","8p",
+                              "5s","6s","7s","3p"}, {}, "3p", ctx);
+        check("fuHelper: closed tanki ron = 40 fu", fu == 40,
+              "got " + std::to_string(fu));
+    }
+    {
+        // Chiitoi shape: fixed 25 fu.
+        auto ctx = baseCtx(S, E);
+        const int fu = runFu({"1p","1p","3p","3p","5p","5p","7p","7p",
+                              "9p","2s","2s","4s","4s"}, {}, "9p", ctx);
+        check("fuHelper: chiitoi = 25 fu", fu == 25,
+              "got " + std::to_string(fu));
+    }
+    {
+        // Consistency: for hands WITH a yaku the helper agrees with
+        // scoreHand's fu (pinfu tsumo 20; the north-pair pinfu
+        // riichi ron 30 from the case above).
+        auto ctx = baseCtx(S, E);
+        ctx.tsumo = true;
+        auto r = run({"2p","3p","4p","4p","5p","6p","3s","4s","5s","6s",
+                      "7s","9s","9s"}, {}, "8s", ctx);
+        check("fuHelper: pinfu tsumo control wins", r.win && r.fu == 20);
+        const int fu = runFu({"2p","3p","4p","4p","5p","6p","3s","4s",
+                              "5s","6s","7s","9s","9s"}, {}, "8s", ctx);
+        check("fuHelper: pinfu tsumo = 20 fu", fu == 20,
+              "got " + std::to_string(fu));
+        auto ctx2 = baseCtx(S, E);
+        ctx2.riichi = 1;
+        const int fu2 = runFu({"2p","3p","4p","4p","5p","6p","3s","4s",
+                               "5s","6s","7s","N","N"}, {}, "8s", ctx2);
+        check("fuHelper: pinfu riichi ron = 30 fu", fu2 == 30,
+              "got " + std::to_string(fu2));
+    }
+    {
+        // Not a complete hand: 0.
+        auto ctx = baseCtx(S, E);
+        const int fu = runFu({"1p","2p","4p","5p","7p","8p","9p","2s",
+                              "3s","5s","6s","8s","9s"}, {}, "1s", ctx);
+        check("fuHelper: incomplete hand = 0", fu == 0,
+              "got " + std::to_string(fu));
     }
 
     std::cout << (g_fail == 0 ? "ALL PASS" : "FAILURES PRESENT") << ": "

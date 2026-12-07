@@ -30,6 +30,15 @@ Counts countsFromTiles(const std::vector<std::string>& tiles);
 // Works for any tile count; meaningful for 3n+1 (waiting) and 3n+2 hands.
 int shanten(const Counts& c);
 int shantenStandard(const Counts& c);
+// Standard-form shanten of a CLOSED part whose remaining sets are
+// partly supplied by melds: the closed part must still form
+// `targetSets` sets + a pair (targetSets = 4 - meld count). Unlike
+// merging meld tiles into the counts -- which lets the shanten search
+// split a pon/kan meld (pair + sequence piece, triplet + sequence)
+// and report non-complete hands as complete -- the melds stay fixed
+// and only the closed tiles are searched. shantenStandard(c) is
+// shantenStandardFor(c, 4).
+int shantenStandardFor(const Counts& c, int targetSets);
 int shantenChiitoi(const Counts& c);
 int shantenKokushi(const Counts& c);
 
@@ -50,8 +59,41 @@ struct DiscardEval {
 
 // For a 3n+2 hand: evaluate every possible discard.
 std::vector<DiscardEval> evaluateDiscards(const Counts& c);
-// Best discard type: lowest shanten, then highest ukeire, then lowest
-// tile index (deterministic). -1 when the hand has no tiles.
+// Best discard type: lowest shanten, then highest ukeire, then the
+// value-aware cut order of discardCutKey() without context (no seat /
+// round wind known, no dora known). -1 when the hand has no tiles.
 int bestDiscard(const Counts& c);
+
+// ---- Value-aware tie-breaking among equally good discards ----------
+// bestDiscard() / bestDiscardRanked() first optimize (shanten, ukeire)
+// exactly as before; among discards tied on both, the choice falls to
+// a value-aware cut order (earliest cut first):
+//   1. manzu (in sanma only 1m/9m exist: no sequences, lowest value)
+//   2. guest winds (neither seat nor round wind)
+//   3. round wind (a double wind counts as round wind)
+//   4. seat wind, dragons, and a manzu dora (same zone)
+//   5. pinzu/souzu from the outside in: 1/9, 2/8, 3/7, 4/6, 5
+//   6. protected tiles: non-manzu dora, red fives, North (nukidora)
+// Remaining ties resolve by ascending tile type (leftmost in sorted
+// hand order); for equal tile types the choice does not matter.
+// seatWind / roundWind are tile indices (27..29) or -1 when unknown
+// (every wind then counts as a guest wind). `isDora` marks a tile type
+// that is dora via the current indicators; `extraProtected` marks a
+// type the caller protects for other reasons (a red five whose only
+// copy in hand is the red one). Returns a total-order key: smaller is
+// cut earlier.
+int discardCutKey(int tile, int seatWind, int roundWind, bool isDora,
+                  bool extraProtected);
+// Picks the discard from precomputed evals under the order above.
+// doraTypes / protectedTypes list tile types (may be empty); a manzu
+// type in doraTypes lands in zone 4, any other dora type is protected.
+int pickDiscardFromEvals(const std::vector<DiscardEval>& evals,
+                         int seatWind, int roundWind,
+                         const std::vector<int>& doraTypes,
+                         const std::vector<int>& protectedTypes);
+// bestDiscard() with full context (winds + dora) for the tie-break.
+int bestDiscardRanked(const Counts& c, int seatWind, int roundWind,
+                      const std::vector<int>& doraTypes,
+                      const std::vector<int>& protectedTypes);
 
 } // namespace sanma

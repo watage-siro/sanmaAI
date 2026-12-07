@@ -100,24 +100,30 @@ inline Counts fullCounts(const std::vector<PhysTile>& hand,
 }
 
 // Tile types that complete the hand's shape (regardless of yaku).
-// For hands with melds only the standard form is used (chiitoi /
-// kokushi are impossible with open melds; with an ankan the standard
-// form is used too -- see the README note on this approximation).
-inline std::vector<int> shapeWaits(const Counts& full, bool hasMelds) {
+// `closed` holds only the closed tiles (3n+1) and meldSets the number
+// of melds; the melds stay FIXED. Merging meld tiles into the shanten
+// input would let the search split a pon/kan meld (pair + sequence
+// piece, triplet + sequence) and report phantom waits for hands that
+// are not actually complete. With melds only the standard form is
+// used (chiitoi / kokushi are impossible with melds; an ankan is a
+// fixed set like any other meld here).
+inline std::vector<int> shapeWaits(const Counts& closed, int meldSets) {
     std::vector<int> waits;
     for (int t = 0; t < sanma::kTileTypes; ++t) {
-        if (full[t] >= 4) continue;
-        Counts c = full;
+        if (closed[t] >= 4) continue;
+        Counts c = closed;
         c[t]++;
-        const int s = hasMelds ? sanma::shantenStandard(c) : sanma::shantenFast(c);
+        const int s = meldSets == 0
+                          ? sanma::shantenFast(c)
+                          : sanma::shantenStandardFor(c, 4 - meldSets);
         if (s == -1) waits.push_back(t);
     }
     return waits;
 }
 
 // Tenpai test for exhaustive draws (shape only, yaku irrelevant).
-inline bool isTenpaiShape(const Counts& full, bool hasMelds) {
-    return !shapeWaits(full, hasMelds).empty();
+inline bool isTenpaiShape(const Counts& closed, int meldSets) {
+    return !shapeWaits(closed, meldSets).empty();
 }
 
 // ------------------------------------------------------------------
@@ -172,6 +178,9 @@ struct View {
     int drawable = 0; // live-wall tiles remaining (after this draw)
     // Decision context (onDraw):
     bool hasDrawn = false; // false when discarding after a pon
+    // On the discard decision right after own pon: the ponned tile
+    // type, which must not be discarded (kuikae). -1 otherwise.
+    int ponCalledType = -1;
     PhysTile drawn{-1, false};
     bool drawnFromRinshan = false;
     int ownDraws = 0;  // own draws this kyoku incl. rinshan (junme)
@@ -211,8 +220,8 @@ inline Counts visibleCounts(const View& v) {
 
 // Own-discard furiten (shape waits vs own discard history).
 inline bool ownDiscardFuriten(const View& v) {
-    const Counts full = fullCounts(v.hand, v.melds[v.self]);
-    for (int t : shapeWaits(full, v.hasMelds()))
+    const Counts closed = countsOf(v.hand);
+    for (int t : shapeWaits(closed, (int)v.melds[v.self].size()))
         if (v.discardCounts[v.self][t] > 0) return true;
     return false;
 }

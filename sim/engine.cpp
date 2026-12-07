@@ -44,6 +44,10 @@ struct PState {
     bool riichi = false;
     bool dblRiichi = false;
     bool ippatsuOpen = false;
+    // Tile type of the pon this player just made; the immediate
+    // post-pon discard must not be this type (kuikae). Cleared by
+    // that discard (or by any kan/nuki the engine lets follow).
+    int ponCalledType = -1;
     bool tempFuriten = false;
     bool riichiFuriten = false;
     int liveDraws = 0;
@@ -169,6 +173,45 @@ struct Game {
         if (sum != 105000)
             violate(std::string(where) + ": score sum " +
                     std::to_string(sum) + " != 105000");
+        // Kan / dora-indicator bookkeeping: every completed kan owes
+        // exactly one indicator flip, paid at the kan player's next
+        // discard; revealed = 1 (initial) + flips already paid.
+        if (totalKans > 4)
+            violate(std::string(where) + ": totalKans " +
+                    std::to_string(totalKans) + " > 4");
+        if (indicatorsRevealed != 1 + totalKans - pendingKanDora)
+            violate(std::string(where) + ": indicatorsRevealed " +
+                    std::to_string(indicatorsRevealed) +
+                    " != 1 + totalKans " + std::to_string(totalKans) +
+                    " - pendingKanDora " + std::to_string(pendingKanDora));
+        // Riichi state sanity: an open call (pon / open kan / nuki)
+        // permanently bars riichi, and double riichi implies riichi.
+        // (An ankan-only hand is still menzen and may riichi. The
+        // naive global form -- dblRiichi set while callsMade > 0 --
+        // is NOT an invariant: another player's later call raises
+        // callsMade after a legitimate double riichi declaration.)
+        for (int p = 0; p < 3; ++p) {
+            const bool openCalled = !st[p].menzen() || st[p].nuki() > 0;
+            if (openCalled && st[p].riichi)
+                violate(std::string(where) + ": seat " +
+                        std::to_string(p) + " riichi after an open call");
+            if (st[p].dblRiichi && !st[p].riichi)
+                violate(std::string(where) + ": seat " +
+                        std::to_string(p) + " dblRiichi without riichi");
+        }
+    }
+
+    // After a call / nuki resolves, every ippatsu window at the table
+    // must be closed (calls and nuki cancel ippatsu for everyone).
+    // Checked at the resolution sites, not in checkInvariants: a
+    // window legitimately stays open across other players' turns.
+    void checkIppatsuCleared(const char* where) {
+        if (!opt.validate) return;
+        for (int p = 0; p < 3; ++p)
+            if (st[p].ippatsuOpen)
+                violate(std::string(where) +
+                        ": ippatsu window survived a call/nuki (seat " +
+                        std::to_string(p) + ")");
     }
 
     // ---- views ----
@@ -198,6 +241,7 @@ struct Game {
         v.ownDraws = st[self].allDraws;
         v.liveDraws = st[self].liveDraws;
         v.callsMade = callsMade;
+        v.ponCalledType = st[self].ponCalledType;
         v.selfTempFuriten = st[self].tempFuriten;
         v.selfRiichiFuriten = st[self].riichiFuriten;
         return v;
@@ -206,24 +250,20 @@ struct Game {
     // ---- furiten ----
     bool furiten(int p) const {
         if (st[p].tempFuriten || st[p].riichiFuriten) return true;
-        const Counts full = fullCounts(st[p].hand, st[p].melds);
-        for (int t : shapeWaits(full, st[p].hasMelds()))
+        const Counts closed = countsOf(st[p].hand);
+        for (int t : shapeWaits(closed, (int)st[p].melds.size()))
             if (st[p].discardCounts[t] > 0) return true;
         return false;
     }
 
     // ---- win evaluation (authoritative) ----
-    int countDoraAll(const Counts& full, const std::vector<MeldState>& melds,
-                     int p, int redFives) const {
+    // `full` already includes the meld tiles (fullCounts), so dora
+    // are counted from `full` alone. (Counting the melds again on top
+    // double-counted open-hand dora -- audit 2026-12-07, point 7.)
+    int countDoraAll(const Counts& full, int p, int redFives) const {
         int n = 0;
         auto countFor = [&](const std::vector<int>& inds) {
-            for (int ind : inds) {
-                const int d = doraFromIndicator(ind);
-                n += full[d];
-                for (const auto& m : melds)
-                    for (const auto& t : m.tiles)
-                        if (t.type == d) ++n;
-            }
+            for (int ind : inds) n += full[doraFromIndicator(ind)];
         };
         countFor(indicatorTypes());
         if (st[p].riichi) countFor(uraTypes());
@@ -235,7 +275,8 @@ struct Game {
     // situational yaku (rinshan / haitei / houtei / chankan) that
     // engine/score.cpp cannot express: +1 han on top of scoreHand's
     // best interpretation, or a bare win when it is the only yaku
-    // (fu then approximated as 30 -- see README).
+    // (fu then comes from fuForCompleteHand, the score module's
+    // yaku-free decomposition fu).
     WinEval evalWin(int p, PhysTile winTile, bool tsumo, Sit sit,
                     bool ippatsu) const {
         WinEval we;
@@ -274,14 +315,20 @@ struct Game {
             return we;
         }
         if (sit != Sit::None) {
-            Counts full = fullCounts(s.hand, s.melds);
-            if (!tsumo) full[winTile.type]++;
-            const int sh = s.hasMelds() ? shantenStandard(full) : shantenFast(full);
-            if (sh == -1) {
+            // Completeness with the melds FIXED: fuForCompleteHand
+            // enumerates decompositions against the fixed meld groups
+            // and returns 0 for a non-complete hand. A shanten test on
+            // meld-merged counts would let a pon/kan meld split on
+            // paper (pair + sequence piece) and pay phantom wins.
+            const int fu =
+                fuForCompleteHand(closed, melds, winTile.type, ctx);
+            if (fu > 0) {
+                Counts full = fullCounts(s.hand, s.melds);
+                if (!tsumo) full[winTile.type]++;
                 we.win = true;
                 we.situationalOnly = true;
-                we.han = 1 + countDoraAll(full, s.melds, p, redFives);
-                we.fu = 30;
+                we.han = 1 + countDoraAll(full, p, redFives);
+                we.fu = fu;
                 we.pay = paymentsFor(we.han, we.fu, dealerWin, tsumo, 0);
             }
         }
@@ -307,17 +354,31 @@ struct Game {
                            .win;
             case ActType::Discard: {
                 if (a.tileType < 0 || hc[a.tileType] == 0) return false;
+                // Kuikae: on the discard right after a pon, the
+                // ponned tile type itself must not be thrown (a pon
+                // made from three copies in hand leaves a fourth).
+                if (!hasDrawn && s.ponCalledType >= 0 &&
+                    a.tileType == s.ponCalledType)
+                    return false;
                 if (s.riichi) return hasDrawn && a.tileType == drawn.type;
                 return true;
             }
             case ActType::Riichi: {
-                if (s.riichi || !s.menzen() || scores[p] < 1000 ||
-                    drawable() < 3 || a.tileType < 0 ||
+                // Riichi requires a fully closed hand: no open melds
+                // (menzen) and no nukidora -- a nukied North is a call,
+                // so the hand counts as open even with no melds.
+                if (s.riichi || !s.menzen() || s.nuki() > 0 ||
+                    scores[p] < 1000 || drawable() < 3 || a.tileType < 0 ||
                     hc[a.tileType] == 0)
                     return false;
-                Counts after = fullCounts(s.hand, s.melds);
+                Counts after = countsOf(s.hand);
                 after[a.tileType]--;
-                return shantenFast(after) == 0;
+                // Tenpai of the closed part with melds fixed (an
+                // ankan is the only meld a riichi hand can have).
+                return s.melds.empty()
+                           ? shantenFast(after) == 0
+                           : sanma::shantenStandardFor(
+                                 after, 4 - (int)s.melds.size()) == 0;
             }
             case ActType::Ankan:
                 // Engine restriction: no kan while riichi (Majsoul
@@ -485,8 +546,8 @@ struct Game {
     void resolveExhaustive() {
         out.ryukyoku = true;
         for (int p = 0; p < 3; ++p) {
-            const Counts full = fullCounts(st[p].hand, st[p].melds);
-            out.tenpai[p] = isTenpaiShape(full, st[p].hasMelds());
+            const Counts closed = countsOf(st[p].hand);
+            out.tenpai[p] = isTenpaiShape(closed, (int)st[p].melds.size());
         }
         // Nagashi mangan: a player whose discards are ALL terminals /
         // honors and NONE of which was called (pon/daiminkan/nuki-ron
@@ -646,8 +707,8 @@ struct Game {
     void notePassFuriten(int discarder, PhysTile tile) {
         for (int k = 1; k <= 2; ++k) {
             const int q = (discarder + k) % 3;
-            const Counts full = fullCounts(st[q].hand, st[q].melds);
-            const auto waits = shapeWaits(full, st[q].hasMelds());
+            const Counts closed = countsOf(st[q].hand);
+            const auto waits = shapeWaits(closed, (int)st[q].melds.size());
             if (std::find(waits.begin(), waits.end(), tile.type) !=
                 waits.end()) {
                 if (st[q].riichi) st[q].riichiFuriten = true;
@@ -669,6 +730,8 @@ struct Game {
         ++totalKans;
         ++kansBy[p];
         ++callsMade;
+        ++pendingKanDora; // one indicator flip is now owed, paid at
+        // this player's next discard (all kan types alike)
         clearAllIppatsu();
         // Suukaikan abort only when the 4 kans are split across 2+
         // players; one player owning all 4 plays on (suukantsu live).
@@ -706,8 +769,10 @@ struct Game {
                       {"consumed", tileArr(m.tiles)}});
         }
         if (isAnkan) st[p].melds.push_back(m);
+        st[p].ponCalledType = -1; // a kan supersedes the post-pon state
         noteKanCompleted(p);
         checkInvariants("kan");
+        checkIppatsuCleared("kan");
     }
 
     void doPon(int q, int discarder, PhysTile disc) {
@@ -725,6 +790,8 @@ struct Game {
         m.tiles.push_back(takeFromHand(q, disc.type, false));
         m.tiles.push_back(takeFromHand(q, disc.type, false));
         st[q].melds.push_back(m);
+        st[q].ponCalledType = disc.type; // kuikae guard for the
+        // discard this player is about to make
         ++callsMade;
         clearAllIppatsu();
         logEvent({{"type", "pon"},
@@ -733,6 +800,7 @@ struct Game {
                   {"pai", mjaiName(disc)},
                   {"consumed", tileArr({m.tiles[1], m.tiles[2]})}});
         checkInvariants("pon");
+        checkIppatsuCleared("pon");
     }
 
     void doDaiminkan(int q, int discarder, PhysTile disc) {
@@ -756,9 +824,9 @@ struct Game {
                   {"pai", mjaiName(disc)},
                   {"consumed",
                    tileArr({m.tiles[1], m.tiles[2], m.tiles[3]})}});
-        noteKanCompleted(q);
-        ++pendingKanDora; // flipped after q's next discard, like all kans
+        noteKanCompleted(q); // also books the owed dora flip
         checkInvariants("daiminkan");
+        checkIppatsuCleared("daiminkan");
     }
 
     struct Flow {
@@ -777,8 +845,18 @@ struct Game {
             a.tileType = drawn.type;
             a.discardRed = drawn.red;
         } else {
+            // Post-pon fallback: never throw the ponned type itself
+            // (the engine must not commit kuikae on the player's
+            // behalf); take the first tile of any other type.
             a.tileType = st[p].hand.front().type;
             a.discardRed = st[p].hand.front().red;
+            if (st[p].ponCalledType >= 0)
+                for (const auto& t : st[p].hand)
+                    if (t.type != st[p].ponCalledType) {
+                        a.tileType = t.type;
+                        a.discardRed = t.red;
+                        break;
+                    }
         }
         return a;
     }
@@ -891,9 +969,9 @@ Game::Flow Game::runActorTurn(int actor, bool hasDrawn, PhysTile drawn,
                     return {true, -1};
                 }
                 completeKan(actor, a, isAnkan);
-                ++pendingKanDora; // ankan/kakan alike: flip after the
-                // kan player's next discard (chankan above ran first,
-                // on the pre-flip indicator set)
+                // The owed dora flip was booked by noteKanCompleted;
+                // it is paid at this player's next discard below (the
+                // chankan window above ran on the pre-flip indicators).
                 drawn = drawRinshan();
                 st[actor].hand.push_back(drawn);
                 st[actor].allDraws++;
@@ -914,10 +992,12 @@ Game::Flow Game::runActorTurn(int actor, bool hasDrawn, PhysTile drawn,
                 }
                 PhysTile nt = takeFromHand(actor, kNorth, false);
                 st[actor].nukiTiles.push_back(nt);
+                st[actor].ponCalledType = -1; // nuki supersedes it too
                 ++callsMade;
                 clearAllIppatsu();
                 logEvent({{"type", "nukidora"}, {"actor", actor}});
                 checkInvariants("nukidora");
+                checkIppatsuCleared("nukidora");
                 drawn = drawRinshan();
                 st[actor].hand.push_back(drawn);
                 st[actor].allDraws++;
@@ -947,6 +1027,8 @@ Game::Flow Game::runActorTurn(int actor, bool hasDrawn, PhysTile drawn,
                     logEvent({{"type", "reach"}, {"actor", actor}});
                 }
                 PhysTile disc = takeFromHand(actor, a.tileType, a.discardRed);
+                st[actor].ponCalledType = -1; // the post-pon discard
+                // (the only decision the kuikae guard covers) is done
                 st[actor].river.push_back(disc);
                 st[actor].discardCounts[disc.type]++;
                 st[actor].dahaiCount++;

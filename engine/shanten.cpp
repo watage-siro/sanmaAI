@@ -1,6 +1,7 @@
 #include "shanten.h"
 
 #include <algorithm>
+#include <climits>
 #include <utility>
 
 namespace sanma {
@@ -61,19 +62,22 @@ Counts countsFromTiles(const std::vector<std::string>& tiles) {
 // ---------------------------------------------------------------------------
 // Standard form: exhaustive DFS extracting mentsu (triplet/sequence),
 // taatsu (pair-like two-tile shapes) and at most one pair.
-// Maximizes 2*mentsu + min(taatsu, 4-mentsu) + pair; shanten = 8 - max.
+// Maximizes 2*mentsu + min(taatsu, target-mentsu) + pair against the
+// set target (4 for a full hand, less for a closed part with melds);
+// shanten = 2*target - max.
 // ---------------------------------------------------------------------------
 namespace {
 
 struct StandardSearch {
     Counts c;
     int best = -1;
+    int target = 4; // sets the closed part must form (4 - meld count)
 
     void dfs(int mentsu, int taatsu, int pair) {
         int i = 0;
         while (i < kTileTypes && c[i] == 0) ++i;
         if (i == kTileTypes) {
-            int t = std::min(taatsu, 4 - mentsu);
+            int t = std::min(taatsu, target - mentsu);
             best = std::max(best, 2 * mentsu + t + pair);
             return;
         }
@@ -125,11 +129,16 @@ bool isTerminalOrHonor(int i) {
 
 } // namespace
 
-int shantenStandard(const Counts& counts) {
+int shantenStandardFor(const Counts& counts, int targetSets) {
     StandardSearch s;
     s.c = counts;
+    s.target = targetSets;
     s.dfs(0, 0, 0);
-    return 8 - s.best;
+    return 2 * targetSets - s.best;
+}
+
+int shantenStandard(const Counts& counts) {
+    return shantenStandardFor(counts, 4);
 }
 
 int shantenChiitoi(const Counts& c) {
@@ -187,6 +196,66 @@ std::vector<DiscardEval> evaluateDiscards(const Counts& c) {
         w[i]++;
     }
     return out;
+}
+
+// Distance from the nearest suit edge: 1/9 -> 0, 2/8 -> 1, 3/7 -> 2,
+// 4/6 -> 3, 5 -> 4. Number tiles are cut from the outside in.
+static int edgeDistance(int tile) {
+    const int num = tile % 9; // 0-based within the suit
+    return std::min(num, 8 - num);
+}
+
+int discardCutKey(int tile, int seatWind, int roundWind, bool isDora,
+                  bool extraProtected) {
+    // Key = zone * 8 + subrank; smaller is cut earlier. Zones (see
+    // shanten.h): 0 manzu, 1 guest wind, 2 round wind, 3 seat wind /
+    // dragons / manzu dora, 4 pinzu/souzu outside-in, 5 protected.
+    if (tile == kNorth) return 5 * 8; // nukidora: never a normal cut
+    if (isDora) return (tile < 9 ? 3 : 5) * 8; // manzu dora ~ seat zone
+    if (extraProtected) return 5 * 8;          // red five (only copy)
+    if (tile < 9) return edgeDistance(tile);   // manzu: cut first
+    if (tile < 27) return 4 * 8 + edgeDistance(tile); // pinzu/souzu
+    if (tile <= 29) {                                 // winds E/S/W
+        if (tile == roundWind) return 2 * 8; // double wind lands here
+        if (tile == seatWind) return 3 * 8;
+        return 1 * 8; // guest wind
+    }
+    return 3 * 8; // dragons: yakuhai, seat-wind zone
+}
+
+int pickDiscardFromEvals(const std::vector<DiscardEval>& evals,
+                         int seatWind, int roundWind,
+                         const std::vector<int>& doraTypes,
+                         const std::vector<int>& protectedTypes) {
+    int best = -1, bestShanten = INT_MAX, bestUkeire = -1, bestKey = INT_MAX;
+    for (const auto& e : evals) {
+        const bool isDora = std::find(doraTypes.begin(), doraTypes.end(),
+                                      e.tile) != doraTypes.end();
+        const bool prot = std::find(protectedTypes.begin(),
+                                    protectedTypes.end(),
+                                    e.tile) != protectedTypes.end();
+        const int key = discardCutKey(e.tile, seatWind, roundWind, isDora,
+                                      prot);
+        if (e.shanten < bestShanten ||
+            (e.shanten == bestShanten && e.ukeire > bestUkeire) ||
+            (e.shanten == bestShanten && e.ukeire == bestUkeire &&
+             key < bestKey) ||
+            (e.shanten == bestShanten && e.ukeire == bestUkeire &&
+             key == bestKey && e.tile < best)) {
+            bestShanten = e.shanten;
+            bestUkeire = e.ukeire;
+            bestKey = key;
+            best = e.tile;
+        }
+    }
+    return best;
+}
+
+int bestDiscardRanked(const Counts& c, int seatWind, int roundWind,
+                      const std::vector<int>& doraTypes,
+                      const std::vector<int>& protectedTypes) {
+    return pickDiscardFromEvals(evaluateDiscards(c), seatWind, roundWind,
+                                doraTypes, protectedTypes);
 }
 
 namespace {
@@ -260,7 +329,7 @@ int bestDiscard(const Counts& c) {
     }
     if (minShanten == 99) return -1; // no tiles
 
-    int best = -1, bestUkeire = -1;
+    int best = -1, bestUkeire = -1, bestKey = INT_MAX;
     std::vector<std::pair<Counts, int>> ukeireCache; // canonical -> total
     for (int i = 0; i < kTileTypes; ++i) {
         if (afterShanten[i] != minShanten) continue;
@@ -278,8 +347,12 @@ int bestDiscard(const Counts& c) {
             ukeireCache.push_back({key, u});
         }
         w[i]++;
-        if (u > bestUkeire) { // strict: lowest tile index wins ties
+        // (shanten, ukeire) ties fall to the context-free cut order;
+        // equal keys keep the lower tile index (iteration is ascending).
+        const int cutKey = discardCutKey(i, -1, -1, false, false);
+        if (u > bestUkeire || (u == bestUkeire && cutKey < bestKey)) {
             bestUkeire = u;
+            bestKey = cutKey;
             best = i;
         }
     }

@@ -79,4 +79,14 @@ struct ScoreResult {
 ScoreResult scoreHand(const Counts& closed, const std::vector<Meld>& melds,
                       int winTile, const ScoreContext& ctx);
 
+// Fu of a completed hand's best interpretation (highest fu among all
+// decompositions / winning-group choices, chiitoi = 25), computed
+// with the same decomposition enumeration and fu rules as scoreHand
+// but WITHOUT requiring a yaku. Returns 0 when the hand is not
+// complete. Callers that add a situational yaku on top of a hand
+// scoreHand rejects (rinshan / haitei / houtei / chankan as the sole
+// yaku) use this for the fu instead of a flat approximation.
+int fuForCompleteHand(const Counts& closed, const std::vector<Meld>& melds,
+                      int winTile, const ScoreContext& ctx);
+
 } // namespace sanma

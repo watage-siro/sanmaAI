@@ -212,32 +212,34 @@ Eval evaluate(const std::vector<Group>& sets, int pair, Wait wait,
         else add("chinitsu", menzen ? 6 : 5);
     }
 
-    if (ev.yakuHan == 0) return ev; // no yaku: not a win
-    ev.valid = true;
-
-    // Fu.
+    // Fu. Computed even when the hand has no yaku (fuForCompleteHand
+    // reuses it for situational-only wins, where the caller adds the
+    // situational han on top of this fu).
     if (pinfuShape && menzen && ctx.tsumo) {
         ev.fu = 20; // pinfu tsumo
-        return ev;
+    } else {
+        int fu = 20;
+        for (const auto& g : sets) {
+            if (g.sequence) continue;
+            int f = isTerminalOrHonor(g.tile) ? 8 : 4;
+            if (g.open) f /= 2;
+            if (g.quad) f *= 4;
+            fu += f;
+        }
+        if (isDragon(pair)) fu += 2;
+        if (pair == ctx.seatWind) fu += 2;
+        if (pair == ctx.roundWind) fu += 2;
+        if (wait == Wait::Tanki || wait == Wait::Kanchan ||
+            wait == Wait::Penchan)
+            fu += 2;
+        if (ctx.tsumo) fu += 2;
+        else if (menzen) fu += 10; // menzen ron
+        if (fu == 20) fu = 30;     // open pinfu-shape ron counts 30
+        ev.fu = (fu + 9) / 10 * 10;
     }
-    int fu = 20;
-    for (const auto& g : sets) {
-        if (g.sequence) continue;
-        int f = isTerminalOrHonor(g.tile) ? 8 : 4;
-        if (g.open) f /= 2;
-        if (g.quad) f *= 4;
-        fu += f;
-    }
-    if (isDragon(pair)) fu += 2;
-    if (pair == ctx.seatWind) fu += 2;
-    if (pair == ctx.roundWind) fu += 2;
-    if (wait == Wait::Tanki || wait == Wait::Kanchan ||
-        wait == Wait::Penchan)
-        fu += 2;
-    if (ctx.tsumo) fu += 2;
-    else if (menzen) fu += 10; // menzen ron
-    if (fu == 20) fu = 30;     // open pinfu-shape ron counts 30
-    ev.fu = (fu + 9) / 10 * 10;
+
+    if (ev.yakuHan == 0) return ev; // no yaku: not a win
+    ev.valid = true;
     return ev;
 }
 
@@ -447,6 +449,68 @@ void checkPatterns(const Counts& full, const Counts& closed,
     if (shapeValid) heavenly();
 }
 
+// Invoke fn(Eval) for every interpretation of a complete hand:
+// each standard decomposition x each winning-group choice, plus the
+// chiitoi form. Shared by scoreHand (which keeps only interpretations
+// with a yaku) and fuForCompleteHand (which needs the fu of the best
+// interpretation even when no yaku is present).
+template <typename F>
+void forEachInterpretation(const Counts& closed,
+                           const std::vector<Meld>& melds, int winTile,
+                           const ScoreContext& ctx, F&& fn) {
+    Counts full = closed;
+    full[winTile]++;
+
+    bool menzen = true;
+    std::vector<Group> meldGroups;
+    for (const auto& m : melds) {
+        Group g = meldGroup(m);
+        if (g.open) menzen = false;
+        meldGroups.push_back(g);
+    }
+
+    for (const auto& d : enumerateDecomps(full)) {
+        std::vector<Group> sets = d.sets;
+        sets.insert(sets.end(), meldGroups.begin(), meldGroups.end());
+        const int closedSets = static_cast<int>(d.sets.size());
+        for (int w = -1; w < closedSets; ++w) {
+            Wait wait;
+            std::vector<Group> s = sets;
+            if (w < 0) {
+                if (d.pair != winTile) continue;
+                wait = Wait::Tanki;
+            } else {
+                const Group& g = d.sets[w];
+                if (g.sequence) {
+                    if (winTile < g.tile || winTile > g.tile + 2) continue;
+                    const int pos = winTile - g.tile;
+                    if (pos == 1) wait = Wait::Kanchan;
+                    else if (pos == 0)
+                        wait = g.tile % 9 == 6 ? Wait::Penchan : Wait::Ryanmen;
+                    else
+                        wait = g.tile % 9 == 0 ? Wait::Penchan : Wait::Ryanmen;
+                } else {
+                    if (g.tile != winTile) continue;
+                    wait = Wait::Shanpon;
+                    if (!ctx.tsumo) s[w].open = true; // ron triplet is open
+                }
+            }
+            fn(evaluate(s, d.pair, wait, ctx, menzen));
+        }
+    }
+
+    // Chiitoi form (closed hands only, 7 distinct pairs).
+    if (melds.empty()) {
+        int pairs = 0;
+        bool chiitoi = true;
+        for (int t = 0; t < kTileTypes; ++t) {
+            if (full[t] == 2) pairs++;
+            else if (full[t] != 0) chiitoi = false;
+        }
+        if (chiitoi && pairs == 7) fn(evaluateChiitoi(full, ctx));
+    }
+}
+
 } // namespace
 
 ScoreResult scoreHand(const Counts& closed, const std::vector<Meld>& melds,
@@ -510,47 +574,8 @@ ScoreResult scoreHand(const Counts& closed, const std::vector<Meld>& melds,
         }
     };
 
-    // Standard form: every decomposition x every winning-group choice.
-    for (const auto& d : enumerateDecomps(full)) {
-        std::vector<Group> sets = d.sets;
-        sets.insert(sets.end(), meldGroups.begin(), meldGroups.end());
-        const int closedSets = static_cast<int>(d.sets.size());
-        for (int w = -1; w < closedSets; ++w) {
-            Wait wait;
-            std::vector<Group> s = sets;
-            if (w < 0) {
-                if (d.pair != winTile) continue;
-                wait = Wait::Tanki;
-            } else {
-                const Group& g = d.sets[w];
-                if (g.sequence) {
-                    if (winTile < g.tile || winTile > g.tile + 2) continue;
-                    const int pos = winTile - g.tile;
-                    if (pos == 1) wait = Wait::Kanchan;
-                    else if (pos == 0)
-                        wait = g.tile % 9 == 6 ? Wait::Penchan : Wait::Ryanmen;
-                    else
-                        wait = g.tile % 9 == 0 ? Wait::Penchan : Wait::Ryanmen;
-                } else {
-                    if (g.tile != winTile) continue;
-                    wait = Wait::Shanpon;
-                    if (!ctx.tsumo) s[w].open = true; // ron triplet is open
-                }
-            }
-            consider(evaluate(s, d.pair, wait, ctx, menzen));
-        }
-    }
-
-    // Chiitoi form (closed hands only, 7 distinct pairs).
-    if (melds.empty()) {
-        int pairs = 0;
-        bool chiitoi = true;
-        for (int t = 0; t < kTileTypes; ++t) {
-            if (full[t] == 2) pairs++;
-            else if (full[t] != 0) chiitoi = false;
-        }
-        if (chiitoi && pairs == 7) consider(evaluateChiitoi(full, ctx));
-    }
+    // Standard form + chiitoi form, every interpretation.
+    forEachInterpretation(closed, melds, winTile, ctx, consider);
 
     if (!best.valid) return ScoreResult{};
     result.win = true;
@@ -566,6 +591,20 @@ ScoreResult scoreHand(const Counts& closed, const std::vector<Meld>& melds,
     result.akadora = ctx.redFives;
     result.nukidora = ctx.nukidora;
     return result;
+}
+
+int fuForCompleteHand(const Counts& closed, const std::vector<Meld>& melds,
+                      int winTile, const ScoreContext& ctx) {
+    // The situational-only caller fixes the han itself (situational
+    // yaku + dora), so among the no-yaku interpretations the highest
+    // fu is also the highest payment. Chiitoi contributes its fixed
+    // 25 fu through evaluateChiitoi.
+    int best = 0;
+    forEachInterpretation(closed, melds, winTile, ctx,
+                          [&](const Eval& ev) {
+                              if (ev.fu > best) best = ev.fu;
+                          });
+    return best;
 }
 
 } // namespace sanma

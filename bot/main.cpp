@@ -151,6 +151,38 @@ struct Bot {
         return red;
     }
 
+    // Dora tile for an indicator tile; mirrors sim/sim_types.h
+    // doraFromIndicator (incl. the sanma manzu 1m <-> 9m cycle).
+    static int doraTypeOf(int ind) {
+        if (ind < 27) {
+            const int suit = ind / 9, num = ind % 9;
+            if (suit == 0 && num == 0) return 8; // 1m -> 9m
+            return suit * 9 + (num + 1) % 9;
+        }
+        if (ind < 31) return 27 + (ind - 27 + 1) % 4; // E->S->W->N->E
+        return 31 + (ind - 31 + 1) % 3;              // P->F->C->P
+    }
+
+    // Heuristic (v0) discard with the value-aware tie-break and full
+    // context: seat / round wind, dora types from the indicators, and
+    // protection for a 5-type whose only copy in hand is the red five
+    // (pickTileString would have to throw the red one).
+    int heuristicDiscardPick(const Counts& c) const {
+        std::vector<int> doraTypes;
+        for (int ind : doraIndicators) doraTypes.push_back(doraTypeOf(ind));
+        std::vector<int> protectedTypes;
+        for (int t : {4, 13, 22}) { // 5m / 5p / 5s
+            const std::string base = tileName(t);
+            bool hasRed = false, hasPlain = false;
+            for (const auto& s : hand) {
+                if (s == base) hasPlain = true;
+                else if (s == base + "r") hasRed = true;
+            }
+            if (hasRed && !hasPlain) protectedTypes.push_back(t);
+        }
+        return bestDiscardRanked(c, jikaze, bakaze, doraTypes, protectedTypes);
+    }
+
     // Tile types that complete this (3n+1) hand by shape, regardless
     // of yaku. Furiten is defined over these.
     std::vector<int> winningTiles(const Counts& c) const {
@@ -219,7 +251,7 @@ struct Bot {
         } catch (const std::exception&) {
             evals.clear();
         }
-        if (evals.empty()) return dahaiJson(bestDiscard(c));
+        if (evals.empty()) return dahaiJson(heuristicDiscardPick(c));
 
         // Riichi decision: for discards that leave a tenpai hand,
         // compare the hand's EV locked in riichi vs staying dama.
@@ -303,7 +335,7 @@ struct Bot {
                 return {{"type", "reach"}, {"actor", id}};
             }
         }
-        return dahaiJson(bestDiscard(c));
+        return dahaiJson(heuristicDiscardPick(c));
     }
 
     json actOnTsumo() { return useEv ? actOnTsumoEv() : actOnTsumoHeuristic(); }

@@ -70,10 +70,13 @@ Action tsumogiriAction(const View& v) {
 // HeuristicPlayer (bot v0 rules; riichi rule per the Phase 3 spec)
 // ------------------------------------------------------------------
 
-// Fast mirrors of shanten.cpp's evaluateDiscards / bestDiscard on
-// top of shantenFast (results verified identical on 420k random
-// hands; the public versions run the slow DFS shanten and are far
-// too slow for per-draw simulator use).
+// Fast mirrors of shanten.cpp's evaluateDiscards / bestDiscard /
+// bestDiscardRanked on top of shantenFast (results verified identical
+// on 420k random hands; the public versions run the slow DFS shanten
+// and are far too slow for per-draw simulator use). The tie-break
+// logic itself is shared: both sides funnel into
+// sanma::pickDiscardFromEvals, so only the (shanten, ukeire) numbers
+// can differ -- and those are what the equivalence check covers.
 int fastUkeireTotal(const Counts& c) {
     const int base = shantenFast(c);
     int total = 0;
@@ -99,27 +102,71 @@ std::vector<DiscardEval> fastEvaluateDiscards(const Counts& c) {
     return out;
 }
 
-int fastBestDiscard(const Counts& c) {
-    int best = -1, bestShanten = 99, bestUkeire = -1;
-    for (const auto& e : fastEvaluateDiscards(c)) {
-        if (e.shanten < bestShanten ||
-            (e.shanten == bestShanten && e.ukeire > bestUkeire)) {
-            bestShanten = e.shanten;
-            bestUkeire = e.ukeire;
-            best = e.tile;
-        }
-    }
-    return best;
+// Context-free mirror of bestDiscard, kept for the engine<->mirror
+// equivalence check (the players themselves always have context and
+// use the ranked form below).
+[[maybe_unused]] int fastBestDiscard(const Counts& c) {
+    return pickDiscardFromEvals(fastEvaluateDiscards(c), -1, -1, {}, {});
+}
+
+int fastBestDiscardRanked(const Counts& c, int seatWind, int roundWind,
+                          const std::vector<int>& doraTypes,
+                          const std::vector<int>& protectedTypes) {
+    return pickDiscardFromEvals(fastEvaluateDiscards(c), seatWind, roundWind,
+                                doraTypes, protectedTypes);
 }
 
 Action heuristicDiscard(const View& v) {
-    return discardAction(fastBestDiscard(countsOf(v.hand)), false);
+    // Value-aware tie-break with full context: dora types from the
+    // revealed indicators, plus a 5-type whose only copy in hand is
+    // the red five (discarding that type would throw the red one;
+    // with a plain copy present the engine throws the plain one).
+    std::vector<int> doraTypes;
+    for (int ind : v.doraIndicators)
+        doraTypes.push_back(doraFromIndicator(ind));
+    std::vector<int> protectedTypes;
+    for (int t : {4, 13, 22}) { // 5m / 5p / 5s
+        int red = 0, plain = 0;
+        for (const auto& pt : v.hand)
+            if (pt.type == t) (pt.red ? red : plain)++;
+        if (red > 0 && plain == 0) protectedTypes.push_back(t);
+    }
+    return discardAction(fastBestDiscardRanked(countsOf(v.hand), v.seatWind(),
+                                               v.roundWind, doraTypes,
+                                               protectedTypes),
+                         false);
+}
+
+// Discard on the post-pon decision: the same ranked choice as
+// heuristicDiscard (same dora / red-five context) but with the
+// ponned tile type removed from the candidates -- kuikae is illegal
+// there and the engine would substitute a fallback discard for it.
+Action postPonDiscard(const View& v) {
+    if (v.ponCalledType < 0) return heuristicDiscard(v);
+    std::vector<int> doraTypes;
+    for (int ind : v.doraIndicators)
+        doraTypes.push_back(doraFromIndicator(ind));
+    std::vector<int> protectedTypes;
+    for (int t : {4, 13, 22}) { // 5m / 5p / 5s
+        int red = 0, plain = 0;
+        for (const auto& pt : v.hand)
+            if (pt.type == t) (pt.red ? red : plain)++;
+        if (red > 0 && plain == 0) protectedTypes.push_back(t);
+    }
+    std::vector<DiscardEval> evals;
+    for (const auto& e : fastEvaluateDiscards(countsOf(v.hand)))
+        if (e.tile != v.ponCalledType) evals.push_back(e);
+    if (evals.empty()) return heuristicDiscard(v);
+    return discardAction(pickDiscardFromEvals(evals, v.seatWind(),
+                                              v.roundWind, doraTypes,
+                                              protectedTypes),
+                         false);
 }
 
 } // namespace
 
 Action HeuristicPlayer::onDraw(const View& v) {
-    if (!v.hasDrawn) return heuristicDiscard(v); // after a pon (never: we pass)
+    if (!v.hasDrawn) return postPonDiscard(v); // after a pon (never: we pass)
     if (tsumoWin(v)) {
         Action a;
         a.type = ActType::Tsumo;
@@ -136,14 +183,17 @@ Action HeuristicPlayer::onDraw(const View& v) {
     // Riichi: tenpai discard where the hand has value (yakuhai pair/
     // triplet or a dora) or a good wait (>= 2 wait types or >= 4
     // winning copies left). Deterministic: best ukeire, then type.
-    if (v.scores[v.self] >= 1000 && v.drawable >= 3 && v.menzen()) {
+    // Nuki counts as an open call and bars riichi (menzen() alone
+    // does not see it), so it is gated explicitly.
+    if (v.scores[v.self] >= 1000 && v.drawable >= 3 && v.menzen() &&
+        v.nuki[v.self] == 0) {
         const Counts visible = visibleCounts(v);
         int bestType = -1, bestUkeire = -1;
         for (const auto& e : fastEvaluateDiscards(c)) {
             if (e.shanten != 0) continue;
             Counts after = c;
             after[e.tile]--;
-            const auto waits = shapeWaits(after, false);
+            const auto waits = shapeWaits(after, 0);
             int copiesLeft = 0;
             for (int t : waits) copiesLeft += 4 - after[t] - visible[t];
             int valueTiles = 0; // dora + reds in the hand after discard
@@ -246,7 +296,7 @@ std::vector<int> handTypes(const View& v) {
 } // namespace
 
 Action EvPlayer::onDraw(const View& v) {
-    if (!v.hasDrawn) return heuristicDiscard(v); // unreachable: we never pon
+    if (!v.hasDrawn) return postPonDiscard(v); // unreachable: we never pon
     if (tsumoWin(v)) {
         Action a;
         a.type = ActType::Tsumo;
@@ -276,8 +326,10 @@ Action EvPlayer::onDraw(const View& v) {
 
     // Riichi decision, mirroring the mjai bot (incl. the audit 8-2
     // guard: the riichi candidate must also beat the best overall
-    // discard outcome).
-    if (v.scores[v.self] >= 1000 && v.drawable >= 3) {
+    // discard outcome). Nuki bars riichi (open call); this player
+    // never opens otherwise, so menzen is implied.
+    if (v.scores[v.self] >= 1000 && v.drawable >= 3 &&
+        v.nuki[v.self] == 0) {
         int bestReachTile = -1;
         double bestReachEv = 0.0;
         for (const auto& e : evals) {
@@ -287,7 +339,7 @@ Action EvPlayer::onDraw(const View& v) {
             Counts visAfter = visible;
             visAfter[e.tile]++;
             EvContext hctx = ectx;
-            const auto waits = shapeWaits(after, false);
+            const auto waits = shapeWaits(after, 0);
             bool fur = hctx.furiten;
             for (int t : waits) {
                 if (ectx.ownDiscards[t] > 0) fur = true;
@@ -325,8 +377,8 @@ Action EvPlayer::onDraw(const View& v) {
 Action EvPlayer::onDiscard(const View& v, int, PhysTile tile, bool) {
     Action a;
     if (static_cast<int>(v.hand.size()) % 3 == 1) {
-        const Counts full = fullCounts(v.hand, v.melds[v.self]);
-        const auto waits = shapeWaits(full, v.hasMelds());
+        const Counts closed = countsOf(v.hand);
+        const auto waits = shapeWaits(closed, (int)v.melds[v.self].size());
         if (std::find(waits.begin(), waits.end(), tile.type) != waits.end() &&
             ronWin(v, tile) && !isFuriten(v))
             a.type = ActType::Ron;
@@ -354,9 +406,18 @@ int RandomPlayer::pick(const std::vector<int>& xs) {
 
 Action RandomPlayer::onDraw(const View& v) {
     if (!v.hasDrawn) {
+        // After a pon: random type, but never the ponned type
+        // itself (kuikae would be replaced by an engine fallback).
+        std::vector<int> types = handTypes(v);
+        if (v.ponCalledType >= 0 && types.size() > 1) {
+            std::vector<int> filtered;
+            for (int t : types)
+                if (t != v.ponCalledType) filtered.push_back(t);
+            if (!filtered.empty()) types = filtered;
+        }
         Action a;
         a.type = ActType::Discard;
-        a.tileType = pick(handTypes(v));
+        a.tileType = pick(types);
         return a;
     }
     if (tsumoWin(v) && chance(0.9)) {
@@ -402,7 +463,7 @@ Action RandomPlayer::onDraw(const View& v) {
         }
     }
     if (v.scores[v.self] >= 1000 && v.drawable >= 3 && v.menzen() &&
-        chance(0.3)) {
+        v.nuki[v.self] == 0 && chance(0.3)) {
         std::vector<int> tenpaiDiscards;
         for (const auto& e : fastEvaluateDiscards(c))
             if (e.shanten == 0) tenpaiDiscards.push_back(e.tile);
