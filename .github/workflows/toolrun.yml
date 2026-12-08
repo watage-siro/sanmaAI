@@ -1,0 +1,42 @@
+name: toolrun
+
+# Generic heavy-job runner: dispatch with a shell command, get the
+# results back as an artifact. For replay / label-generation / other
+# CPU-heavy tool runs that do not fit the local VM.
+# Usage: gh workflow run toolrun.yml -f command="..." -f artifact_path="..."
+
+on:
+  workflow_dispatch:
+    inputs:
+      command:
+        description: "Shell command to run from the repo root"
+        required: true
+        type: string
+      artifact_path:
+        description: "Path(s) to upload as artifact (one per line)"
+        required: false
+        default: "toolrun-output.log"
+        type: string
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v5
+      - name: Run command
+        shell: bash
+        env:
+          TOOLRUN_CMD: ${{ inputs.command }}
+        run: |
+          set -o pipefail
+          bash -c "$TOOLRUN_CMD" 2>&1 | tee toolrun-output.log
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: toolrun-${{ github.run_id }}
+          path: |
+            ${{ inputs.artifact_path }}
+            toolrun-output.log
+          if-no-files-found: warn
