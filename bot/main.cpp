@@ -14,6 +14,10 @@
 //     falls back to the v0 shanten/ukeire heuristic if EV fails
 //   * riichi when the EV of the tenpai hand in riichi mode beats its
 //     dama EV (and our score is >= 1000); after riichi, tsumogiri only
+//   * kyushu kyuhai on the first draw when the hand fails the root
+//     kokushi screen badly, and the root kokushi entry screen on
+//     every discard (batch C1; ev.h kokushiRootScreenBlocks /
+//     kyushuKyuhaiPolicy, same policies as the sim's EvPlayer)
 //   * ron on opponents' discards whenever the hand has a yaku and is
 //     not furiten (own-discard / riichi-pass / temporary furiten are
 //     all tracked); the same ron test also answers the kan and
@@ -292,6 +296,17 @@ struct Bot {
         json hora;
         if (checkTsumoHora(hora)) return hora;
         Counts c = counts();
+        // Kyushu kyuhai (batch C1): on our first draw, with no
+        // calls made by anyone yet (firstTurnClean), declare the
+        // abort when the hand fails the kokushi root screen badly
+        // (ev.h: kyushuKyuhaiPolicy). In mjai the declaration is
+        // the ryukyoku action answering our own tsumo. Declared
+        // before the nukidora decision below: nukidora is a call
+        // and would void the abort. The --heuristic mode is the
+        // frozen v0 baseline and does not declare.
+        if (ownDrawCount == 1 && firstTurnClean && kyushuKyuhaiPolicy(c)) {
+            return {{"type", "ryukyoku"}};
+        }
         if (riichiDeclared || riichi) {
             // Riichi'd hand cannot change: tsumogiri (agari handled above).
             return {{"type", "dahai"}, {"actor", id}, {"pai", drawn}, {"tsumogiri", true}};
@@ -313,6 +328,13 @@ struct Bot {
             evals.clear();
         }
         if (evals.empty()) return dahaiJson(heuristicDiscardPick(c));
+        // Root kokushi entry screen (batch C1, ev.h): the dama
+        // discard we would actually play is the first unblocked
+        // entry; the riichi comparison below must beat THAT
+        // discard (the audit 8-2 guard applied to the screened
+        // pick), exactly as in EvPlayer. Riichi candidates are
+        // tenpai discards and are never blocked.
+        const DiscardEv& front = evals[kokushiScreenPick(c, evals)];
 
         // Riichi decision: for discards that leave a tenpai hand,
         // compare the hand's EV locked in riichi vs staying dama.
@@ -351,12 +373,13 @@ struct Bot {
                 }
             }
             // Declare only if the riichi candidate also beats the
-            // best overall discard outcome: evals.front() may be a
-            // shanten-back whose dama EV exceeds the riichi EV, and
-            // the riichi comparison must not silently override the
-            // discard evaluation's pick (audit 2026-12-06, finding
-            // 8-2). When the front pick IS the riichi candidate,
-            // ri.ev > dama.ev above is the whole criterion.
+            // best overall discard outcome: the screened front pick
+            // may be a shanten-back whose dama EV exceeds the riichi
+            // EV, and the riichi comparison must not silently
+            // override the discard evaluation's pick (audit
+            // 2026-12-06, finding 8-2). When the front pick IS the
+            // riichi candidate, ri.ev > dama.ev above is the whole
+            // criterion.
             // The sim engine rejects a reach declaration when
             // fewer than 3 drawable tiles remain after this draw;
             // wallLeft is exactly that count here, so the bot
@@ -364,8 +387,8 @@ struct Bot {
             // the engine would refuse (redesign stage 4,
             // 2026-12-08).
             if (bestReachTile >= 0 && wallLeft >= 3 &&
-                (evals.front().tile == bestReachTile ||
-                 bestReachEv > evals.front().ev)) {
+                (front.tile == bestReachTile ||
+                 bestReachEv > front.ev)) {
                 reachDiscard = pickTileString(bestReachTile);
                 reachDiscardTsumogiri = (reachDiscard == drawn);
                 pendingReach = true;
@@ -374,7 +397,7 @@ struct Bot {
                 return {{"type", "reach"}, {"actor", id}};
             }
         }
-        return dahaiJson(evals.front().tile);
+        return dahaiJson(front.tile);
     }
 
     json actOnTsumoHeuristic() {

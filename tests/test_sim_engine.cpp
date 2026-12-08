@@ -3529,6 +3529,93 @@ static bool horaFollows(const std::vector<json>& events, size_t j, int q,
     return false;
 }
 
+// ------------------------------------------------------------------
+// W. Root kokushi screen + kyushu policy (post-redesign batch C1):
+// View-level tests of EvPlayer's root decisions.
+//   (a) fixture A (9 yaochu types + sequence): the evaluator's raw
+//       top discards all leave kokushi the sole leader at 9 types;
+//       EvPlayer's played discard must NOT be one of them, under
+//       both profiles (LIVE takes the EV path, SIM the bypass or
+//       the EV path -- both are screened);
+//   (b) the same hand with 10 types available (fixture B shape):
+//       the screen does not block the evaluator's pick;
+//   (c) kyushu: a stranded 9-kind first draw (liveDraws == 1, no
+//       calls) declares the abort; 10 kinds and a live chiitoi
+//       route do not; a later draw (liveDraws > 1) never does.
+// ------------------------------------------------------------------
+
+static void testKokushiScreenAndKyushu() {
+    // (a) types: 1m 9m 1p 9p 1s 9s E S W 2p 3p 4p 5s + drawn 6s
+    {
+        const std::vector<int> tiles = {0, 8, 9, 17, 18, 26, 27, 28,
+                                        29, 10, 11, 12, 22, 23};
+        for (int prof = 0; prof < 2; ++prof) {
+            View v = drawViewOf(tiles, 23);
+            EvPlayer ev(prof == 0 ? evLiveProfile() : evSimProfile());
+            const Action a = ev.onDraw(v);
+            bool ok = a.type == ActType::Discard;
+            if (ok) {
+                Counts after = countsOf(v.hand);
+                after[a.tileType]--;
+                ok = !sanma::kokushiRootScreenBlocks(after);
+            }
+            check(prof == 0 ? "W EvPlayer LIVE pick is not kokushi-led weak"
+                            : "W EvPlayer SIM pick is not kokushi-led weak",
+                  ok, "action type " + std::to_string((int)a.type) +
+                          " tile " + std::to_string(a.tileType));
+        }
+    }
+    // (b) types: 1m 9m 1p 9p 1s 9s E S W N 3p 4p 5p + drawn 6p.
+    // The evaluator's front pick (3p, keeping 10 types) stands.
+    {
+        const std::vector<int> tiles = {0, 8, 9, 17, 18, 26, 27, 28,
+                                        29, 30, 11, 12, 13, 14};
+        View v = drawViewOf(tiles, 14);
+        EvPlayer ev(evLiveProfile());
+        const Action a = ev.onDraw(v);
+        check("W EvPlayer keeps the 10-type evaluator pick",
+              a.type == ActType::Discard && a.tileType == 11,
+              "action type " + std::to_string((int)a.type) + " tile " +
+                  std::to_string(a.tileType));
+    }
+    // (c) kyushu fixtures (tile types; drawn tile last).
+    {
+        // Stranded 9 kinds: 1m 9m 1p 9p 1s 9s E S W 2p 3p 4p 5s 6s.
+        const std::vector<int> stranded = {0, 8, 9, 17, 18, 26, 27, 28,
+                                           29, 10, 11, 12, 22, 23};
+        View v = drawViewOf(stranded, 23);
+        v.liveDraws = 1;
+        EvPlayer ev(evSimProfile());
+        check("W EvPlayer declares kyushu on a stranded 9-kind draw",
+              ev.onDraw(v).type == ActType::Kyushu);
+        View vLate = drawViewOf(stranded, 23);
+        vLate.liveDraws = 2;
+        check("W no kyushu after the first draw",
+              ev.onDraw(vLate).type != ActType::Kyushu);
+        // 10 kinds: pursuit sanctioned, no abort.
+        const std::vector<int> ten = {0, 8, 9, 17, 18, 26, 27, 28,
+                                      29, 30, 10, 12, 14, 20};
+        View v10 = drawViewOf(ten, 20);
+        v10.liveDraws = 1;
+        check("W no kyushu at 10 kinds",
+              ev.onDraw(v10).type != ActType::Kyushu);
+        // Chiitoi route alive (5 pairs): no abort.
+        const std::vector<int> chii = {0, 0, 17, 17, 18, 18, 27, 27,
+                                       28, 28, 8, 9, 26, 29};
+        View vc = drawViewOf(chii, 29);
+        vc.liveDraws = 1;
+        check("W no kyushu with a live chiitoi route",
+              ev.onDraw(vc).type != ActType::Kyushu);
+        // A call already made voids the policy (engine legality
+        // would reject it too).
+        View vCalled = drawViewOf(stranded, 23);
+        vCalled.liveDraws = 1;
+        vCalled.callsMade = 1;
+        check("W no kyushu once a call was made",
+              ev.onDraw(vCalled).type != ActType::Kyushu);
+    }
+}
+
 static void testPassFuritenYakuless() {
     g_replayTrackFuriten = true;
     ShanponProbe probe;
@@ -4837,6 +4924,7 @@ int main() {
         testKanWindowPassFuriten();
     }
     if (want("V")) testSituationalRon();
+    if (want("W")) testKokushiScreenAndKyushu();
     std::printf("test_sim_engine: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

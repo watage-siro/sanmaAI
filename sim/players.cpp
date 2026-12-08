@@ -344,6 +344,42 @@ std::vector<int> handTypes(const View& v) {
     return types;
 }
 
+// EvPlayer's heuristic fallback (SIM high-shanten bypass and the
+// evaluator-failure fallback), with the root kokushi entry screen
+// applied (ev.h): when the ranked pick would leave a kokushi-led
+// weak hand, re-rank the unblocked discards with the same context
+// and tie-breaks. HeuristicPlayer keeps the unscreened
+// heuristicDiscard -- it is the fixed L1 environment and must not
+// change with the EV seat's policies.
+Action evHeuristicDiscard(const View& v) {
+    const Action a = heuristicDiscard(v);
+    const Counts c = countsOf(v.hand);
+    Counts after = c;
+    after[a.tileType]--;
+    if (!kokushiRootScreenBlocks(after)) return a;
+    std::vector<int> doraTypes;
+    for (int ind : v.doraIndicators)
+        doraTypes.push_back(doraFromIndicator(ind));
+    std::vector<int> protectedTypes;
+    for (int t : {4, 13, 22}) { // 5m / 5p / 5s
+        int red = 0, plain = 0;
+        for (const auto& pt : v.hand)
+            if (pt.type == t) (pt.red ? red : plain)++;
+        if (red > 0 && plain == 0) protectedTypes.push_back(t);
+    }
+    std::vector<DiscardEval> evals;
+    for (const auto& e : fastEvaluateDiscards(c)) {
+        Counts af = c;
+        af[e.tile]--;
+        if (!kokushiRootScreenBlocks(af)) evals.push_back(e);
+    }
+    if (evals.empty()) return a;
+    return discardAction(pickDiscardFromEvals(evals, v.seatWind(),
+                                              v.roundWind, doraTypes,
+                                              protectedTypes),
+                         false);
+}
+
 } // namespace
 
 int evTurnsAhead(const View& v) {
@@ -368,8 +404,21 @@ Action EvPlayer::onDraw(const View& v) {
         a.type = ActType::Tsumo;
         return a;
     }
+    const Counts c0 = countsOf(v.hand);
+    // Kyushu kyuhai (batch C1): on the first draw, with no calls
+    // made by anyone, declare the abort when the hand fails the
+    // kokushi root screen badly (ev.h: kyushuKyuhaiPolicy -- 9
+    // yaochu kinds and no competing route within 5 shanten). The
+    // engine re-checks legality; this is the policy decision only.
+    // Declared before the nuki decision: nukidora is a call and
+    // would void the abort.
+    if (v.liveDraws == 1 && v.callsMade == 0 && kyushuKyuhaiPolicy(c0)) {
+        Action a;
+        a.type = ActType::Kyushu;
+        return a;
+    }
     if (v.riichi[v.self]) return tsumogiriAction(v);
-    const Counts c = countsOf(v.hand);
+    const Counts c = c0;
     // Nuki needs a replacement draw: illegal when the wall is empty.
     // The policy guard (nukiGuardOk) additionally refuses to nuki
     // a North the hand's live route needs (e.g. kokushi's 13th
@@ -381,7 +430,7 @@ Action EvPlayer::onDraw(const View& v) {
         return a;
     }
     if (profile_.bypassHighShanten && shantenFastGated(c) >= 3)
-        return heuristicDiscard(v);
+        return evHeuristicDiscard(v);
     const int turns = evTurnsAhead(v);
     const EvParams& params = profile_.params;
     const EvContext ectx = makeEvCtx(v);
@@ -392,7 +441,15 @@ Action EvPlayer::onDraw(const View& v) {
     } catch (const std::exception&) {
         evals.clear();
     }
-    if (evals.empty()) return heuristicDiscard(v);
+    if (evals.empty()) return evHeuristicDiscard(v);
+    // Root kokushi entry screen (batch C1, ev.h): the discard we
+    // would actually play dama is the first unblocked entry, not
+    // necessarily evals.front(); the riichi comparison below must
+    // beat THAT discard (the audit 8-2 guard applied to the
+    // screened pick). Riichi candidates are tenpai discards, whose
+    // resulting hands are never blocked (tenpai is never masked),
+    // so the riichi scan itself is unchanged.
+    const DiscardEv& front = evals[kokushiScreenPick(c, evals)];
 
     // Riichi decision, mirroring the mjai bot (incl. the audit 8-2
     // guard: the riichi candidate must also beat the best overall
@@ -434,15 +491,15 @@ Action EvPlayer::onDraw(const View& v) {
             }
         }
         if (bestReachTile >= 0 &&
-            (evals.front().tile == bestReachTile ||
-             bestReachEv > evals.front().ev)) {
+            (front.tile == bestReachTile ||
+             bestReachEv > front.ev)) {
             Action a;
             a.type = ActType::Riichi;
             a.tileType = bestReachTile;
             return a;
         }
     }
-    return discardAction(evals.front().tile, false);
+    return discardAction(front.tile, false);
 }
 
 Action EvPlayer::onDiscard(const View& v, int, PhysTile tile, bool) {

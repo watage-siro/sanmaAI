@@ -235,4 +235,46 @@ std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,
                                           int turns,
                                           EvStats* stats = nullptr);
 
+// ---- Root-level hand-building policies (post-redesign batch C1) ----
+//
+// Kokushi entry screen (developer ruling, 2026-12-08): kokushi is
+// pursued from >= 10 distinct yaochu types; at <= 9 types it must
+// not LEAD root discard decisions. The screen lives at the root
+// only -- the DP still values kokushi lines inside the lookahead,
+// and kokushi tenpai / completion is never masked (the predicate
+// below is false whenever kokushi shanten <= 0, mirroring the
+// chiitoi gate's <= 0 exception). Batch B measured why: 88% of
+// kokushi first-commitments in the screening logs landed at <= 9
+// types, where the evaluator's implied kokushi win probability is
+// 0.0-0.1% (SIM frame) against the developer's 4.9-9.4% full-kyoku
+// benchmarks -- inside its truncated frame the evaluator was
+// pursuing the yakuman payoff size, not the probability.
+
+// True when a 3n+1 hand is "kokushi-led and weak": kokushi is the
+// sole decision-shanten leader (strictly below standard and below
+// gate-effective chiitoi) with at most 9 distinct yaochu types,
+// and kokushi is not already tenpai or complete (shanten >= 1).
+bool kokushiRootScreenBlocks(const Counts& hand13);
+
+// Index into `evals` (evaluateDiscardsEv output for the 3n+2
+// `hand`) of the discard to play under the root screen: the first
+// entry whose resulting hand is not blocked; index 0 when every
+// entry is blocked (a hand with no non-kokushi route keeps its
+// evaluator pick); -1 when `evals` is empty.
+int kokushiScreenPick(const Counts& hand,
+                      const std::vector<DiscardEv>& evals);
+
+// Kyushu kyuhai policy (batch C1, kept simple per the developer's
+// "start simple" note): at the first draw the abort is declared
+// when the hand fails the kokushi root screen badly -- exactly 9
+// distinct yaochu types (the eligibility floor: >= 9 kinds is the
+// engine's legality condition, and > 9 kinds is outside the
+// screen because pursuing kokushi from 10 types is sanctioned)
+// AND no competing route is close: the best non-kokushi decision
+// shanten (standard form, with chiitoi counted only when its gate
+// is open) is >= 5. Engine legality (first draw, no calls made,
+// >= 9 kinds) is the caller's check; this predicate is the policy
+// part only, over the 3n+2 hand including the drawn tile.
+bool kyushuKyuhaiPolicy(const Counts& hand);
+
 } // namespace sanma

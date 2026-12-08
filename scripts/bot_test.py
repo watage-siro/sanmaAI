@@ -369,6 +369,53 @@ def scenario_nuki_guard():
               r.get("type") == "nukidora", str(r))
 
 
+def scenario_kyushu_kyuhai():
+    # Batch C1: on the first draw the EV bot declares kyushu
+    # kyuhai (mjai: a ryukyoku action answering its own tsumo)
+    # when the hand fails the kokushi root screen badly -- exactly
+    # 9 yaochu kinds and no competing route within 5 shanten.
+    # The frozen --heuristic mode never declares.
+    stranded = ["1m", "9m", "1p", "9p", "1s", "9s", "E", "S", "W",
+                "2p", "3p", "4p", "5s"]  # + drawn 6s = the fixture
+    lines = [
+        start_game(),
+        start_kyoku(stranded, oya=1),
+        ev({"type": "tsumo", "actor": 0, "pai": "6s"}),
+    ]
+    r = run_bot(lines)[2]
+    check("44 kyushu declared on stranded 9-kind first draw",
+          r.get("type") == "ryukyoku", str(r))
+    r = run_bot(lines, args=("--heuristic",))[2]
+    check("44 heuristic mode never declares kyushu",
+          r.get("type") == "dahai", str(r))
+    # 10 kinds: kokushi pursuit is sanctioned, no abort.
+    ten = ["1m", "9m", "1p", "9p", "1s", "9s", "E", "S", "W",
+           "N", "2p", "4p", "6p"]  # + drawn 3s
+    lines = [
+        start_game(),
+        start_kyoku(ten, oya=1),
+        ev({"type": "tsumo", "actor": 0, "pai": "3s"}),
+    ]
+    r = run_bot(lines)[2]
+    check("44 no kyushu at 10 kinds", r.get("type") == "dahai", str(r))
+    # A call by an opponent before our first draw voids the abort
+    # (callsMade > 0): the same stranded hand must play on. The
+    # opponent pons our left neighbour's discard first.
+    lines = [
+        start_game(),
+        start_kyoku(stranded, oya=1),
+        ev({"type": "tsumo", "actor": 1, "pai": "?"}),
+        ev({"type": "dahai", "actor": 1, "pai": "C", "tsumogiri": True}),
+        ev({"type": "pon", "actor": 2, "target": 1, "pai": "C",
+            "consumed": ["C", "C"]}),
+        ev({"type": "dahai", "actor": 2, "pai": "1s", "tsumogiri": False}),
+        ev({"type": "tsumo", "actor": 0, "pai": "6s"}),
+    ]
+    r = run_bot(lines)[-1]
+    check("44 no kyushu after an opponent call",
+          r.get("type") == "dahai", str(r))
+
+
 def scenario_pass_furiten_yakuless():
     # Bug 4 (GPT P1-6): pass furiten must arise only from passing a
     # tile the bot could actually have ronned. Shanpon tenpai:
@@ -701,5 +748,6 @@ if __name__ == "__main__":
     scenario_heuristic_furiten()
     scenario_nuki_wall_end()
     scenario_riichi_wall_guard()
+    scenario_kyushu_kyuhai()
     print(f"bot_test: {PASS} passed, {FAIL} failed")
     sys.exit(1 if FAIL else 0)

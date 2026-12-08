@@ -1489,4 +1489,61 @@ std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,
     return out;
 }
 
+// ---- Root-level hand-building policies (batch C1; see ev.h) ------
+
+namespace {
+
+bool isYaochuType(int t) {
+    if (t >= 27) return true;
+    const int r = t % 9;
+    return r == 0 || r == 8;
+}
+
+int yaochuTypeCount(const Counts& c) {
+    int n = 0;
+    for (int t = 0; t < kTileTypes; ++t)
+        if (c[t] > 0 && isYaochuType(t)) ++n;
+    return n;
+}
+
+// Gate-effective chiitoi shanten (the decision route value): the
+// raw chiitoi shanten when the chiitoi gate is open for the hand,
+// else +infinity (99). Mirrors shantenFastGated's gate.
+int chiitoiEffective(const Counts& c, int stdSh) {
+    const int ch = shantenChiitoi(c);
+    if (ch <= 0 || (pairCount(c) >= 4 && stdSh >= 3)) return ch;
+    return 99;
+}
+
+} // namespace
+
+bool kokushiRootScreenBlocks(const Counts& hand13) {
+    const int k = shantenKokushi(hand13);
+    if (k <= 0) return false; // tenpai / complete: never masked
+    if (yaochuTypeCount(hand13) > 9) return false;
+    const int s = fastStandard(hand13);
+    const int ce = chiitoiEffective(hand13, s);
+    return k < s && k < ce; // sole decision-shanten leader
+}
+
+int kokushiScreenPick(const Counts& hand,
+                      const std::vector<DiscardEv>& evals) {
+    if (evals.empty()) return -1;
+    for (size_t i = 0; i < evals.size(); ++i) {
+        Counts after = hand;
+        after[evals[i].tile]--;
+        if (!kokushiRootScreenBlocks(after)) return (int)i;
+    }
+    return 0; // every candidate blocked: keep the evaluator's pick
+}
+
+bool kyushuKyuhaiPolicy(const Counts& hand) {
+    if (yaochuTypeCount(hand) != 9) return false;
+    const int s = shantenStandard(hand);
+    int alt = s;
+    const int ce = chiitoiEffective(hand, s);
+    alt = std::min(alt, ce);
+    return alt >= 5;
+}
+
 } // namespace sanma

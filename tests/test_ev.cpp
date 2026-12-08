@@ -1097,6 +1097,76 @@ int main() {
         check("split channels within [0, winProb]", bounds);
     }
 
+    // ---- Root kokushi screen + kyushu policy (batch C1) ----------------
+    // Fixture A: 9 yaochu types + a pinzu sequence + souzu floaters.
+    // Every suit discard leaves kokushi the sole leader at 9 types
+    // (K=4 < std 5-6) and tops the evaluator's list (all ev 59.28);
+    // the screen must move the pick to a yaochu discard (1m, the
+    // first unblocked entry). Fixture B keeps 10 types after the
+    // front discard, so the screen must not interfere.
+    {
+        const EvParams simParams = [] {
+            EvParams p;
+            p.tierCapShanten1 = 8;
+            p.tierCapShanten2 = 5;
+            return p;
+        }();
+        Counts hA = hand({"1m", "9m", "1p", "9p", "1s", "9s", "E", "S",
+                          "W", "2p", "3p", "4p", "5s", "6s"});
+        Counts after2p = hA;
+        after2p[tileIndex("2p")]--;
+        check("screen blocks 9-type sole-led hand",
+              kokushiRootScreenBlocks(after2p));
+        Counts after1m = hA;
+        after1m[tileIndex("1m")]--;
+        check("screen passes non-led hand (K == std)",
+              !kokushiRootScreenBlocks(after1m));
+        auto evalsA = evaluateDiscardsEv(hA, zero, ctx(false), simParams, 10);
+        check("screen fixture A front is the kokushi discard",
+              evalsA.front().tile == tileIndex("2p"),
+              "front " + tileName(evalsA.front().tile));
+        int pickA = kokushiScreenPick(hA, evalsA);
+        check("screen pick moves to first unblocked (1m)",
+              pickA > 0 && evalsA[pickA].tile == tileIndex("1m"),
+              "pick " + tileName(evalsA[pickA].tile));
+        Counts hB = hand({"1m", "9m", "1p", "9p", "1s", "9s", "E", "S",
+                          "W", "N", "3p", "4p", "5p", "6p"});
+        auto evalsB = evaluateDiscardsEv(hB, zero, ctx(false), simParams, 10);
+        int pickB = kokushiScreenPick(hB, evalsB);
+        check("screen leaves 10-type front pick alone",
+              pickB == 0 && evalsB.front().tile == tileIndex("3p"),
+              "front " + tileName(evalsB.front().tile));
+        // Kokushi tenpai is never masked (the <= 0 exception).
+        Counts ten = hand({"1m", "9m", "1p", "9p", "1s", "9s", "E", "S",
+                           "W", "N", "P", "F", "F"});
+        check("screen never blocks kokushi tenpai",
+              shantenKokushi(ten) == 0 && !kokushiRootScreenBlocks(ten));
+        check("screen pick of empty evals is -1",
+              kokushiScreenPick(hA, {}) == -1);
+        // Kyushu policy: exactly 9 kinds and no competing route
+        // within 5 shanten (14-tile fixtures, drawn tile included).
+        check("kyushu fires on stranded 9-kind hand",
+              kyushuKyuhaiPolicy(hand({"1m", "9m", "1p", "9p", "1s", "9s",
+                                       "E", "S", "W", "2p", "3p", "4p",
+                                       "5s", "6s"})));
+        check("kyushu spares flexible junk (routes at 4)",
+              !kyushuKyuhaiPolicy(hand({"1m", "9m", "1p", "9p", "1s", "9s",
+                                        "E", "S", "W", "2p", "4p", "6p",
+                                        "3s", "7s"})));
+        check("kyushu spares a live chiitoi route",
+              !kyushuKyuhaiPolicy(hand({"1m", "1m", "9p", "9p", "1s", "1s",
+                                        "E", "E", "S", "S", "9m", "1p",
+                                        "9s", "W"})));
+        check("kyushu spares 10 kinds (pursuit sanctioned)",
+              !kyushuKyuhaiPolicy(hand({"1m", "9m", "1p", "9p", "1s", "9s",
+                                        "E", "S", "W", "N", "2p", "4p",
+                                        "6p", "3s"})));
+        check("kyushu requires 9 kinds (8 is not eligible)",
+              !kyushuKyuhaiPolicy(hand({"1m", "9m", "1p", "9p", "1s", "9s",
+                                        "E", "S", "2p", "4p", "6p", "3s",
+                                        "7s", "8s"})));
+    }
+
     // ---- Timing (printed, not asserted) -------------------------------
     {
         const EvParams defParams; // shipped defaults (gamma, ron on)
