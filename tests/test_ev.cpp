@@ -75,10 +75,11 @@ int main() {
     // suuankou tanki = double yakuman; non-dealer tsumo total is
     // 16000 (from non-dealer) + 32000 (from dealer) = 48000.
     // Visible is set so the only drawable tiles are 5p (3 copies) and
-    // North (1 copy, always tsumogiri'd): p(win per draw) = 3/4, the
-    // hand never changes otherwise, no improvement path exists, so
-    // EV(T) = 48000 * (1 - (1/4)^T) exactly under the DP model
-    // (pool recomputed from the unchanged hand each turn).
+    // North (1 copy, always tsumogiri'd): p(win per draw) = 3/4.
+    // Since the redesign (stage 1, 2026-12-08) the closed form draws
+    // WITHOUT replacement: the pool has N=4 tiles, U=3 winning, so
+    // P(win within T) = 1 - C(1,T)/C(4,T) -- 3/4 at T=1 and exactly
+    // 1 at T=4 (the whole pool is drawn). EV(T) = 48000 * P(win).
     {
         Counts h = hand({"1p", "1p", "1p", "2p", "2p", "2p", "3s", "3s",
                          "3s", "4s", "4s", "4s", "5p"});
@@ -92,9 +93,9 @@ int main() {
         check("analytic tanki T=1 wp", near(r1.winProb, 0.75, 1e-9),
               "got " + std::to_string(r1.winProb));
         EvResult r4 = evaluateHand(h, vis, ctx(false), params, 4);
-        check("analytic tanki T=4 ev", near(r4.ev, 47812.5, 0.01),
+        check("analytic tanki T=4 ev", near(r4.ev, 48000.0, 0.01),
               "got " + std::to_string(r4.ev));
-        check("analytic tanki T=4 wp", near(r4.winProb, 255.0 / 256.0, 1e-9),
+        check("analytic tanki T=4 wp", near(r4.winProb, 1.0, 1e-9),
               "got " + std::to_string(r4.winProb));
     }
 
@@ -364,8 +365,14 @@ int main() {
             const double a0 = (2.0 * w5.totalPoints +
                                2.0 * w6.totalPoints) / 95.0;
             const int T = 6;
-            const double closedWp = 1.0 - std::pow(1.0 - q0, T);
-            const double closedEv = a0 * (closedWp / q0);
+            // Without-replacement closed form (redesign stage 1):
+            // P(win) = 1 - C(95-4, T)/C(95, T); the expected score
+            // is the per-win mean a0/q0 times that probability.
+            double miss = 1.0;
+            for (int i = 0; i < T; ++i)
+                miss *= static_cast<double>(91 - i) / (95 - i);
+            const double closedWp = 1.0 - miss;
+            const double closedEv = (a0 / q0) * closedWp;
             EvResult r = evaluateHand(h, zero, ctx(false), params, T);
             check("tenpai sideways ev beats closed form",
                   r.ev > closedEv * 1.02,
@@ -378,11 +385,54 @@ int main() {
         }
     }
 
+    // ---- Path non-replacement inside the DP (redesign stage 1) -----
+    // 1-shanten hand H = 567p 234s + 34p + 56s + 99s + E, with the
+    // pool cut down to {2p x1, 4s x1, N x2} by `visible`. Drawing
+    // 2p (resp. 4s) forces the discard E and leaves a tenpai whose
+    // only live wait is 4s (resp. 2p), one copy in a 3-tile pool
+    // (the drawn tile is consumed). Drawing N is tsumogiri and the
+    // hand cannot win with the one turn that then remains. So with
+    // T=2, gamma=1, ron off:
+    //   P(win) = 2 * (1/4)(1/3) = 1/6,
+    //   EV     = (scoreA + scoreB) / 12,
+    // where scoreA/scoreB are the two (equal-shaped) tsumo wins.
+    // Under the pre-redesign model the discarded E returned to the
+    // tenpai pool (4 tiles), giving P(win) = 1/8 instead.
+    {
+        Counts h = hand({"5p", "6p", "7p", "2s", "3s", "4s", "3p", "4p",
+                         "5s", "6s", "9s", "9s", "E"});
+        check("path fixture is 1-shanten", shanten(h) == 1);
+        Counts vis{};
+        for (int t = 0; t < kTileTypes; ++t) vis[t] = 4 - h[t];
+        vis[tileIndex("2p")] = 3; // 1 copy drawable
+        vis[tileIndex("4s")] = 2; // 1 copy drawable
+        vis[kNorth] = 2;          // 2 copies drawable (junk)
+        Counts t1 = hand({"2p", "3p", "4p", "5p", "6p", "7p", "2s", "3s",
+                          "4s", "5s", "6s", "9s", "9s"});
+        ScoreContext sc;
+        sc.seatWind = 28;
+        sc.roundWind = 27;
+        sc.tsumo = true;
+        ScoreResult w = scoreHand(t1, {}, tileIndex("4s"), sc);
+        check("path fixture win has yaku", w.win);
+        if (w.win) {
+            EvResult r = evaluateHand(h, vis, ctx(false), params, 2);
+            check("path non-replacement wp = 1/6",
+                  near(r.winProb, 1.0 / 6.0, 1e-9),
+                  "got " + std::to_string(r.winProb));
+            check("path non-replacement ev",
+                  near(r.ev, 2.0 * w.totalPoints / 12.0, 0.01),
+                  "got " + std::to_string(r.ev) + " want " +
+                      std::to_string(2.0 * w.totalPoints / 12.0));
+        }
+    }
+
     // ---- Gamma: closed form on the analytic tanki hand -------------
-    // Same fixture as the analytic test (q = 3/4 per draw, a = 36000).
-    // With gamma = 0.92 the per-turn continuation is
-    // r = gamma * (1 - q) = 0.23, so EV(T) = a * (1 - r^T) / (1 - r)
-    // and P(win) = q * (1 - r^T) / (1 - r).
+    // Same fixture as the analytic test (N=4, U=3; a = 36000 at the
+    // first draw). Without replacement the second draw wins for
+    // sure if the first missed (the only non-winner is gone), so
+    // with gamma = 0.92: EV = 36000 + 0.92 * 0.25 * 48000 and
+    // P(win) = 0.75 + 0.92 * 0.25 * 1.
     {
         Counts h = hand({"1p", "1p", "1p", "2p", "2p", "2p", "3s", "3s",
                          "3s", "4s", "4s", "4s", "5p"});
@@ -392,19 +442,20 @@ int main() {
         vis[kNorth] = 3;
         EvParams gp = neutralParams();
         gp.gamma = 0.92;
-        const double r = 0.92 * 0.25;
-        const double geom = (1.0 - std::pow(r, 4)) / (1.0 - r);
+        const double wantEv = 36000.0 + 0.92 * 0.25 * 48000.0;
+        const double wantWp = 0.75 + 0.92 * 0.25;
         EvResult g4 = evaluateHand(h, vis, ctx(false), gp, 4);
-        check("gamma tanki T=4 ev", near(g4.ev, 36000.0 * geom, 0.01),
+        check("gamma tanki T=4 ev", near(g4.ev, wantEv, 0.01),
               "got " + std::to_string(g4.ev) + " want " +
-                  std::to_string(36000.0 * geom));
-        check("gamma tanki T=4 wp", near(g4.winProb, 0.75 * geom, 1e-9),
+                  std::to_string(wantEv));
+        check("gamma tanki T=4 wp", near(g4.winProb, wantWp, 1e-9),
               "got " + std::to_string(g4.winProb));
-        // gamma = 1 reproduces the pre-gamma value (the neutral
-        // analytic test above checks the same constant).
+        // gamma = 1 reproduces the undiscounted hypergeometric
+        // value (the neutral analytic test above checks the same
+        // constant).
         EvResult g1 = evaluateHand(h, vis, ctx(false), params, 4);
-        check("gamma=1 tanki ev is pre-gamma value",
-              near(g1.ev, 47812.5, 0.01), "got " + std::to_string(g1.ev));
+        check("gamma=1 tanki ev is hypergeometric value",
+              near(g1.ev, 48000.0, 0.01), "got " + std::to_string(g1.ev));
     }
 
     // ---- Gamma strictly lowers a recursive (1-shanten) value -------
@@ -441,44 +492,43 @@ int main() {
         vis[tileIndex("5p")] = 0;
         vis[kNorth] = 3;
         // (a) All-late: junme = 7, gamma = 1, gammaLate = 0.5. Every
-        // transition is late, so r = 0.5 * 0.25 and the plain
-        // geometric closed form applies with r.
+        // transition is late. Without replacement the second draw
+        // wins for sure after a miss, so EV = 36000 + 0.5 * 0.25 *
+        // 48000 and P(win) = 0.75 + 0.5 * 0.25.
         {
             EvParams tp = neutralParams();
             tp.gammaLate = 0.5; // gamma / pressure lates stay 1 / 0.5
             tp.gammaPressureLate = 0.5;
             EvContext jc = ctx(false);
             jc.junme = 7;
-            const double r = 0.5 * 0.25;
-            const double geom = (1.0 - std::pow(r, 4)) / (1.0 - r);
+            const double wantEv = 36000.0 + 0.5 * 0.25 * 48000.0;
+            const double wantWp = 0.75 + 0.5 * 0.25;
             EvResult v = evaluateHand(h, vis, jc, tp, 4);
             check("gammaLate all-late tanki ev",
-                  near(v.ev, 36000.0 * geom, 0.01),
+                  near(v.ev, wantEv, 0.01),
                   "got " + std::to_string(v.ev) + " want " +
-                      std::to_string(36000.0 * geom));
+                      std::to_string(wantEv));
             check("gammaLate all-late tanki wp",
-                  near(v.winProb, 0.75 * geom, 1e-9),
+                  near(v.winProb, wantWp, 1e-9),
                   "got " + std::to_string(v.winProb));
         }
         // (b) Boundary crossing: junme = 6, gamma = 1, gammaLate =
-        // 0.5, T = 4. Transitions sit at absolute turns 6,7,8,9:
-        // r = (0.25, 0.125, 0.125, 0.125); S = 1 + r0 + r0*r1 +
-        // r0*r1*r2.
+        // 0.5, T = 4. The first transition sits at absolute turn 6
+        // (early, gamma = 1); after a miss the pool is all winners,
+        // so the second draw wins for sure: EV = 36000 + 0.25 *
+        // 48000, P(win) = 1.
         {
             EvParams tp = neutralParams();
             tp.gammaLate = 0.5;
             tp.gammaPressureLate = 0.5;
             EvContext jc = ctx(false);
             jc.junme = 6;
-            const double s = 1.0 + 0.25 + 0.25 * 0.125 +
-                             0.25 * 0.125 * 0.125;
             EvResult v = evaluateHand(h, vis, jc, tp, 4);
             check("gammaLate boundary tanki ev",
-                  near(v.ev, 36000.0 * s, 0.01),
-                  "got " + std::to_string(v.ev) + " want " +
-                      std::to_string(36000.0 * s));
+                  near(v.ev, 48000.0, 0.01),
+                  "got " + std::to_string(v.ev) + " want 48000");
             check("gammaLate boundary tanki wp",
-                  near(v.winProb, 0.75 * s, 1e-9),
+                  near(v.winProb, 1.0, 1e-9),
                   "got " + std::to_string(v.winProb));
         }
         // (c) Never late within the horizon == constant gamma:

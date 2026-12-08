@@ -156,3 +156,59 @@ Rule fixed in advance: adopt the best turn-dependent combo as the new shipped de
 - The headline set is one sample per kyoku by construction, but all games still come from essentially one player's logs (plus one Tenhou AI-dispatch game); treat the fit as indicative, not definitive.
 - The v1 structural caveats still apply: unseen copies are not all drawable (opponents' hands and the dead wall hold some), which a per-turn hazard can only partially absorb; visible excludes opponents' meld tiles and nukied Norths; own ankan is folded into the evaluated hand.
 - Realized points rely on hora deltas minus mechanical honba/kyotaku parts; double-ron kyotaku attribution follows the nearest-winner rule.
+
+---
+
+# v3 addendum -- redesign stage 1 (2026-12-08): wall model + gamma re-identification
+
+The wall model was fixed first, per the adopted identification order
+(audit Q2): (a) the tenpai closed form now draws without replacement
+(per-turn qT_k = U / (N - k); at gamma=1 with the ron model off the
+win probability is exactly 1 - C(N-U, T) / C(N, T)); (b) discards
+chosen inside the DP lookahead leave the draw pool and join a path
+river (furiten inside the lookahead reads the real river plus the
+path river). The folded tsumogiri self-loop does not add its tile
+to the path river (documented residual approximation in README).
+Only then was gamma re-identified, on the same corpus (37 reviews,
+headline = first-tenpai T>=1, n = 117), alpha scale held at 1.0.
+
+## Before / after (same binary protocol, pre- vs post-redesign engine)
+
+| metric (shipped config gamma 0.92 / gammaLate 0.86, alpha 1.0) | before | after |
+|---|---|---|
+| Headline Brier | 0.301 | 0.301 |
+| Headline EV bias | -1063.5 | -1054.5 |
+| T=7+ bucket (all samples, constant-gamma baseline): mean pred winProb | 0.647 | 0.651 |
+| T=7+ bucket: win rate (realized) | 0.276 | 0.276 |
+| T=7+ bucket: Brier | 0.327 | 0.329 |
+| T=7+ bucket: EV bias | +3763.5 | +3787.3 |
+| Secondary (all T>=1, n=491), constant-gamma Brier | 0.298 | 0.298 |
+
+Reading: the wall-model mechanics barely move calibration, and the
+early-tenpai bucket is, if anything, a touch MORE optimistic after
+the fix (+0.004 pred) -- the hypergeometric correction raises win
+probabilities slightly, as theory says it should. The T=7+ gap
+(pred ~0.65 vs realized 0.276) is therefore NOT explained by the
+replacement mechanics; it remains attributed to placement bias
+(unseen copies sleeping in opponents' hands and the dead wall are
+never drawable), which a per-turn hazard can only partially absorb.
+The value of (a)+(b) is mechanical correctness (closed-form
+verifiable, no redrawn discards, in-lookahead furiten), not an
+immediate calibration gain.
+
+## Gamma re-identification (headline grid, alpha scale 1.0 only)
+
+Best Brier on the new model: (gamma 0.88, gammaLate 0.78) -> 0.296,
+EV bias -1397.8; (0.90, 0.78) -> 0.296. Shipped config (0.92, 0.86)
+-> 0.301, EV bias -1054.5. The Brier surface is flat (0.296-0.302
+over the whole plausible region).
+
+Adoption rule (same shape as the v2 round): adopt the grid best
+only if headline Brier improves by >= 0.01 over the shipped config
+AND |EV bias| does not worsen. Brier gain is 0.005 and |bias|
+worsens (-1397.8 vs -1054.5), so **the shipped defaults stay**:
+gamma 0.92 / gammaPressure 0.85, gammaLate 0.86 /
+gammaPressureLate 0.78 from turn 7, alpha scale 1.0. Gamma is not
+identifiable beyond this plateau at n = 117; the identification
+step was performed on the corrected wall model, as ordered, and
+its outcome is "no change warranted".

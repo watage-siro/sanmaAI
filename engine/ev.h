@@ -11,11 +11,17 @@ namespace sanma {
 // One-player expected-value (EV) discard evaluation (Phase 2 core).
 //
 // Model (v1): the player is alone. Each turn they draw from the wall
-// (probability proportional to remaining copies: 4 - hand - visible),
-// win by tsumo if the draw completes the hand (scored menzen via
-// scoreHand), otherwise discard so the resulting hand's shanten does
-// not exceed the pre-draw hand's shanten, choosing the discard with
-// the highest recursive EV. Memoized DP over (hand counts, turns).
+// (probability proportional to remaining copies: 4 - hand - visible
+// - path river), win by tsumo if the draw completes the hand
+// (scored menzen via scoreHand), otherwise discard so the resulting
+// hand's shanten does not exceed the pre-draw hand's shanten,
+// choosing the discard with the highest recursive EV. Memoized DP
+// over (hand counts, path river, turns). Draws are without
+// replacement (redesign stage 1, 2026-12-08): the tenpai closed
+// form depletes the pool by one non-winning tile per elapsed draw
+// (hypergeometric baseline), and discards chosen inside the
+// lookahead leave the pool and join the path river, so a simulated
+// discard can neither be redrawn nor be ronned later on that path.
 // See README for the full list of simplifications and the scaling
 // approximations (Top-K discard pruning, root tier caps on T).
 

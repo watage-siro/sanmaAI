@@ -233,14 +233,19 @@ int fastStandard(const Counts& c) {
 // 2-way set-associative table over calloc'd storage. The key is the
 // FULL hand pack (all 34 tile types x 3 bits = 102 bits) shifted
 // left 5 with the turns count in the low bits (107 bits in one
-// __int128). It must cover all 34 types: input hands may contain
-// any type (generic test fixtures use the full 34-type wall), even
-// though the draw pool itself never deals the sanma-nonexistent
-// 2m..8m (see remainingCopies). turns >= 1, so key 0 marks an
-// empty slot.
+// __int128), PLUS the path-river pack (same packing) as a second
+// key word: since the redesign the DP state is (hand, path river,
+// turns) -- discards made inside the lookahead deplete the draw
+// pool and accumulate into the river the furiten check reads, so
+// two paths reaching the same hand with different rivers are
+// different states. It must cover all 34 types: input hands may
+// contain any type (generic test fixtures use the full 34-type
+// wall), even though the draw pool itself never deals the
+// sanma-nonexistent 2m..8m (see remainingCopies). turns >= 1, so
+// key 0 marks an empty slot.
 // On a collision the entry with the smaller turns is evicted
 // (deeper states are more valuable to keep); eviction only ever
-// costs recomputation. ev/wp are stored as double (~32 B/entry),
+// costs recomputation. ev/wp are stored as double (~48 B/entry),
 // keeping the analytic tests exact.
 
 struct EvPair {
@@ -273,34 +278,40 @@ public:
     FlatEvCache(const FlatEvCache&) = delete;
     FlatEvCache& operator=(const FlatEvCache&) = delete;
 
-    bool find(HandKey key, EvPair& out) {
-        const size_t s = slotOf(key);
-        if (table_[s].key == key) {
+    bool find(HandKey key, HandKey riverKey, EvPair& out) {
+        const size_t s = slotOf(key, riverKey);
+        if (table_[s].key == key && table_[s].riverKey == riverKey) {
             out = {table_[s].ev, table_[s].wp};
             return true;
         }
         const size_t s2 = s ^ 1;
-        if (table_[s2].key == key) {
+        if (table_[s2].key == key && table_[s2].riverKey == riverKey) {
             out = {table_[s2].ev, table_[s2].wp};
             return true;
         }
         return false;
     }
 
-    void insert(HandKey key, const EvPair& v) {
+    void insert(HandKey key, HandKey riverKey, const EvPair& v) {
         ++inserts_;
-        const size_t s = slotOf(key);
+        const size_t s = slotOf(key, riverKey);
         Entry& a = table_[s];
         Entry& b = table_[s ^ 1];
-        if (a.key == 0) { ++used_; store(a, key, v); return; }
-        if (a.key == key) { store(a, key, v); return; }
-        if (b.key == 0) { ++used_; store(b, key, v); return; }
-        if (b.key == key) { store(b, key, v); return; }
+        if (a.key == 0) { ++used_; store(a, key, riverKey, v); return; }
+        if (a.key == key && a.riverKey == riverKey) {
+            store(a, key, riverKey, v);
+            return;
+        }
+        if (b.key == 0) { ++used_; store(b, key, riverKey, v); return; }
+        if (b.key == key && b.riverKey == riverKey) {
+            store(b, key, riverKey, v);
+            return;
+        }
         // Both occupied by other states: evict the shallower one
         // (smaller turns = low 5 bits of the key).
         ++evictions_;
         Entry& victim = (turnsOf(a.key) <= turnsOf(b.key)) ? a : b;
-        store(victim, key, v);
+        store(victim, key, riverKey, v);
     }
 
     void fillStats(EvStats& st) const {
@@ -313,15 +324,20 @@ public:
 private:
     struct Entry {
         HandKey key;
+        HandKey riverKey;
         double ev;
         double wp;
     };
     static int turnsOf(HandKey key) { return static_cast<int>(key & 31); }
-    size_t slotOf(HandKey key) const {
-        return static_cast<size_t>(hash128(key)) & mask_ & ~size_t(1);
+    size_t slotOf(HandKey key, HandKey riverKey) const {
+        const uint64_t h = hash128(key) ^
+                           (hash128(riverKey) * 0x9e3779b97f4a7c15ULL);
+        return static_cast<size_t>(h) & mask_ & ~size_t(1);
     }
-    static void store(Entry& e, HandKey key, const EvPair& v) {
+    static void store(Entry& e, HandKey key, HandKey riverKey,
+                      const EvPair& v) {
         e.key = key;
+        e.riverKey = riverKey;
         e.ev = v.ev;
         e.wp = v.wp;
     }
@@ -363,7 +379,47 @@ int remainingCopies(int t, const Counts& hand, const Counts& visible) {
     return r < 0 ? 0 : r;
 }
 
-// ukeireTotal() equivalent via the gated fast shanten (identical
+// Copies of type t still drawable at a DP state: the static
+// remainingCopies() minus the path river -- tiles the lookahead
+// itself has discarded along this path. Those tiles have left the
+// wall for good (they sit in our river), so they can never be
+// drawn again on this path, and they count toward river furiten
+// exactly like the real river in EvContext::ownDiscards does
+// (redesign stage 1, 2026-12-08: path non-replacement).
+int poolCopies(int t, const Counts& hand, const Counts& visible,
+               const Counts& river) {
+    const int r = remainingCopies(t, hand, visible) - river[t];
+    return r < 0 ? 0 : r;
+}
+
+// Fill rem[] with the pool copies of every type at (hand, river)
+// and return the pool total.
+int poolRem(const Counts& hand, const Counts& visible,
+            const Counts& river, int rem[kTileTypes]) {
+    int total = 0;
+    for (int t = 0; t < kTileTypes; ++t) {
+        rem[t] = poolCopies(t, hand, visible, river);
+        total += rem[t];
+    }
+    return total;
+}
+
+// Two-word key for the per-evaluator aggregate caches, whose
+// values depend on the hand AND the path river (pool + furiten).
+struct HandRiverKey {
+    HandKey hand;
+    HandKey river;
+    bool operator==(const HandRiverKey& o) const {
+        return hand == o.hand && river == o.river;
+    }
+};
+
+struct HandRiverKeyHash {
+    size_t operator()(const HandRiverKey& k) const {
+        return static_cast<size_t>(hash128(k.hand) ^
+                                    (hash128(k.river) + 0x9e3779b97f4a7c15ULL));
+    }
+};
 // results on 13-tile hands; the engine version is DFS-bound): total
 // copies of tiles whose draw lowers the hand's gated shanten (for a
 // tenpai hand, its winning tiles). Phantom manzu middles contribute
@@ -421,23 +477,30 @@ public:
         dealer_ = (ctx.seatWind == 27);
     }
 
-    // Value of a 3n+1 hand with `turns` own draws remaining.
-    EvPair value(const Counts& hand, int turns) {
+    // Value of a 3n+1 hand with `turns` own draws remaining, given
+    // the path river `river`: tiles the lookahead has discarded on
+    // the path from the root to this state (the real river lives in
+    // ctx_.ownDiscards). The river depletes the draw pool and feeds
+    // the furiten check, so it is part of the state.
+    EvPair value(const Counts& hand, const Counts& river, int turns) {
         if (turns <= 0) return {};
         const HandKey key = keyOf(hand, turns);
+        const HandKey riverKey = packHand(river);
         EvPair hit;
-        if (memo_.find(key, hit)) return hit;
-        EvPair r = compute(hand, turns);
-        memo_.insert(key, r);
+        if (memo_.find(key, riverKey, hit)) return hit;
+        EvPair r = compute(hand, river, turns);
+        memo_.insert(key, riverKey, r);
         return r;
     }
 
     // Entry point for one evaluation root: records the root
     // horizon so the turn-dependent survival discount can place
     // every transition at its absolute turn (see gammaForTurns).
+    // The path river starts empty.
     EvPair valueRoot(const Counts& hand, int turns) {
         rootTurns_ = turns;
-        return value(hand, turns);
+        const Counts river{};
+        return value(hand, river, turns);
     }
 
     void fillStats(EvStats& st) const { memo_.fillStats(st); }
@@ -477,41 +540,61 @@ private:
         return gammaAt(junme_ + (rootTurns_ - turns));
     }
 
-    // Closed-form value of a locked hand with per-turn aggregate
-    // (a, q) over `turns` draws: E = a + gamma*(1-q) * E(turns-1)
-    // unrolls to a * S and q * S with S = sum_k prod_{i<k} r_i,
-    // r_i = gamma_i * (1 - q), gamma_i the survival discount of
-    // the i-th turn from here. When gamma is constant over the
-    // span, S = (1 - r^T) / (1 - r); at gamma == 1 that is
-    // algebraically a * (1 - (1-q)^T) / q, and the gamma == 1 case
-    // keeps the exact pre-gamma expression so results stay
-    // bit-identical. With a turn-dependent gamma (at most one
-    // early/late boundary inside the span) S is summed directly.
-    EvPair closedForm(double a, double q, int turns) const {
-        if (turns <= 0 || q <= 0.0) return {};
+    // Per-round win aggregate of a locked/tenpai hand, split into
+    // the tsumo part (our draw) and the ron part (the opponents'
+    // discards later in the same round, given our draw did not
+    // win): the combined per-round values are a = aT + (1 - qT) * aR
+    // and q = qT + (1 - qT) * qR. poolTotal / winCopies describe the
+    // draw pool the aggregate was computed from: the closed form
+    // depletes the pool by one non-winning tile per elapsed own
+    // draw (see closedFormDepleted), so it needs the winning-copy
+    // count U = winCopies and the pool size N = poolTotal behind
+    // the per-round (aT, qT). Filled by winAggregateParts().
+    struct AggParts {
+        double aT = 0.0, qT = 0.0; // tsumo: E[score], P(win) per round
+        double aR = 0.0, qR = 0.0; // ron given tsumo missed (same units)
+        int poolTotal = 0;         // N: drawable copies at this state
+        int winCopies = 0;         // U: drawable copies of winning tiles
+    };
+
+    // Closed-form value of a locked hand over `turns` draws, from
+    // its per-round aggregate parts, WITHOUT replacement
+    // (redesign stage 1, 2026-12-08; audit Q2 hypergeometric
+    // baseline): conditioning on no win yet, each elapsed own draw
+    // has removed one non-winning tile from the pool, so the
+    // tsumo win chance of draw k+1 is qT_k = U / (N - k) and its
+    // expected score aT_k = qT_k * (aT / qT) (the win score does
+    // not depend on when the win happens). The ron part stays a
+    // per-round constant (the alpha model's domain) and combines
+    // per round as q_k = qT_k + (1 - qT_k) * qR, a_k likewise.
+    // Round k is reached only if every earlier round missed and
+    // the kyoku survived: factor prod_{i<k} gamma_i * (1 - q_i),
+    // gamma_i the survival discount of round i (absolute turn
+    // junme + depth + i). At gamma == 1 with the ron model off the
+    // win probability is exactly 1 - C(N-U, T) / C(N, T).
+    EvPair closedFormDepleted(const AggParts& p, int turns) const {
+        if (turns <= 0) return {};
+        if (p.qT <= 0.0 && p.qR <= 0.0) return {};
+        const double meanScore = p.qT > 0.0 ? p.aT / p.qT : 0.0;
         const int j0 = junme_ + (rootTurns_ - turns);
-        const double g0 = gammaAt(j0);
-        bool constant = true;
-        for (int k = 1; k < turns; ++k)
-            if (gammaAt(j0 + k) != g0) {
-                constant = false;
-                break;
-            }
-        if (constant) {
-            if (g0 == 1.0) {
-                const double wp = 1.0 - std::pow(1.0 - q, turns);
-                return {a * (wp / q), wp};
-            }
-            const double r = g0 * (1.0 - q);
-            const double geom = (1.0 - std::pow(r, turns)) / (1.0 - r);
-            return {a * geom, q * geom};
-        }
-        double s = 0.0, prod = 1.0;
+        EvPair out;
+        double prod = 1.0;
         for (int k = 0; k < turns; ++k) {
-            s += prod;
-            prod *= gammaAt(j0 + k) * (1.0 - q);
+            const int nk = p.poolTotal - k;
+            double qTk = 0.0;
+            if (nk > 0 && p.winCopies > 0) {
+                qTk = static_cast<double>(p.winCopies) / nk;
+                if (qTk > 1.0) qTk = 1.0;
+            }
+            const double aTk = qTk * meanScore;
+            const double qk = qTk + (1.0 - qTk) * p.qR;
+            const double ak = aTk + (1.0 - qTk) * p.aR;
+            out.ev += prod * ak;
+            out.wp += prod * qk;
+            prod *= gammaAt(j0 + k) * (1.0 - qk);
+            if (prod == 0.0) break;
         }
-        return {a * s, q * s};
+        return out;
     }
 
     // Cheap keep-score for the internal Top-K ranking (consult
@@ -632,23 +715,17 @@ private:
         return params_.ronFactorMiddle;
     }
 
-    // Per-round win aggregate of a locked/tenpai hand, split into
-    // the tsumo part (our draw) and the ron part (the opponents'
-    // discards later in the same round, given our draw did not
-    // win): the combined per-round values are a = aT + (1 - qT) * aR
-    // and q = qT + (1 - qT) * qR. The hand never changes in this
-    // regime (the draw pool is recomputed from the unchanged hand
-    // each turn), so both are constant across turns and the parts
-    // are cached per hand. The split exists for tenpaiExpand(),
-    // which expands our draw explicitly and therefore needs this
-    // round's ron phase separately from the tsumo part.
-    struct AggParts {
-        double aT = 0.0, qT = 0.0; // tsumo: E[score], P(win) per round
-        double aR = 0.0, qR = 0.0; // ron given tsumo missed (same units)
-    };
-
-    void winAggregateParts(const Counts& hand, AggParts& out) {
-        const HandKey key = packHand(hand);
+    // Win aggregate at (hand, river): the pool is what remains
+    // after the hand, the visible tiles and the path river, and
+    // river furiten reads the real river (ctx_.ownDiscards) plus
+    // the path river. The hand never changes in the locked regime,
+    // so the parts are cached per (hand, river). The split exists
+    // for tenpaiExpand(), which expands our draw explicitly and
+    // therefore needs this round's ron phase separately from the
+    // tsumo part.
+    void winAggregateParts(const Counts& hand, const Counts& river,
+                           AggParts& out) {
+        const HandRiverKey key{packHand(hand), packHand(river)};
         auto it = winAggCache_.find(key);
         if (it != winAggCache_.end()) {
             out = it->second;
@@ -656,11 +733,8 @@ private:
         }
         out = AggParts{};
         int rem[kTileTypes];
-        int total = 0;
-        for (int t = 0; t < kTileTypes; ++t) {
-            rem[t] = remainingCopies(t, hand, visible_);
-            total += rem[t];
-        }
+        const int total = poolRem(hand, visible_, river, rem);
+        out.poolTotal = total;
         if (total > 0) {
             // Ron part (consult Q5): per winning tile, the chance
             // that one of the two opponents discards it during the
@@ -677,7 +751,7 @@ private:
             // definition (shape waits vs own discard history).
             bool riverFuriten = false;
             for (int t = 0; t < kTileTypes && !riverFuriten; ++t) {
-                if (ctx_.ownDiscards[t] <= 0) continue;
+                if (ctx_.ownDiscards[t] + river[t] <= 0) continue;
                 Counts h14 = hand;
                 h14[t]++;
                 if (shantenOf(h14) == -1) riverFuriten = true;
@@ -697,6 +771,7 @@ private:
                     const double p = static_cast<double>(rem[t]) / total;
                     out.aT += p * sc;
                     out.qT += p;
+                    out.winCopies += rem[t];
                 }
                 if (ronOn) {
                     double scr = winScoreRon(hand, t);
@@ -722,15 +797,17 @@ private:
     }
 
     // Combined per-round aggregate (see winAggregateParts).
-    void winAggregate(const Counts& hand, double& a, double& q) {
+    void winAggregate(const Counts& hand, const Counts& river,
+                      double& a, double& q) {
         AggParts p;
-        winAggregateParts(hand, p);
+        winAggregateParts(hand, river, p);
         a = p.aT + (1.0 - p.qT) * p.aR;
         q = p.qT + (1.0 - p.qT) * p.qR;
     }
 
     struct SwapOption {
         int draw;      // drawn tile type enabling the swap
+        int discard;   // tile discarded to reach the target
         Counts target; // tenpai hand after the improving discard
     };
 
@@ -739,16 +816,20 @@ private:
     // better win aggregate (more winning copies q, or a higher
     // expected score a) than the current hand's -- e.g. breaking a
     // shanpon into a ryanmen. The set is turns-independent, so it
-    // is cached per hand for the life of this evaluator.
+    // is cached per (hand, river) for the life of this evaluator.
+    // A target's aggregate is computed with the swap discard added
+    // to the river: once discarded, that tile has left the pool
+    // and counts toward furiten for the target's waits.
     const std::vector<SwapOption>& swapOptions(const Counts& hand,
+                                               const Counts& river,
                                                double a0, double q0) {
-        const HandKey key = packHand(hand);
+        const HandRiverKey key{packHand(hand), packHand(river)};
         auto it = swapCache_.find(key);
         if (it != swapCache_.end()) return it->second;
         std::vector<SwapOption> opts;
         Counts h14, h13;
         for (int t = 0; t < kTileTypes; ++t) {
-            if (remainingCopies(t, hand, visible_) <= 0) continue;
+            if (poolCopies(t, hand, visible_, river) <= 0) continue;
             h14 = hand;
             h14[t]++;
             if (shantenOf(h14) == -1) continue; // winning draw
@@ -757,10 +838,12 @@ private:
                 h13 = h14;
                 h13[d]--;
                 if (shantenOf(h13) != 0) continue;
+                Counts riverD = river;
+                riverD[d]++;
                 double a1, q1;
-                winAggregate(h13, a1, q1);
+                winAggregate(h13, riverD, a1, q1);
                 if (a1 <= a0 && q1 <= q0) continue; // not an improvement
-                opts.push_back({t, h13});
+                opts.push_back({t, d, h13});
             }
         }
         return swapCache_.emplace(key, std::move(opts)).first->second;
@@ -788,25 +871,22 @@ private:
     // exactly this recursion unrolled (the swap set is
     // turns-independent, so the stay value is then the closed form
     // too). Only called for non-riichi tenpai with turns >= 2.
-    bool tenpaiExpand(const Counts& hand, int turns, double a0,
-                      double q0, EvPair& out) {
-        const std::vector<SwapOption>& opts = swapOptions(hand, a0, q0);
+    bool tenpaiExpand(const Counts& hand, const Counts& river,
+                      int turns, const AggParts& p0, EvPair& out) {
+        const double a0 = p0.aT + (1.0 - p0.qT) * p0.aR;
+        const double q0 = p0.qT + (1.0 - p0.qT) * p0.qR;
+        const std::vector<SwapOption>& opts =
+            swapOptions(hand, river, a0, q0);
         if (opts.empty()) return false;
         int rem[kTileTypes];
-        int total = 0;
-        for (int t = 0; t < kTileTypes; ++t) {
-            rem[t] = remainingCopies(t, hand, visible_);
-            total += rem[t];
-        }
+        const int total = poolRem(hand, visible_, river, rem);
         if (total <= 0) return false;
         const double g = gammaForTurns(turns); // this turn's discount
-        const EvPair stay = value(hand, turns - 1);
+        const EvPair stay = value(hand, river, turns - 1);
         // Staying branch for one round: this round's ron phase with
         // the unchanged hand's waits, then the continuation, which
         // is reached only when the ron phase also missed (factor
         // 1 - qR) and the kyoku survived (factor g).
-        AggParts p0;
-        winAggregateParts(hand, p0);
         const EvPair stayBranch{p0.aR + g * (1.0 - p0.qR) * stay.ev,
                                 p0.qR + g * (1.0 - p0.qR) * stay.wp};
         EvPair acc{};
@@ -831,12 +911,13 @@ private:
             EvPair best = stayBranch;
             bool has = false;
             while (oi < opts.size() && opts[oi].draw == t) {
-                double a1, q1;
-                winAggregate(opts[oi].target, a1, q1);
+                Counts riverD = river;
+                riverD[opts[oi].discard]++;
+                AggParts p1;
+                winAggregateParts(opts[oi].target, riverD, p1);
+                const double q1 = p1.qT + (1.0 - p1.qT) * p1.qR;
                 if (q1 > 0.0) {
-                    AggParts p1;
-                    winAggregateParts(opts[oi].target, p1);
-                    const EvPair cf = closedForm(a1, q1, turns - 1);
+                    const EvPair cf = closedFormDepleted(p1, turns - 1);
                     const EvPair branch{
                         p1.aR + g * (1.0 - p1.qR) * cf.ev,
                         p1.qR + g * (1.0 - p1.qR) * cf.wp};
@@ -862,7 +943,7 @@ private:
         return true;
     }
 
-    EvPair compute(const Counts& hand, int turns) {
+    EvPair compute(const Counts& hand, const Counts& river, int turns) {
         const int s0 = shantenOf(hand);
         // Exact cutoff: winning needs the hand to reach tenpai (s0
         // shanten-reducing draws) and then complete (one more draw),
@@ -871,33 +952,29 @@ private:
         if (s0 >= 0 && turns <= s0) return {};
         if (ctx_.riichi || s0 == 0) {
             // Riichi-locked or tenpai: only a winning draw changes
-            // anything; every other draw is tsumogiri. With (a, q)
-            // constant across turns, the per-turn recursion
-            // E = a + gamma*(1-q) * E(turns-1) unrolls to the closed
-            // form in closedForm() (at gamma == 1 the familiar
-            // P(win within T) = 1-(1-q)^T, E = a * P / q). No
-            // recursion, no memo entries for this branch.
+            // anything; every other draw is tsumogiri. The value is
+            // the without-replacement closed form in
+            // closedFormDepleted() (the pool depletes by one
+            // non-winning tile per elapsed draw). No recursion, no
+            // memo entries for this branch.
             // Exception: a non-riichi tenpai hand with turns >= 2
             // first tries one sideways step (a draw swapped into a
             // better wait); when no improving swap exists the closed
             // form applies unchanged.
-            double a, q;
-            winAggregate(hand, a, q);
+            AggParts parts;
+            winAggregateParts(hand, river, parts);
             if (s0 == 0 && !ctx_.riichi && turns >= 2) {
                 EvPair side;
-                if (tenpaiExpand(hand, turns, a, q, side)) return side;
+                if (tenpaiExpand(hand, river, turns, parts, side))
+                    return side;
             }
-            return closedForm(a, q, turns);
+            return closedFormDepleted(parts, turns);
         }
         int rem[kTileTypes];
-        int total = 0;
-        for (int t = 0; t < kTileTypes; ++t) {
-            rem[t] = remainingCopies(t, hand, visible_);
-            total += rem[t];
-        }
+        const int total = poolRem(hand, visible_, river, rem);
         if (total <= 0) return {};
         EvPair out;
-        double selfMass = 0.0; // draws folded into value(hand, turns-1)
+        double selfMass = 0.0; // draws folded into value(hand, river, turns-1)
         // Survival discount of this state's transition (absolute
         // turn junme + depth), applied to every continuation below.
         const double g = gammaForTurns(turns);
@@ -981,7 +1058,12 @@ private:
             for (int i = 0; i < nCand; ++i) {
                 h13 = h14;
                 h13[cand[i]]--;
-                const EvPair v = value(h13, turns - 1);
+                // Path non-replacement: the chosen discard leaves
+                // the pool for the rest of this path and joins the
+                // river the successor's furiten check reads.
+                Counts river2 = river;
+                river2[cand[i]]++;
+                const EvPair v = value(h13, river2, turns - 1);
                 if (v.ev > best.ev || (v.ev == best.ev && v.wp > best.wp))
                     best = v;
             }
@@ -993,7 +1075,16 @@ private:
             out.wp += p * g * best.wp;
         }
         if (selfMass > 0.0) {
-            EvPair self = value(hand, turns - 1);
+            // Folded tsumogiri draws: the drawn tile is discarded
+            // at once and the hand is unchanged. Its copy is NOT
+            // removed from the successor's pool -- tracking each
+            // folded draw's tile in the river would split this one
+            // folded call into one state per tile type and explode
+            // the state space; the depletion that matters for the
+            // hand's own decisions (the discards the DP chooses)
+            // is tracked exactly above. Residual approximation,
+            // see README.
+            EvPair self = value(hand, river, turns - 1);
             out.ev += selfMass * g * self.ev;
             out.wp += selfMass * g * self.wp;
         }
@@ -1010,8 +1101,10 @@ private:
     FlatEvCache memo_;
     std::unordered_map<HandKey, double, KeyHash> winCache_;
     std::unordered_map<HandKey, double, KeyHash> winRonCache_;
-    std::unordered_map<HandKey, AggParts, KeyHash> winAggCache_;
-    std::unordered_map<HandKey, std::vector<SwapOption>, KeyHash>
+    std::unordered_map<HandRiverKey, AggParts, HandRiverKeyHash>
+        winAggCache_;
+    std::unordered_map<HandRiverKey, std::vector<SwapOption>,
+                       HandRiverKeyHash>
         swapCache_;
 };
 
