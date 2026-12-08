@@ -246,6 +246,50 @@ def scenario_nuki_wall_end():
               str(replies[-1]))
 
 
+def scenario_riichi_wall_guard():
+    # Redesign stage 4 (2026-12-08): the sim engine rejects a
+    # reach declaration with fewer than 3 drawable tiles left
+    # after the draw, but the bot declared riichi at wallLeft 1-2
+    # (found during the bug-12 round). Stream: PINFU shape plus a
+    # floating E (1-shanten); filler draws run the wall down; the
+    # final draw (9s) completes the tenpai. At wallLeft >= 3 the
+    # bot declares reach (control); at wallLeft 2 and 1 it must
+    # play a plain dahai instead, in both EV and heuristic modes.
+    hand = ["2p", "3p", "4p", "4p", "5p", "6p",
+            "3s", "4s", "5s", "6s", "7s", "9s", "E"]
+
+    def stream(filler):
+        lines = [start_game(), start_kyoku(hand, oya=1)]
+        for n in range(filler):
+            a = (1, 2, 0)[n % 3]
+            if a == 0:
+                lines.append(ev({"type": "tsumo", "actor": 0,
+                                 "pai": "W"}))
+                lines.append(ev({"type": "dahai", "actor": 0,
+                                 "pai": "W", "tsumogiri": True}))
+            else:
+                lines.append(ev({"type": "tsumo", "actor": a,
+                                 "pai": "?"}))
+                lines.append(ev({"type": "dahai", "actor": a,
+                                 "pai": "9m", "tsumogiri": True}))
+        lines.append(ev({"type": "tsumo", "actor": 0, "pai": "9s"}))
+        return lines
+
+    # 51 filler + final = 52 draws -> wallLeft 3 at the decision.
+    for args in ((), ("--heuristic",)):
+        replies = run_bot(stream(51), args=args)
+        check(f"38 control: reach declared at wallLeft 3 {args or '(ev)'}",
+              replies[-1].get("type") == "reach", str(replies[-1]))
+    # 52 filler + final = 53 draws -> wallLeft 2; 53 + 1 -> 1.
+    for filler in (52, 53):
+        for args in ((), ("--heuristic",)):
+            replies = run_bot(stream(filler), args=args)
+            check(f"38 no reach at wallLeft {55 - filler - 1} "
+                  f"{args or '(ev)'}",
+                  replies[-1].get("type") == "dahai",
+                  str(replies[-1]))
+
+
 def scenario_riichi_not_overriding_better_dama():
     # Audit 2026-12-06, finding 8-2. All-pinzu (honitsu) hand:
     # 1p 2222p 333p 4p 678p 99p + drawn 2p. Discarding 3p leaves a
@@ -656,5 +700,6 @@ if __name__ == "__main__":
     scenario_rinshan_draw_win()
     scenario_heuristic_furiten()
     scenario_nuki_wall_end()
+    scenario_riichi_wall_guard()
     print(f"bot_test: {PASS} passed, {FAIL} failed")
     sys.exit(1 if FAIL else 0)

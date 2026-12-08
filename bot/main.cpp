@@ -357,7 +357,13 @@ struct Bot {
             // discard evaluation's pick (audit 2026-12-06, finding
             // 8-2). When the front pick IS the riichi candidate,
             // ri.ev > dama.ev above is the whole criterion.
-            if (bestReachTile >= 0 &&
+            // The sim engine rejects a reach declaration when
+            // fewer than 3 drawable tiles remain after this draw;
+            // wallLeft is exactly that count here, so the bot
+            // applies the same rule instead of declaring a riichi
+            // the engine would refuse (redesign stage 4,
+            // 2026-12-08).
+            if (bestReachTile >= 0 && wallLeft >= 3 &&
                 (evals.front().tile == bestReachTile ||
                  bestReachEv > evals.front().ev)) {
                 reachDiscard = pickTileString(bestReachTile);
@@ -390,7 +396,9 @@ struct Bot {
                     bestUkeire = e.ukeire;
                 }
             }
-            if (bestType >= 0 && bestUkeire >= 2) {
+            // Same wall guard as the EV path: no reach declaration
+            // with fewer than 3 drawable tiles left (stage 4).
+            if (bestType >= 0 && bestUkeire >= 2 && wallLeft >= 3) {
                 reachDiscard = pickTileString(bestType);
                 reachDiscardTsumogiri = (reachDiscard == drawn);
                 pendingReach = true;
