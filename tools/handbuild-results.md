@@ -225,3 +225,54 @@ By honitsu lean (off-suit tiles vs dominant suit, honors excluded):
 | >=10 | 9290 | 4169 (44.9%) | 1 (0.0%) | 0 (0.0%) | 1421 (34.1%) | 84 |
 
 Rates in the last four columns are over the both-routes-in-play decisions of the row. "Chosen leaves a route dead" counts the chosen discard leaving an in-play route with zero live improving copies (regardless of alternatives); "avoidable route loss" is the subset where an alternative kept both routes live without worsening either route's shanten.
+
+## C2 North shadow-scoring (screening corpus, 2026-12-08)
+
+At every gated-shanten veto (the B2 "shanten veto" column;
+the kokushi clause is NOT shadow-scored), the refused nuki
+was scored offline against holding: hold = the best
+discard/riichi line value of the 14-tile hand as-is; nuki =
+the same line value after removing one North (visible counts
+and nukidora updated), averaged over the immediate
+replacement draw, with junme advanced by one (a completing
+draw is valued at its tsumo score; none occurred). Both
+branches use the SIM profile with the decision-time horizon
+capped at 3 turns, and a position is abandoned if its draw
+evaluations pass 30 s (none were). Absolute EVs below are
+therefore 3-turn-horizon magnitudes; the shares and the sign
+of the gap are the robust part (the direction is the same in
+all six chunks).
+
+Positions scored: 932 / 932 vetoes (exact match with B2),
+skipped 0, abandoned 0. Aggregated from the six per-chunk
+reports (n-weighted; win shares from the printed per-chunk
+percentages, so +/-1 position of rounding):
+
+| stratum | positions | nuki wins (EV) | mean hold EV | mean nuki EV | mean diff | nuki wins (wp) |
+|---|---|---|---|---|---|---|
+| all shanten vetoes | 932 | 20.0% | 371.7 | 162.8 | -208.8 | 8.9% |
+| North x1 | 8 | 87.5% | 0.0 | 4.7 | +4.7 | 87.5% |
+| North x2 | 791 | 19.9% | 319.8 | 139.5 | -180.3 | 8.9% |
+| North x3+ | 133 | 16.6% | 702.6 | 310.9 | -391.7 | 4.5% |
+| off-suit <=2 (leaning) | 220 | 2.7% | 917.8 | 353.0 | -564.8 | 0.9% |
+| off-suit 3-4 | 420 | 23.1% | 198.4 | 104.6 | -93.7 | 9.8% |
+| off-suit >=5 | 292 | 28.4% | 209.5 | 103.3 | -106.2 | 13.7% |
+| gated shanten <=1 | 341 | 21.1% | 974.7 | 421.9 | -552.8 | 8.5% |
+| gated shanten 2 | 381 | 27.0% | 36.8 | 20.6 | -16.3 | 11.3% |
+| gated shanten >=3 | 210 | 5.2% | 0.0 | 0.3 | +0.3 | 5.2% |
+
+Reading: the gated-shanten veto is well founded on average.
+Holding beats the nuki line in ~80% of vetoed positions, and
+the mean gap is negative in every material stratum. The
+cell B flagged as the suspicious one -- honitsu-leaning
+(off-suit <= 2), where the veto fires at a 69% rate -- is
+where holding is MOST right (nuki wins 2.7% of positions,
+mean diff -564.8): the guard is not over-holding North into
+flushes; it is refusing exactly the nukis that would have
+been expensive. The least-bad cell for nuki is off-suit >= 5
+(28.4% EV wins, still -106.2 on average), and at gated
+shanten 2 the comparison is closest (27.0%, -16.3) but the
+stakes there are smallest. The North x1 row is 8 positions
+whose as-is line value is 0.0 (dead hands); nuki "winning"
+there is arithmetic, not signal. No guard change is
+supported by this measurement.

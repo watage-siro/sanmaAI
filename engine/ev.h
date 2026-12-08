@@ -175,6 +175,8 @@ struct EvStats {
     std::size_t cacheEntriesUsed = 0; // entries occupied at the end
     std::size_t cacheInserts = 0;     // insert calls (incl. overwrites)
     std::size_t cacheEvictions = 0;   // inserts that displaced an entry
+    std::size_t cacheProbes = 0;      // flat memo lookups (batch C3)
+    std::size_t cacheHits = 0;        // lookups that found an entry
 };
 
 // Fast shanten for 13/14-tile hands (table-driven standard form +

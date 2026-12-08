@@ -59,6 +59,13 @@ build/handbuild: engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/shante
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -Iengine -Ithird_party engine/shanten.cpp engine/score.cpp engine/ev.cpp tools/handbuild.cpp -o $@
 
+# EV evaluator equivalence corpus (batch C3); not built by default.
+# Run: ./build/evcorpus capture tools/evcorpus.txt <sim-log.jsonl> [more...]
+#      ./build/evcorpus check tools/evcorpus.txt [--pow2 N]
+build/evcorpus: engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/shanten.h engine/score.h engine/ev.h tools/evcorpus.cpp third_party/nlohmann/json.hpp
+	mkdir -p build
+	$(CXX) $(CXXFLAGS) -Iengine -Ithird_party engine/shanten.cpp engine/score.cpp engine/ev.cpp tools/evcorpus.cpp -o $@
+
 # Phase 3 simulator; not built by default.
 # Run: ./build/sim_fuzz --kyoku 1000 / ./build/sim_run --games 30 ...
 SIM_SRCS := engine/shanten.cpp engine/score.cpp engine/ev.cpp sim/engine.cpp sim/players.cpp
@@ -103,3 +110,10 @@ clean:
 	rm -rf build
 
 .PHONY: all test smoke bottest bench benchev agreement regret calibrate sim_fuzz sim_run clean
+
+# Evaluator equivalence corpus (batch C3); not built by default.
+# Run: ./build/equiv build tools/equiv-corpus.txt <sim-log.jsonl> [more...]
+#      ./build/equiv check [--cachepow2 N] tools/equiv-corpus.txt
+build/equiv: engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/shanten.h engine/score.h engine/ev.h tools/equiv.cpp third_party/nlohmann/json.hpp
+	mkdir -p build
+	$(CXX) $(CXXFLAGS) -Iengine -Ithird_party engine/shanten.cpp engine/score.cpp engine/ev.cpp tools/equiv.cpp -o $@

@@ -284,14 +284,17 @@ public:
     FlatEvCache& operator=(const FlatEvCache&) = delete;
 
     bool find(HandKey key, HandKey riverKey, EvPair& out) {
+        ++probes_;
         const size_t s = slotOf(key, riverKey);
         if (table_[s].key == key && table_[s].riverKey == riverKey) {
+            ++hits_;
             out = {table_[s].ev, table_[s].wp, table_[s].wpT,
                    table_[s].wpR};
             return true;
         }
         const size_t s2 = s ^ 1;
         if (table_[s2].key == key && table_[s2].riverKey == riverKey) {
+            ++hits_;
             out = {table_[s2].ev, table_[s2].wp, table_[s2].wpT,
                    table_[s2].wpR};
             return true;
@@ -326,6 +329,8 @@ public:
         st.cacheInserts = inserts_;
         st.cacheEvictions = evictions_;
         st.cacheEntriesUsed = used_;
+        st.cacheProbes = probes_;
+        st.cacheHits = hits_;
     }
 
 private:
@@ -359,6 +364,8 @@ private:
     size_t inserts_ = 0;
     size_t evictions_ = 0;
     size_t used_ = 0;
+    size_t probes_ = 0;
+    size_t hits_ = 0;
 };
 
 // Dora tile for an indicator tile, mirroring score.cpp's
@@ -1476,6 +1483,8 @@ std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,
                 accStats.cacheEntriesUsed += one.cacheEntriesUsed;
                 accStats.cacheInserts += one.cacheInserts;
                 accStats.cacheEvictions += one.cacheEvictions;
+                accStats.cacheProbes += one.cacheProbes;
+                accStats.cacheHits += one.cacheHits;
             }
         }
     }

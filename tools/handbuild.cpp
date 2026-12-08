@@ -57,27 +57,44 @@
 //
 // C2 shadow mode (--shadow; post-redesign batch C2, 2026-12-08):
 // at every gated-shanten-veto decision of B2, shadow-score the
-// nuki the guard refused, WITHOUT changing any behaviour: the
-// hold value is the evaluator's best root discard EV from the
-// 14-tile hand as-is; the nuki value averages, over the immediate
-// replacement draw (pool = unseen copies after removing one
-// North into the nuki pile, nukidora +1), the best root discard
-// EV of the drawn hand -- or the tsumo score when the draw
+// nuki the guard refused, WITHOUT changing any behaviour. Both
+// branches are valued by the same "line value": the best root
+// discard/riichi line of a 14-tile hand -- the best dama discard
+// EV from evaluateDiscardsEv, raised to the best riichi-line EV
+// when a tenpai discard's riichi value beats its own dama value
+// (mirroring EvPlayer::onDraw's riichi comparison, minus the
+// 1000-point score gate, which replay cannot see; the drawable
+// >= 3 gate IS applied). The hold value is the line value of
+// the 14-tile hand as-is; the nuki value averages, over the
+// immediate replacement draw (pool = unseen copies after
+// removing one North into the nuki pile, nukidora +1), the line
+// value of the drawn hand -- or the tsumo score when the draw
 // completes the hand with a yaku. Both branches use the SIM
 // profile and the decision-time turns-ahead (the nuki branch
 // recomputes it after the replacement draw consumes a wall
-// tile). Replacement draws of 5p/5s are valued as plain tiles
-// (the red copy's extra dora is missed with weight 1/4 on those
-// types; a small one-directional undervaluation of nuki).
+// tile, and its junme advances by one) -- with two practical
+// caps, both applied symmetrically to the two branches: the
+// horizon is capped at 3 turns (measured on the screening
+// corpus, deeper line values on the wide hands that collect
+// vetoes are impractical: a full-horizon gated-4 hold branch
+// alone costs 38 s, single drawn hands over 120 s, and even
+// T=6 stalls on single positions for tens of minutes), and a
+// position is abandoned (counted separately) when its draw
+// evaluations pass 30 s in total. Replacement draws of
+// 5p/5s are valued as plain tiles (the red copy's extra dora is
+// missed with weight 1/4 on those types; a small
+// one-directional undervaluation of nuki).
 // Reports how often nuki would have won the comparison.
 //
 // Usage: handbuild [--shadow] <log.jsonl> [more logs...]
 // (report on stdout)
 
 #include <algorithm>
+#include <chrono>
 #include <array>
 #include <cmath>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <map>
 #include <sstream>
@@ -277,6 +294,8 @@ struct Replay {
     };
     ShadowAgg shAll, shNorth[3], shHon[3], shGated[3];
     long shadowSkipped = 0;
+    long shadowBudgetSkipped = 0; // positions abandoned over the
+                                   // per-position time budget
     int nukiExpect = -1; // 0 none, 1 expect nuki, 2 expect no-nuki
     std::map<int, long> vetoBeforeHist; // vetoes before first nuki
     long kyokuNorthHeldNoNuki = 0, noNukiVetoSum = 0;
@@ -376,32 +395,95 @@ struct Replay {
         if (isRedFive(t)) reds[p]++;
     }
 
+    // ----- C2: line value of a 14-tile hand (best discard/riichi)
+    // Mirrors EvPlayer::onDraw's decision value without the
+    // kokushi screen and without the score gate (scores are not
+    // reconstructed in replay); the drawable >= 3 riichi gate is
+    // the caller's `drawableNow`.
+    bool lineValue(const Counts& h14, const Counts& vis,
+                   const EvContext& ctx, int T, int drawableNow,
+                   double& evOut, double& wpOut) {
+        auto evals = evaluateDiscardsEv(h14, vis, ctx, simParams, T);
+        if (evals.empty()) return false;
+        evOut = evals.front().ev;
+        wpOut = evals.front().winProb;
+        if (drawableNow >= 3) {
+            double bestRiEv = 0.0, bestRiWp = 0.0;
+            bool haveRi = false;
+            for (const auto& e : evals) {
+                Counts after = h14;
+                after[e.tile]--;
+                if (shantenGated(after) != 0) continue;
+                Counts visAfter = vis;
+                visAfter[e.tile]++;
+                EvContext hctx = ctx;
+                hctx.ownDiscards[e.tile]++;
+                EvResult dama =
+                    evaluateHand(after, visAfter, hctx, simParams, T);
+                EvContext rctx = hctx;
+                rctx.riichi = true;
+                EvResult ri =
+                    evaluateHand(after, visAfter, rctx, simParams, T);
+                if (ri.ev > dama.ev && (!haveRi || ri.ev > bestRiEv)) {
+                    haveRi = true;
+                    bestRiEv = ri.ev;
+                    bestRiWp = ri.winProb;
+                }
+            }
+            if (haveRi && bestRiEv > evOut) {
+                evOut = bestRiEv;
+                wpOut = bestRiWp;
+            }
+        }
+        return true;
+    }
+
     // ----- C2: shadow-score a gated-shanten veto (see header) --
     void shadowCompare(const Counts& h14, int nIdx, int hIdx) {
         try {
             const Counts vis = visibleNow();
             const EvContext ctx = makeCtx(h14);
-            const int T = turnsAhead();
-            auto hold = evaluateDiscardsEv(h14, vis, ctx, simParams, T);
-            if (hold.empty()) {
+            const int gated = shantenGated(h14);
+            // Horizon (see header): both branches use the
+            // decision-time turns-ahead capped at 3 turns --
+            // deeper line values on the wide hands that collect
+            // vetoes proved impractical in the nuki branch
+            // (single positions stalling a corpus run for tens
+            // of minutes at T=6 and beyond).
+            const int T = std::min(turnsAhead(), 3);
+            const auto clkStart = std::chrono::steady_clock::now();
+            double holdEv, holdWp;
+            if (!lineValue(h14, vis, ctx, T, drawable(), holdEv,
+                           holdWp)) {
                 shadowSkipped++;
                 return;
             }
-            const double holdEv = hold.front().ev;
-            const double holdWp = hold.front().winProb;
             Counts hand13 = h14;
             hand13[kNorth]--;
             Counts vis2 = vis;
             vis2[kNorth]++; // the nukied North joins the visible set
             EvContext ctx2 = ctx;
             ctx2.nukidora++;
-            const int T2 = std::max(1, std::min(12, (drawable() - 1) / 3));
+            ctx2.junme++; // the replacement draw is a new own draw
+            const int T2 =
+                std::min(T, std::max(1, std::min(12, (drawable() - 1) / 3)));
             double wsum = 0, evSum = 0, wpSum = 0;
             long completions = 0;
             for (int t = 0; t < kTileTypes; ++t) {
                 if (t >= 1 && t <= 7) continue; // phantom manzu
                 const int copies = 4 - hand13[t] - vis2[t];
                 if (copies <= 0) continue;
+                // Per-position budget: abandon the position when
+                // the draw evaluations pass 30 s in total (counted
+                // as budget-skipped, reported separately). A
+                // single evaluation cannot be interrupted, but
+                // the run as a whole stays bounded.
+                if (std::chrono::duration<double>(
+                        std::chrono::steady_clock::now() - clkStart)
+                        .count() > 30.0) {
+                    shadowBudgetSkipped++;
+                    return;
+                }
                 Counts h14b = hand13;
                 h14b[t]++;
                 double vEv, vWp;
@@ -424,11 +506,9 @@ struct Replay {
                     }
                 }
                 if (!valued) {
-                    auto ev2 = evaluateDiscardsEv(h14b, vis2, ctx2,
-                                                  simParams, T2);
-                    if (ev2.empty()) continue;
-                    vEv = ev2.front().ev;
-                    vWp = ev2.front().winProb;
+                    if (!lineValue(h14b, vis2, ctx2, T2,
+                                   drawable() - 1, vEv, vWp))
+                        continue;
                 }
                 wsum += copies;
                 evSum += copies * vEv;
@@ -452,8 +532,7 @@ struct Replay {
             upd(shAll);
             upd(shNorth[nIdx]);
             upd(shHon[hIdx]);
-            const int g = shantenGated(h14);
-            upd(shGated[g <= 1 ? 0 : g == 2 ? 1 : 2]);
+            upd(shGated[gated <= 1 ? 0 : gated == 2 ? 1 : 2]);
         } catch (const std::exception&) {
             shadowSkipped++;
         }
@@ -1003,9 +1082,15 @@ int main(int argc, char** argv) {
               "only)\n\n";
         os << "At each gated-shanten veto the guard refused, the "
               "nuki branch was shadow-scored offline (see the tool "
-              "header for the exact comparison). Positions scored: "
+              "header for the exact comparison; both branches "
+              "use the decision-time horizon capped at 3 turns, "
+              "and a position is abandoned when its draw "
+              "evaluations pass 30 s). "
+              "Positions scored: "
            << rep.shAll.n << "; skipped (evaluation failed): "
-           << rep.shadowSkipped << ". Completing replacement "
+           << rep.shadowSkipped << "; abandoned over the time "
+              "budget: "
+           << rep.shadowBudgetSkipped << ". Completing replacement "
               "draws valued at their tsumo score: "
            << rep.shAll.completions << " draw-instances across "
               "all positions.\n\n";
@@ -1029,6 +1114,19 @@ int main(int argc, char** argv) {
         const char* gname[3] = {"gated shanten <=1", "gated shanten 2",
                                 "gated shanten >=3"};
         for (int i = 0; i < 3; ++i) row(gname[i], rep.shGated[i]);
+        // Machine-readable raw aggregates (exact recombination
+        // across per-chunk runs): RAW <stratum> <n> <evWins>
+        // <wpWins> <completions> <sumHold> <sumNuki> <sumDiff>
+        auto raw = [&](const char* label, const Replay::ShadowAgg& a) {
+            os << "RAW " << label << ' ' << a.n << ' ' << a.evWins
+               << ' ' << a.wpWins << ' ' << a.completions << ' '
+               << std::setprecision(17) << a.sumHold << ' ' << a.sumNuki
+               << ' ' << a.sumDiff << "\n";
+        };
+        raw("all", rep.shAll);
+        for (int i = 0; i < 3; ++i) raw(nname[i], rep.shNorth[i]);
+        for (int i = 0; i < 3; ++i) raw(hhname[i], rep.shHon[i]);
+        for (int i = 0; i < 3; ++i) raw(gname[i], rep.shGated[i]);
     }
 
     std::cout << os.str();
