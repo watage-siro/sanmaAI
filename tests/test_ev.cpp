@@ -725,6 +725,36 @@ int main() {
                   std::to_string(vNew.ev));
     }
 
+    // ---- Route-option preservation (redesign stage 3) ----------
+    // 789s + 22p 99p PP FF + 1m 9m: 4 pairs, chiitoi 2-shanten,
+    // standard 2-shanten (one group; the extra pairs saturate the
+    // taatsu cap). The gate is closed (standard < 3), so the gated
+    // value is the standard shanten and pair draws do not reduce
+    // it. Visible exhausts every one-draw standard improvement
+    // (triplet completions of 7s/8s/9s and of the pair tiles), so
+    // the standard route is dead: under the pre-stage-3 filter
+    // every draw folded into the self loop and the value was
+    // exactly 0 (verified against the pre-stage-3 engine), even
+    // though the chiitoi route (pair the 1m/9m, then tenpai) is
+    // fully live. The route-option branch must value it positively.
+    {
+        Counts h = hand({"7s", "8s", "9s", "2p", "2p", "9p", "9p",
+                         "P", "P", "F", "F", "1m", "9m"});
+        Counts vis{};
+        vis[tileIndex("7s")] = 3;
+        vis[tileIndex("8s")] = 3;
+        vis[tileIndex("9s")] = 3;
+        vis[tileIndex("2p")] = 2;
+        vis[tileIndex("9p")] = 2;
+        vis[tileIndex("P")] = 2;
+        vis[tileIndex("F")] = 2;
+        EvResult r = evaluateHand(h, vis, ctx(false), params, 8);
+        check("stage3: re-pairing route valued with standard dead",
+              r.winProb > 0.0005 && r.ev > 0.0,
+              "wp=" + std::to_string(r.winProb) +
+                  " ev=" + std::to_string(r.ev));
+    }
+
     // ---- River furiten via EvContext::ownDiscards (P1-1) -------
     // Real rule: if ANY wait tile is among our own discards, ron
     // is blocked on EVERY wait (river furiten). So a single
@@ -886,17 +916,19 @@ int main() {
 
         // Fake-sequence route: 111p 222p 333s 44s + 1m + 9p is
         // 1-shanten. Make every real tile except 9m visible, so the
-        // only drawable tiles are four 9m (dead floaters). The old
-        // pool also held 2m..8m x4: drawing 2m formed a fake 12m
-        // taatsu (tenpai) and a later 3m completed the fake 123m --
-        // a positive win chance out of tiles that do not exist.
-        // With the phantom types exhausted the value is exactly 0.
+        // only drawable tiles are two 9m (dead floaters: a pair at
+        // most -- no triplet, and the shanpon tenpai they enable
+        // waits only on exhausted tiles). The old pool also held
+        // 2m..8m x4: drawing 2m formed a fake 12m taatsu (tenpai)
+        // and a later 3m completed the fake 123m -- a positive win
+        // chance out of tiles that do not exist. With the phantom
+        // types exhausted the value is exactly 0.
         Counts h = hand({"1p", "1p", "1p", "2p", "2p", "2p", "3s", "3s",
                          "3s", "4s", "4s", "1m", "9p"});
         check("phantom fixture is 1-shanten", shanten(h) == 1);
         Counts vis{};
         for (int t = 0; t < kTileTypes; ++t) vis[t] = 4 - h[t];
-        vis[tileIndex("9m")] = 0; // 4 copies of 9m remain, nothing else
+        vis[tileIndex("9m")] = 2; // 2 copies of 9m remain, nothing else
         EvResult rp = evaluateHand(h, vis, ctx(false), params, 6);
         check("phantom route: no win from nonexistent tiles",
               rp.winProb == 0.0 && rp.ev == 0.0,

@@ -465,6 +465,21 @@ bool hasValuePotential(const Counts& h13, const EvContext& ctx) {
     return groups >= 2;
 }
 
+// Root tier policy: cap the lookahead by the root hand's shanten so
+// far-from-tenpai positions use a shallow (but still value-aware)
+// search instead of the full horizon. At shanten >= 3 the cap is
+// shanten + tierHighSlack, which always leaves room to reach tenpai
+// and win once. (Defined before the Evaluator because redesign
+// stage 3's route-arbitration candidates reuse it inside the DP.)
+int tierTurns(int rootShanten, int turns, const EvParams& params) {
+    if (!params.tierCapsEnabled) return turns;
+    if (rootShanten == 1) return std::min(turns, params.tierCapShanten1);
+    if (rootShanten == 2) return std::min(turns, params.tierCapShanten2);
+    if (rootShanten >= 3)
+        return std::min(turns, rootShanten + params.tierHighSlack);
+    return turns; // tenpai / complete: closed form is cheap
+}
+
 class Evaluator {
 public:
     Evaluator(const Counts& visible, const EvContext& ctx,
@@ -980,6 +995,14 @@ private:
         const double g = gammaForTurns(turns);
         Counts h14 = hand;
         Counts h13;
+        // Route-option data for pair-heavy states (redesign stage
+        // 3, 2026-12-08), computed once per state: the chiitoi and
+        // standard shanten of this hand, and whether the chiitoi
+        // gate is open with chiitoi driving the gated value.
+        const bool pairHeavy = pairCount(hand) >= 4;
+        const int chii0 = pairHeavy ? shantenChiitoi(hand) : 99;
+        const int std0 = pairHeavy ? fastStandard(hand) : 99;
+        const bool gateOpen = pairHeavy && std0 >= 3 && chii0 < std0;
         for (int t = 0; t < kTileTypes; ++t) {
             if (rem[t] == 0) continue;
             const double p = static_cast<double>(rem[t]) / total;
@@ -1002,9 +1025,54 @@ private:
             // (tsumogiri). Same-shanten structural changes (pairing
             // a float, changing a tenpai wait) are not explored;
             // see README.
+            // Route-option exception (redesign stage 3, 2026-12-08):
+            // at pair-heavy states the gated filter folds two kinds
+            // of route-changing draws, which makes the route choice
+            // asymmetric -- a pair-keeping line keeps its standard
+            // pivot (standard draws still reduce the gated value
+            // once the gate closes), while a pair-breaking line can
+            // never re-pair (pair draws do not reduce the gated
+            // value while the gate is closed), so keeping pairs is
+            // systematically overvalued at the commitment point.
+            // Branch on those draws too, when the horizon leaves
+            // room for the option to pay (turns >= 3): a draw that
+            // reduces the chiitoi shanten (pair completion), and,
+            // at gate-open states, a draw that reduces the standard
+            // shanten (the chiitoi line's pivot back). The gate
+            // itself is unchanged. The exception is limited to the
+            // top two layers of the evaluation (depth <= 1): route
+            // arbitration is a property of the decision being
+            // evaluated and its immediate successors, and applying
+            // it at every depth is computationally explosive --
+            // pair-accumulation paths multiply states faster than
+            // the memo absorbs them (a recorded-game position went
+            // from ~0.2s to >600s unbounded).
             if (ctx_.riichi || s14 >= s0) {
-                selfMass += p;
-                continue;
+                bool branch = false;
+                if (!ctx_.riichi && turns >= 3 && pairHeavy &&
+                    rootTurns_ - turns <= 1) {
+                    // Chiitoi progress of a 14-tile hand is the
+                    // best chiitoi shanten over its discards (a
+                    // drawn tile that merely adds a kind does not
+                    // progress the line).
+                    int ch14 = 99;
+                    for (int d = 0; d < kTileTypes; ++d) {
+                        if (h14[d] == 0) continue;
+                        h13 = h14;
+                        h13[d]--;
+                        const int cd = shantenChiitoi(h13);
+                        if (cd < ch14) ch14 = cd;
+                    }
+                    if (ch14 < chii0) {
+                        branch = true;
+                    } else if (gateOpen && fastStandard(h14) < std0) {
+                        branch = true;
+                    }
+                }
+                if (!branch) {
+                    selfMass += p;
+                    continue;
+                }
             }
             // Choose the discard maximizing the recursive value.
             // Only discards achieving the minimum resulting shanten
@@ -1054,6 +1122,93 @@ private:
                 nCand = params_.topK;
                 for (int i = 0; i < nCand; ++i) cand[i] = ranked[i].tile;
             }
+            // Route arbitration at gate-open divergence states
+            // (redesign stage 3, 2026-12-08). When the minimum
+            // gated shanten is achieved only through the chiitoi
+            // line -- a resulting hand with pairs >= 4, standard
+            // shanten >= 3 and chiitoi < standard, so the chiitoi
+            // gate is open -- standard-route discards are filtered
+            // out before any value comparison and the route is
+            // chosen by shanten arithmetic alone (in the corrected
+            // 501-hanchan baseline this held at 8623 of 44423
+            // EV-seat decisions). Add the best standard-route
+            // discards (minimum standard shanten, ranked by
+            // standard-form ukeire against this state's pool, at
+            // most 2) so the branch EVs arbitrate the route. The
+            // gate itself (pairs >= 4 && standard >= 3) is
+            // unchanged; non-pair-heavy states pay nothing. Like
+            // the draw-side route-option branch above, this is
+            // limited to the top two layers of the evaluation
+            // (depth <= 1) -- route arbitration belongs to the
+            // decision layer, and unbounded application explodes
+            // the state space.
+            const int nBaseCand = nCand; // arbitration adds go past here
+            if (pairCount(h14) >= 4 && rootTurns_ - turns <= 1) {
+                int minStd = kTileTypes;
+                int std13[kTileTypes];
+                for (int d = 0; d < kTileTypes; ++d) {
+                    std13[d] = -1;
+                    if (h14[d] == 0) continue;
+                    h13 = h14;
+                    h13[d]--;
+                    std13[d] = fastStandard(h13);
+                    if (std13[d] < minStd) minStd = std13[d];
+                }
+                bool divergent = false;
+                if (minStd > minSh) {
+                    for (int d = 0; d < kTileTypes && !divergent;
+                         ++d) {
+                        if (sh13[d] != minSh) continue;
+                        h13 = h14;
+                        h13[d]--;
+                        divergent = pairCount(h13) >= 4 &&
+                                    std13[d] >= 3 &&
+                                    shantenChiitoi(h13) < std13[d];
+                    }
+                }
+                if (divergent) {
+                    struct StdCand {
+                        int tile, uke;
+                    };
+                    StdCand sc[kTileTypes];
+                    int nSc = 0;
+                    for (int d = 0; d < kTileTypes; ++d) {
+                        if (std13[d] != minStd) continue;
+                        bool already = false;
+                        for (int i = 0; i < nCand; ++i)
+                            if (cand[i] == d) already = true;
+                        if (already) continue;
+                        h13 = h14;
+                        h13[d]--;
+                        int uke = 0;
+                        for (int t = 0; t < kTileTypes; ++t) {
+                            const int pc =
+                                poolCopies(t, h13, visible_, river);
+                            if (pc <= 0) continue;
+                            Counts w = h13;
+                            w[t]++;
+                            if (fastStandard(w) < minStd) uke += pc;
+                        }
+                        sc[nSc++] = {d, uke};
+                    }
+                    std::partial_sort(
+                        sc, sc + std::min(2, nSc), sc + nSc,
+                        [](const StdCand& a, const StdCand& b) {
+                            if (a.uke != b.uke) return a.uke > b.uke;
+                            return a.tile < b.tile;
+                        });
+                    const int add = std::min(2, nSc);
+                    for (int i = 0; i < add; ++i)
+                        cand[nCand++] = sc[i].tile;
+                }
+            }
+            // Widened (route-arbitration) candidates sit at a
+            // HIGHER gated shanten than this state's minimum --
+            // exactly the states the root tier policy caps. Value
+            // them at their own tier-capped horizon, not at the
+            // full turns-1: uncapped, a far standard-route state
+            // re-opens the full high-shanten search space inside
+            // the DP (measured: >600s on a recorded-game position).
             EvPair best{-1.0, -1.0};
             for (int i = 0; i < nCand; ++i) {
                 h13 = h14;
@@ -1063,7 +1218,10 @@ private:
                 // river the successor's furiten check reads.
                 Counts river2 = river;
                 river2[cand[i]]++;
-                const EvPair v = value(h13, river2, turns - 1);
+                int t2 = turns - 1;
+                if (i >= nBaseCand)
+                    t2 = std::min(t2, tierTurns(sh13[cand[i]], t2, params_));
+                const EvPair v = value(h13, river2, t2);
                 if (v.ev > best.ev || (v.ev == best.ev && v.wp > best.wp))
                     best = v;
             }
@@ -1174,24 +1332,6 @@ int shantenFastGated(const Counts& c) {
     slot.valid = true;
     return s;
 }
-
-namespace {
-
-// Root tier policy: cap the lookahead by the root hand's shanten so
-// far-from-tenpai positions use a shallow (but still value-aware)
-// search instead of the full horizon. At shanten >= 3 the cap is
-// shanten + tierHighSlack, which always leaves room to reach tenpai
-// and win once.
-int tierTurns(int rootShanten, int turns, const EvParams& params) {
-    if (!params.tierCapsEnabled) return turns;
-    if (rootShanten == 1) return std::min(turns, params.tierCapShanten1);
-    if (rootShanten == 2) return std::min(turns, params.tierCapShanten2);
-    if (rootShanten >= 3)
-        return std::min(turns, rootShanten + params.tierHighSlack);
-    return turns; // tenpai / complete: closed form is cheap
-}
-
-} // namespace
 
 EvResult evaluateHand(const Counts& hand, const Counts& visible,
                       const EvContext& ctx, const EvParams& params,
