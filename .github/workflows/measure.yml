@@ -66,8 +66,8 @@ jobs:
       matrix:
         chunk: ${{ fromJSON(needs.setup.outputs.chunk_list) }}
     steps:
-      - uses: actions/checkout@v4
-
+      - uses: actions/checkout@v5
+      
       - name: Build sim_run
         run: make sim_run
 
@@ -85,7 +85,7 @@ jobs:
           artifacts
 
       - name: Upload chunk artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: measure-${{ inputs.base_seed }}-chunk${{ matrix.chunk }}
           path: artifacts/measure-${{ inputs.base_seed }}-chunk${{ matrix.chunk }}.*
