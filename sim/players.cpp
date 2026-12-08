@@ -408,14 +408,15 @@ Action EvPlayer::onDraw(const View& v) {
             if (shantenFastGated(after) != 0) continue;
             Counts visAfter = visible;
             visAfter[e.tile]++;
+            // The candidate discard joins our river for this
+            // evaluation (mirrors the mjai bot): the evaluator
+            // recomputes river furiten per state from ownDiscards,
+            // so swapped waits are judged on their own waits, not
+            // on the candidate hand's (redesign stage 2,
+            // 2026-12-08; previously a global furiten flag was
+            // stamped from the candidate hand's waits).
             EvContext hctx = ectx;
-            const auto waits = shapeWaits(after, 0);
-            bool fur = hctx.furiten;
-            for (int t : waits) {
-                if (ectx.ownDiscards[t] > 0) fur = true;
-                if (t == e.tile) fur = true;
-            }
-            hctx.furiten = fur;
+            hctx.ownDiscards[e.tile]++;
             try {
                 EvResult dama = evaluateHand(after, visAfter, hctx, params,
                                              turns);

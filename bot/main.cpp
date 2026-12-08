@@ -325,15 +325,18 @@ struct Bot {
                 if (shantenGated(after) != 0) continue;
                 Counts visAfter = visible;
                 visAfter[e.tile]++;
-                // Furiten is defined over this candidate hand's
-                // waits (plus the discarded tile itself, which we
-                // could not ron after discarding it either).
+                // The candidate discard joins our river for this
+                // evaluation: the evaluator recomputes river
+                // furiten per state from ownDiscards, so a dama
+                // line whose waits swap away from the discarded
+                // tile regains its ron, while a line landing back
+                // on it stays furiten. (The previous encoding
+                // stamped the global furiten flag whenever the
+                // candidate hand's own waits touched the river,
+                // suppressing ron on every later state too --
+                // redesign stage 2, 2026-12-08.)
                 EvContext hctx = ectx;
-                std::vector<int> waits = winningTiles(after);
-                hctx.furiten =
-                    isFuriten(waits) ||
-                    std::find(waits.begin(), waits.end(), e.tile) !=
-                        waits.end();
+                hctx.ownDiscards[e.tile]++;
                 try {
                     EvResult dama = evaluateHand(after, visAfter, hctx, params, turns);
                     EvContext rctx = hctx;

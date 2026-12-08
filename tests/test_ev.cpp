@@ -686,6 +686,45 @@ int main() {
         }
     }
 
+    // ---- Riichi-comparison furiten encoding (redesign stage 2) --
+    // The bot / sim riichi comparison evaluates the candidate hand
+    // (here the shanpon tenpai 222p 345p 678p 55s 66s, waits 5s/6s)
+    // as if the candidate discard (5s) had just been made. Old
+    // encoding: stamp the global EvContext::furiten flag because
+    // the candidate hand's waits touch the river -- this suppresses
+    // ron on EVERY state of the lookahead, including the sideways
+    // swap target reached by drawing 4s and discarding a 5s, whose
+    // waits (3s/6s) no longer touch the river. New encoding: add
+    // the candidate to EvContext::ownDiscards and let the evaluator
+    // recompute river furiten per state. The swap target's ron must
+    // revive (new > old), while the candidate tile must still
+    // suppress ron where it remains a wait: the root hand and the
+    // 7s-swap target (waits 5s/8s) stay furiten, so a clean context
+    // (no river at all) must still beat the new encoding.
+    {
+        Counts h = hand({"2p", "2p", "2p", "3p", "4p", "5p", "6p",
+                         "7p", "8p", "5s", "5s", "6s", "6s"});
+        EvParams rp; // shipped ron model; gammas neutralized
+        rp.gamma = rp.gammaPressure = 1.0;
+        rp.gammaLate = rp.gammaPressureLate = 1.0;
+        EvContext oldCtx = ctx(false);
+        oldCtx.furiten = true; // candidate 5s is a wait of this hand
+        EvContext newCtx = ctx(false);
+        newCtx.ownDiscards[tileIndex("5s")] = 1;
+        EvContext cleanCtx = ctx(false);
+        EvResult vOld = evaluateHand(h, zero, oldCtx, rp, 6);
+        EvResult vNew = evaluateHand(h, zero, newCtx, rp, 6);
+        EvResult vClean = evaluateHand(h, zero, cleanCtx, rp, 6);
+        check("stage2: swapped-away waits regain ron (new > old)",
+              vNew.ev > vOld.ev + 1.0,
+              "new " + std::to_string(vNew.ev) + " vs old " +
+                  std::to_string(vOld.ev));
+        check("stage2: candidate tile still furiten where it waits",
+              vClean.ev > vNew.ev + 1.0,
+              "clean " + std::to_string(vClean.ev) + " vs new " +
+                  std::to_string(vNew.ev));
+    }
+
     // ---- River furiten via EvContext::ownDiscards (P1-1) -------
     // Real rule: if ANY wait tile is among our own discards, ron
     // is blocked on EVERY wait (river furiten). So a single
