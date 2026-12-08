@@ -34,6 +34,12 @@ Scenarios:
      own discard passes a chankan it could otherwise ron
  17. rinshan draw: after its own nukidora, the rinshan draw
      completing the hand is taken (tsumo win on a rinshan draw)
+ 18. heuristic furiten: the --heuristic bot must refuse a ron on
+     a tile in its own river (it used to check shape only and
+     hora); a clean riichi ron still fires in heuristic mode
+ 19. nuki at wall end: with the wall exhausted by the bot's own
+     draw (no rinshan tile exists), a floating North must NOT be
+     nukied in either mode -- the sim engine rejects that action
 """
 import json
 import subprocess
@@ -177,6 +183,67 @@ def scenario_furiten():
     check("4 control: same hand rons 1s when not furiten",
           replies[2].get("type") == "hora" and replies[2].get("pai") == "1s",
           str(replies[2]))
+
+
+def scenario_heuristic_furiten():
+    # Bug 9 (Codex trial finding 2): replaying the scenario-4
+    # furiten stream in --heuristic mode, the v0 bot declared hora
+    # on the final 1s -- a tile in its own river -- because its ron
+    # response checked shape only. Furiten is legality, not a
+    # heuristic choice: the ron must be refused, as the EV bot
+    # refuses it in scenario 4.
+    replies = run_bot(FURITEN_STREAM, args=("--heuristic",))
+    check("18 heuristic furiten: ron on own discard refused",
+          replies[-1].get("type") == "none", str(replies[-1]))
+
+    # Control: the scenario-2 riichi script in heuristic mode --
+    # a clean wait discard (no wait tile in the bot's river) is
+    # still ronned.
+    lines = [
+        start_game(),
+        start_kyoku(PINFU, oya=0),
+        ev({"type": "tsumo", "actor": 0, "pai": "W"}),
+        ev({"type": "reach", "actor": 0}),
+        ev({"type": "dahai", "actor": 0, "pai": "W", "tsumogiri": True}),
+        ev({"type": "reach_accepted", "actor": 0}),
+        ev({"type": "dahai", "actor": 1, "pai": "8s", "tsumogiri": False}),
+    ]
+    replies = run_bot(lines, args=("--heuristic",))
+    check("18 heuristic control: riichi ron fires when not furiten",
+          replies[-1].get("type") == "hora"
+          and replies[-1].get("pai") == "8s", str(replies[-1]))
+
+
+def scenario_nuki_wall_end():
+    # Bug 12 (Codex trial finding): the bot declared nukidora on
+    # the haitei draw -- wallLeft hit 0 with the draw, so no
+    # rinshan tile exists and the sim engine would reject the
+    # action (legalDrawAction requires drawable() > 0). Stream:
+    # the scenario-9 control hand (floating North), 54 filler
+    # draws, then the bot draws 2s as the 55th and last tile.
+    hand = ["2p", "3p", "4p", "4p", "5p", "6p",
+            "3s", "4s", "5s", "6s", "7s", "9s", "N"]
+    lines = [start_game(), start_kyoku(hand, oya=1)]
+    for n in range(54):
+        a = (1, 2, 0)[n % 3]
+        if a == 0:
+            lines.append(ev({"type": "tsumo", "actor": 0, "pai": "1p"}))
+            lines.append(ev({"type": "dahai", "actor": 0, "pai": "1p",
+                             "tsumogiri": True}))
+        else:
+            lines.append(ev({"type": "tsumo", "actor": a, "pai": "?"}))
+            lines.append(ev({"type": "dahai", "actor": a, "pai": "9m",
+                             "tsumogiri": True}))
+    lines.append(ev({"type": "tsumo", "actor": 0, "pai": "2s"}))
+    for args in ((), ("--heuristic",)):
+        replies = run_bot(lines, args=args)
+        # The assertion is the bug-12 property itself: no nukidora
+        # without a rinshan tile. (What the bot does instead --
+        # dahai, or a reach declaration -- is a separate policy /
+        # legality question, noted in the trial verdicts.)
+        check(f"19 no nukidora on the haitei draw {args or '(ev)'}",
+              replies[-1].get("type") in ("dahai", "reach"),
+              str(replies[-1]))
 
 
 def scenario_riichi_not_overriding_better_dama():
@@ -587,5 +654,7 @@ if __name__ == "__main__":
     scenario_houtei_ron()
     scenario_window_furiten_control()
     scenario_rinshan_draw_win()
+    scenario_heuristic_furiten()
+    scenario_nuki_wall_end()
     print(f"bot_test: {PASS} passed, {FAIL} failed")
     sys.exit(1 if FAIL else 0)

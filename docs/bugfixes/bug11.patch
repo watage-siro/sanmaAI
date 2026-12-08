@@ -1,0 +1,158 @@
+--- a/sim/players.cpp
++++ b/sim/players.cpp
+@@ -54,6 +54,24 @@
+     return r.win && !r.yaku.empty();
+ }
+ 
++// Situational ron win (bug 11 / Codex trial finding 3): the
++// engine's evalWin accepts a complete hand whose only yaku is
++// situational -- houtei on the final discard, chankan on a
++// kakan -- through its fuForCompleteHand fallback, but the
++// scoreHand-only ronWin above misses those wins, so the stock
++// players passed on rons the engine would have accepted (and,
++// in the kan window, never set up the engine's pass-furiten
++// bookkeeping either). Mirror the fallback for callers that
++// know their window is situational.
++bool ronWinSituational(const View& v, PhysTile tile) {
++    if (ronWin(v, tile)) return true;
++    if (static_cast<int>(v.hand.size()) % 3 != 1) return false;
++    ScoreContext ctx = playerScoreCtx(v, false, tile.red ? 1 : 0);
++    return fuForCompleteHand(countsOf(v.hand),
++                             toScoreMelds(v.melds[v.self]), tile.type,
++                             ctx) > 0;
++}
++
+ Action discardAction(int type, bool red) {
+     Action a;
+     a.type = ActType::Discard;
+@@ -267,7 +285,9 @@
+ 
+ Action HeuristicPlayer::onDiscard(const View& v, int, PhysTile tile, bool) {
+     Action a;
+-    if (ronWin(v, tile) && !isFuriten(v)) a.type = ActType::Ron;
++    const bool win = (v.drawable == 0) ? ronWinSituational(v, tile)
++                                        : ronWin(v, tile);
++    if (win && !isFuriten(v)) a.type = ActType::Ron;
+     return a;
+ }
+ 
+@@ -429,8 +449,11 @@
+     if (static_cast<int>(v.hand.size()) % 3 == 1) {
+         const Counts closed = countsOf(v.hand);
+         const auto waits = shapeWaits(closed, (int)v.melds[v.self].size());
++        const bool win = (v.drawable == 0)
++                             ? ronWinSituational(v, tile)
++                             : ronWin(v, tile);
+         if (std::find(waits.begin(), waits.end(), tile.type) != waits.end() &&
+-            ronWin(v, tile) && !isFuriten(v))
++            win && !isFuriten(v))
+             a.type = ActType::Ron;
+     }
+     return a;
+@@ -540,7 +563,9 @@
+ 
+ Action RandomPlayer::onDiscard(const View& v, int, PhysTile tile, bool) {
+     Action a;
+-    if (ronWin(v, tile) && !isFuriten(v) && chance(0.6)) {
++    const bool win = (v.drawable == 0) ? ronWinSituational(v, tile)
++                                        : ronWin(v, tile);
++    if (win && !isFuriten(v) && chance(0.6)) {
+         a.type = ActType::Ron;
+         return a;
+     }
+@@ -567,7 +592,8 @@
+     PhysTile t{tileType, false};
+     if (isFuriten(v)) return a;
+     if (kind == KanWindow::Kakan) {
+-        if (ronWin(v, t) && chance(0.6)) a.type = ActType::Ron;
++        if (ronWinSituational(v, t) && chance(0.6))
++            a.type = ActType::Ron;
+     } else {
+         // Ankan: kokushi only.
+         if (static_cast<int>(v.hand.size()) % 3 == 1 && v.melds[v.self].empty()) {
+--- a/tests/test_sim_engine.cpp
++++ b/tests/test_sim_engine.cpp
+@@ -4713,6 +4713,75 @@
+           found);
+ }
+ 
++// ------------------------------------------------------------------
++// V. Situational ron for the stock players (bug 11 / Codex trial
++// finding 3): the engine accepts a complete hand whose only yaku
++// is situational (houtei on the final discard, chankan on a
++// kakan), but the players' scoreHand-only ronWin missed those
++// wins. Direct View-level tests with a yaku-less complete hand:
++// 111p 234p 678p 34s + 99s pair, waiting 2s/5s -- ron on 2s
++// completes 234s and has NO ordinary yaku (not tanyao: 1p and 9s;
++// not pinfu: the 111p triplet; no iipeikou/honchan either).
++// ------------------------------------------------------------------
++
++static void testSituationalRon() {
++    auto mkView = [](int drawable) {
++        View v;
++        v.self = 0;
++        v.dealer = 0;
++        v.roundWind = 27;
++        v.scores = {35000, 35000, 35000};
++        for (int t : {9, 9, 9, 10, 11, 12, 14, 15, 16, 20, 21, 26, 26})
++            v.hand.push_back({t, false});
++        v.drawable = drawable;
++        return v;
++    };
++    const PhysTile winTile{19, false}; // 2s completes 234s
++
++    {
++        HeuristicPlayer hp;
++        View vEnd = mkView(0);
++        check("V(a) heuristic takes the houtei ron on a yaku-less "
++              "hand (final discard)",
++              hp.onDiscard(vEnd, 1, winTile, false).type ==
++                  ActType::Ron);
++        View vMid = mkView(5);
++        check("V(b) heuristic still passes the same ron mid-wall "
++              "(no situational yaku)",
++              hp.onDiscard(vMid, 1, winTile, false).type !=
++                  ActType::Ron);
++    }
++    {
++        EvPlayer ep(evLiveProfile());
++        View vEnd = mkView(0);
++        check("V(c) EV player takes the houtei ron on a yaku-less "
++              "hand (final discard)",
++              ep.onDiscard(vEnd, 1, winTile, false).type ==
++                  ActType::Ron);
++    }
++    {
++        // RandomPlayer rons with probability 0.6 per opportunity;
++        // 100 trials make a false negative negligible, and the
++        // pre-fix code could NEVER ron here.
++        RandomPlayer rp(12345);
++        View vEnd = mkView(0);
++        bool anyRon = false;
++        for (int i = 0; i < 100 && !anyRon; ++i)
++            anyRon = rp.onDiscard(vEnd, 1, winTile, false).type ==
++                     ActType::Ron;
++        check("V(d) random player can take the houtei ron", anyRon);
++        View vk = mkView(30);
++        bool anyKanRon = false;
++        for (int i = 0; i < 100 && !anyKanRon; ++i)
++            anyKanRon =
++                rp.onKan(vk, 1, KanWindow::Kakan, winTile.type)
++                    .type == ActType::Ron;
++        check("V(e) random player can take the chankan-only ron "
++              "on a kakan",
++              anyKanRon);
++    }
++}
++
+ int main() {
+     // SIM_TEST_ONLY=D (etc.) runs a single scenario group; a
+     // diagnostic aid, unset in normal `make test` runs.
+@@ -4767,6 +4836,7 @@
+         testNukiWindowPassFuriten();
+         testKanWindowPassFuriten();
+     }
++    if (want("V")) testSituationalRon();
+     std::printf("test_sim_engine: %d passed, %d failed\n", g_pass, g_fail);
+     return g_fail ? 1 : 0;
+ }

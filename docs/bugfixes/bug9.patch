@@ -1,0 +1,75 @@
+--- a/bot/main.cpp
++++ b/bot/main.cpp
+@@ -529,6 +529,17 @@
+             if (idx >= 0 && c[idx] < 4) {
+                 c[idx]++;
+                 if (shanten(c) == -1) {
++                    // Furiten binds the heuristic bot exactly as
++                    // it binds the EV bot: a hand that has discarded
++                    // any of its waits (or passed a win) may not
++                    // ron. v0's shape-only looseness about yaku is
++                    // frozen baseline behavior, but legality is not
++                    // a heuristic choice (bug 9 / Codex trial
++                    // finding 2: this path used to hora on a tile
++                    // already in the bot's own river).
++                    if (isFuriten(winningTiles(counts()))) {
++                        return {{"type", "none"}};
++                    }
+                     return {{"type", "hora"},
+                             {"actor", id},
+                             {"target", ev.value("actor", -1)},
+--- a/scripts/bot_test.py
++++ b/scripts/bot_test.py
+@@ -34,6 +34,9 @@
+      own discard passes a chankan it could otherwise ron
+  17. rinshan draw: after its own nukidora, the rinshan draw
+      completing the hand is taken (tsumo win on a rinshan draw)
++ 18. heuristic furiten: the --heuristic bot must refuse a ron on
++     a tile in its own river (it used to check shape only and
++     hora); a clean riichi ron still fires in heuristic mode
+ """
+ import json
+ import subprocess
+@@ -179,6 +182,35 @@
+           str(replies[2]))
+ 
+ 
++def scenario_heuristic_furiten():
++    # Bug 9 (Codex trial finding 2): replaying the scenario-4
++    # furiten stream in --heuristic mode, the v0 bot declared hora
++    # on the final 1s -- a tile in its own river -- because its ron
++    # response checked shape only. Furiten is legality, not a
++    # heuristic choice: the ron must be refused, as the EV bot
++    # refuses it in scenario 4.
++    replies = run_bot(FURITEN_STREAM, args=("--heuristic",))
++    check("18 heuristic furiten: ron on own discard refused",
++          replies[-1].get("type") == "none", str(replies[-1]))
++
++    # Control: the scenario-2 riichi script in heuristic mode --
++    # a clean wait discard (no wait tile in the bot's river) is
++    # still ronned.
++    lines = [
++        start_game(),
++        start_kyoku(PINFU, oya=0),
++        ev({"type": "tsumo", "actor": 0, "pai": "W"}),
++        ev({"type": "reach", "actor": 0}),
++        ev({"type": "dahai", "actor": 0, "pai": "W", "tsumogiri": True}),
++        ev({"type": "reach_accepted", "actor": 0}),
++        ev({"type": "dahai", "actor": 1, "pai": "8s", "tsumogiri": False}),
++    ]
++    replies = run_bot(lines, args=("--heuristic",))
++    check("18 heuristic control: riichi ron fires when not furiten",
++          replies[-1].get("type") == "hora"
++          and replies[-1].get("pai") == "8s", str(replies[-1]))
++
++
+ def scenario_riichi_not_overriding_better_dama():
+     # Audit 2026-12-06, finding 8-2. All-pinzu (honitsu) hand:
+     # 1p 2222p 333p 4p 678p 99p + drawn 2p. Discarding 3p leaves a
+@@ -587,5 +619,6 @@
+     scenario_houtei_ron()
+     scenario_window_furiten_control()
+     scenario_rinshan_draw_win()
++    scenario_heuristic_furiten()
+     print(f"bot_test: {PASS} passed, {FAIL} failed")
+     sys.exit(1 if FAIL else 0)

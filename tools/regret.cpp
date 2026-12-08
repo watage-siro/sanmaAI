@@ -4,7 +4,9 @@
 //
 // Method: take menzen pure-discard positions from the same Gokujan
 // review corpus as the agreement harness (same reconstruction:
-// visible = zero, seat wind fixed to North, T = round(remaining/3)
+// visible = zero, seat wind fixed to North, T = floor(remaining/3)
+// (the gameplay conversion since bug 7; this tool used to round to
+// nearest -- bug 13 / Codex trial finding)
 // clamped [1, 12] then capped at 5 for these shanten), restricted
 // to root shanten 1 or 2 and capped at 100 positions. For each
 // position compute every discard's EV under EXACT params (Top-K
@@ -151,7 +153,7 @@ int main(int argc, char** argv) {
             }
             Counts visible{};
             int remaining = m.value("remaining", 0);
-            int turns = (int)std::lround(remaining / 3.0);
+            int turns = remaining / 3; // floor, as in gameplay (bug 7)
             turns = std::max(1, std::min(12, turns));
 
             int bestShanten = 99;
@@ -222,7 +224,7 @@ int main(int argc, char** argv) {
     os << "Positions: " << n << " menzen pure-discard positions with root "
           "shanten 1 or 2 from the Gokujan review corpus (same "
           "reconstruction and horizon as the agreement harness: visible "
-          "= zero, seat wind North, T = round(remaining/3) clamped "
+          "= zero, seat wind North, T = floor(remaining/3) clamped "
           "[1, 12] then capped at 5). Skipped for shanten outside "
           "{1, 2}: "
        << skippedShanten << " contested moves.\n\n";

@@ -1,0 +1,683 @@
+--- a/sim/engine.cpp
++++ b/sim/engine.cpp
+@@ -740,11 +740,13 @@
+     // Returns the winners (0, 1 or 2 seats), asked in turn order.
+     std::vector<int> collectNukiRon(int actor, PhysTile north) {
+         std::vector<int> winners;
++        std::array<bool, 3> declared{};
+         for (int k = 1; k <= 2; ++k) {
+             const int q = (actor + k) % 3;
+             View v = buildView(q, false, PhysTile{-1, false}, false);
+             Action a = players[q]->onNuki(v, actor);
+             if (a.type == ActType::Ron) {
++                declared[q] = true;
+                 if (legalRon(q, north, Sit::None)) {
+                     winners.push_back(q);
+                 } else {
+@@ -755,37 +757,50 @@
+                 }
+             }
+         }
++        // Passing a legal ron in this window sets furiten exactly
++        // as in the dahai window (bug 10 / Codex trial finding 2):
++        // the nukied North is a ron opportunity like any discard.
++        if (winners.empty())
++            for (int k = 1; k <= 2; ++k) {
++                const int q = (actor + k) % 3;
++                if (!declared[q] && legalRon(q, north, Sit::None)) {
++                    if (st[q].riichi) st[q].riichiFuriten = true;
++                    else st[q].tempFuriten = true;
++                }
++            }
+         return winners;
+     }
+ 
++    // Could seat q legally ron the kan tile of a kan window?
++    // Kakan: any winning hand (+chankan han). Ankan: kokushi only.
++    bool kanRonLegal(int q, KanWindow kind, PhysTile tile) const {
++        if (furiten(q)) return false;
++        if (kind == KanWindow::Kakan)
++            return evalWin(q, tile, false, Sit::Chankan,
++                           st[q].ippatsuOpen)
++                .win;
++        // Kokushi on an ankan: scoreHand reports the yakuman;
++        // ippatsu never applies to a yakuman.
++        const WinEval we = evalWin(q, tile, false, Sit::None, false);
++        if (we.win && we.sr.yakuman > 0)
++            for (const auto& y : we.sr.yaku)
++                if (y.name.rfind("kokushi", 0) == 0) return true;
++        return false;
++    }
++
+     // Chankan window on actor's kan of tileType. Ankan can only be
+     // ronned by kokushi; kakan by any winning hand (+chankan han).
+     std::vector<int> collectChankan(int actor, KanWindow kind, int tileType,
+                                     PhysTile addedTile) {
+         std::vector<int> winners;
++        std::array<bool, 3> declared{};
+         for (int k = 1; k <= 2; ++k) {
+             const int q = (actor + k) % 3;
+             View v = buildView(q, false, PhysTile{-1, false}, false);
+             Action a = players[q]->onKan(v, actor, kind, tileType);
+             if (a.type != ActType::Ron) continue;
+-            bool ok = false;
+-            if (!furiten(q)) {
+-                if (kind == KanWindow::Kakan) {
+-                    ok = evalWin(q, addedTile, false, Sit::Chankan,
+-                                 st[q].ippatsuOpen)
+-                             .win;
+-                } else {
+-                    // Kokushi on an ankan: scoreHand reports the
+-                    // yakuman; ippatsu never applies to a yakuman.
+-                    const WinEval we =
+-                        evalWin(q, addedTile, false, Sit::None, false);
+-                    ok = false;
+-                    if (we.win && we.sr.yakuman > 0)
+-                        for (const auto& y : we.sr.yaku)
+-                            if (y.name.rfind("kokushi", 0) == 0) ok = true;
+-                }
+-            }
+-            if (ok) {
++            declared[q] = true;
++            if (kanRonLegal(q, kind, addedTile)) {
+                 winners.push_back(q);
+             } else {
+                 ++fallbacks;
+@@ -794,6 +809,16 @@
+                             std::to_string(q));
+             }
+         }
++        // Passing a legal ron in this window sets furiten exactly
++        // as in the dahai window (bug 10 / Codex trial finding 2).
++        if (winners.empty())
++            for (int k = 1; k <= 2; ++k) {
++                const int q = (actor + k) % 3;
++                if (!declared[q] && kanRonLegal(q, kind, addedTile)) {
++                    if (st[q].riichi) st[q].riichiFuriten = true;
++                    else st[q].tempFuriten = true;
++                }
++            }
+         return winners;
+     }
+ 
+--- a/tests/test_sim_engine.cpp
++++ b/tests/test_sim_engine.cpp
+@@ -4152,6 +4152,567 @@
+           acceptedDrawTurn > 0);
+ }
+ 
++// ------------------------------------------------------------------
++// U. Pass furiten in the kan / nukidora windows (bug 10 / Codex
++// trial finding 2): declining a legal ron on a nukied North or on
++// a kan tile must set furiten exactly as declining one on a
++// discard does (group Q covers the dahai window; the collectors
++// for the other two windows used to skip the marking entirely).
++//   (a) nuki window: a riichi probe whose tenpai waits include
++//       North declines the ron on a nukied North; its ron attempt
++//       on a later wait discard in the same kyoku must be refused
++//       (riichi furiten), where the pre-fix engine let it stand.
++//   (b) kan window: a riichi probe waiting {T, X} (T via a
++//       kanchan window on the kan actor's ponned tile, X via a
++//       pair) declines the chankan ron when the actor kakans T;
++//       its ron attempt on a later X discard of the kyoku must
++//       be refused (riichi furiten).
++// ------------------------------------------------------------------
++
++// Steers to a menzen riichi tenpai whose waits include North
++// (it never sheds a North pair, and riichis only on such a
++// tenpai), declines the ron on a nukied North, and attempts ron
++// on every later wait discard of the kyoku.
++class NukiPassProbe : public Player {
++public:
++    struct Rec {
++        bool declined = false;
++        bool attempted = false;
++    };
++    std::vector<Rec> history;
++    Rec cur;
++    bool started = false;
++    void reset() {
++        history.clear();
++        cur = Rec{};
++        started = false;
++    }
++    const char* name() const override { return "nuki-pass-probe"; }
++    static bool waitsIncludeNorth(const Counts& c, int meldSets) {
++        const auto w = shapeWaits(c, meldSets);
++        return std::find(w.begin(), w.end(), sanma::kNorth) != w.end();
++    }
++    Action onDraw(const View& v) override {
++        if (v.ownDraws <= 1) {
++            if (started) history.push_back(cur);
++            started = true;
++            cur = Rec{};
++        }
++        const Counts c = countsOf(v.hand);
++        Action a;
++        a.type = ActType::Discard;
++        if (v.riichi[v.self]) {
++            a.tileType = v.drawn.type;
++            a.discardRed = v.drawn.red;
++            return a;
++        }
++        // Shanten-minimal discards, but never shed a North from a
++        // pair (the pair is the future North wait), and among
++        // equals prefer shedding a tile that keeps a North wait
++        // reachable.
++        int pick = -1, bestSh = 99;
++        bool bestKeepsN = false;
++        for (int t = 0; t < sanma::kTileTypes; ++t) {
++            if (c[t] == 0) continue;
++            if (t == sanma::kNorth && c[t] >= 2) continue;
++            Counts after = c;
++            after[t]--;
++            const int sh = sanma::shantenFast(after);
++            const bool keepsN = after[sanma::kNorth] >= 2;
++            if (sh < bestSh || (sh == bestSh && keepsN && !bestKeepsN)) {
++                bestSh = sh;
++                bestKeepsN = keepsN;
++                pick = t;
++            }
++        }
++        if (pick < 0) pick = v.drawn.type;
++        a.tileType = pick;
++        for (const auto& pt : v.hand)
++            if (pt.type == pick && pt.red) {
++                a.discardRed = true;
++                break;
++            }
++        Counts after = c;
++        after[pick]--;
++        if (bestSh == 0 && v.menzen() && v.scores[v.self] >= 1000 &&
++            v.drawable >= 3 &&
++            waitsIncludeNorth(after, (int)v.melds[v.self].size()))
++            a.type = ActType::Riichi;
++        return a;
++    }
++    Action onDiscard(const View& v, int, PhysTile tile, bool) override {
++        if (v.riichi[v.self] && cur.declined) {
++            const Counts c = countsOf(v.hand);
++            const auto w = shapeWaits(c, (int)v.melds[v.self].size());
++            if (std::find(w.begin(), w.end(), tile.type) != w.end()) {
++                cur.attempted = true;
++                Action a;
++                a.type = ActType::Ron;
++                return a;
++            }
++        }
++        return {};
++    }
++    Action onKan(const View&, int, KanWindow, int) override { return {}; }
++    Action onNuki(const View& v, int) override {
++        if (v.riichi[v.self] &&
++            waitsIncludeNorth(countsOf(v.hand),
++                              (int)v.melds[v.self].size()))
++            cur.declined = true;
++        return {};
++    }
++};
++
++static void testNukiWindowPassFuriten() {
++    g_replayTrackFuriten = true;
++    NukiPassProbe probe;
++    HeuristicPlayer nukier;
++    TsumogiriPlayer feeder;
++    bool found = false;
++    for (uint64_t seed = 1; seed <= 8000 && !found; ++seed) {
++        const int qSeat = static_cast<int>(seed % 3);
++        std::array<Player*, 3> lu{};
++        lu[qSeat] = &probe;
++        lu[(qSeat + 1) % 3] = &nukier;
++        lu[(qSeat + 2) % 3] = &feeder;
++        probe.reset();
++        playHanchan(lu, seed * 15485863 + 5, EngineOptions{});
++        probe.history.push_back(probe.cur);
++        bool candidate = false;
++        for (const auto& r : probe.history)
++            if (r.declined && r.attempted) candidate = true;
++        if (!candidate) continue;
++        std::ostringstream log;
++        EngineOptions opt;
++        opt.log = &log;
++        opt.validate = true;
++        std::vector<std::string> viols;
++        opt.onViolation = [&](const std::string& m) { viols.push_back(m); };
++        playHanchan(lu, seed * 15485863 + 5, opt);
++        const std::string wantViol =
++            "illegal ron declared by seat " + std::to_string(qSeat);
++        bool violSeen = false;
++        for (const auto& m : viols)
++            if (m == wantViol) violSeen = true;
++        if (!violSeen) continue;
++        ReplayState rp;
++        const auto events = parseLog(log.str());
++        bool nukiSeen = false;
++        for (size_t i = 0; i < events.size() && !found; ++i) {
++            const auto& e = events[i];
++            const std::string ty = e.value("type", "");
++            if (ty == "start_kyoku") nukiSeen = false;
++            if (ty == "nukidora" && e.value("actor", -1) != qSeat &&
++                rp.p[qSeat].riichi &&
++                NukiPassProbe::waitsIncludeNorth(
++                    countsOf(rp.p[qSeat].hand),
++                    (int)rp.p[qSeat].melds.size()) &&
++                !replayFuriten(rp, qSeat) &&
++                oracleEval(rp, qSeat, sanma::kNorth, false, false, false)
++                    .complete)
++                nukiSeen = true; // the declined legal nuki ron
++            if (nukiSeen && ty == "dahai" &&
++                e.value("actor", -1) != qSeat) {
++                bool red = false;
++                const int T = typeFromName(e.value("pai", ""), red);
++                // The later attempt on one of the probe's waits:
++                // the probe never shed that tile (else river
++                // furiten explains the refusal), the replay oracle
++                // -- which does not model window passes -- shows
++                // no other furiten source, and the probe's ron
++                // must NOT stand.
++                const auto w = shapeWaits(countsOf(rp.p[qSeat].hand),
++                                          (int)rp.p[qSeat].melds.size());
++                if (T >= 0 &&
++                    std::find(w.begin(), w.end(), T) != w.end() &&
++                    rp.p[qSeat].discardCounts[T] == 0 &&
++                    !replayFuriten(rp, qSeat) &&
++                    !horaFollows(events, i, qSeat,
++                                 e.value("actor", -2), T))
++                    found = true;
++            }
++            applyEvent(rp, e);
++        }
++    }
++    check("U(a) declined nuki ron sets furiten: later wait ron refused",
++          found);
++}
++
++// Bait feeder for the kan-window scenario: sheds a single suit
++// tile whose kanchan window it holds (baiting a pon from the kan
++// actor, exactly as TargetHunter does), otherwise plays the
++// TargetHunter targeting game. Never rons, never calls.
++class BaitFeeder : public Player {
++public:
++    const char* name() const override { return "bait-feeder"; }
++    Action onDraw(const View& v) override {
++        if (v.ownDraws <= 1) baited_ = -1; // new kyoku
++        const Counts c = countsOf(v.hand);
++        if (baited_ < 0 && TargetHunter::targetType(v) < 0) {
++            for (int X = 10; X <= 25; ++X) {
++                if (X == 17 || X == 18) continue; // suit edges/boundary
++                if (c[X] == 1 && c[X - 1] >= 1 && c[X + 1] >= 1) {
++                    baited_ = X;
++                    Action a;
++                    a.type = ActType::Discard;
++                    a.tileType = X;
++                    for (const auto& pt : v.hand)
++                        if (pt.type == X && pt.red) {
++                            a.discardRed = true;
++                            break;
++                        }
++                    return a;
++                }
++            }
++        }
++        Action a;
++        a.type = ActType::Discard;
++        a.tileType = v.drawn.type;
++        a.discardRed = v.drawn.red;
++        return a;
++    }
++    Action onDiscard(const View&, int, PhysTile, bool) override {
++        return {};
++    }
++    Action onKan(const View&, int, KanWindow, int) override { return {}; }
++    Action onNuki(const View&, int) override { return {}; }
++
++private:
++    int baited_ = -1;
++};
++
++// Probe for the kan window: reads the kan actor's pon of a suit
++// tile T (TargetHunter::targetType) and builds a menzen tenpai
++// with a ryanmen wait on T: holding T+1/T+2 (waits T and T+3),
++// or T-2/T-1 (waits T-3 and T) when T's rank is too high for the
++// upper side. The probe holds no copy of T, so the actor can
++// still draw the fourth copy and kakan it. Riichis at that
++// tenpai, declines the chankan ron on the kakan, and attempts
++// ron on every later discard of the ryanmen's other wait --
++// which stays live after the kan (unlike a pair wait on T
++// itself, or a kokushi wait: the kan consumes all four copies
++// of its tile, so any hand whose only other wait is T is dead).
++class KanDeclineHunter : public Player {
++public:
++    struct Rec {
++        bool declined = false;
++        bool attempted = false;
++    };
++    std::vector<Rec> history;
++    Rec cur;
++    bool started = false;
++    int target_ = -1; // T: the ponned tile the actor may kakan
++    int second_ = -1; // the ryanmen's other wait (T+3 or T-3)
++    int declinedDraws_ = -1; // ownDraws at the decline (dama window)
++    void reset() {
++        history.clear();
++        cur = Rec{};
++        started = false;
++        target_ = -1;
++        second_ = -1;
++        declinedDraws_ = -1;
++    }
++    const char* name() const override { return "kan-decline-hunter"; }
++    // Shanten-minimal discard (no ukeire loop -- the seed search
++    // runs thousands of hanchan and greedyDiscardType is costly).
++    static int cheapDiscard(const View& v) {
++        const Counts c = countsOf(v.hand);
++        int pick = -1, bestSh = 99;
++        for (int t = 0; t < sanma::kTileTypes; ++t) {
++            if (c[t] == 0) continue;
++            if (!v.hasDrawn && v.ponCalledType == t) continue;
++            Counts after = c;
++            after[t]--;
++            const int sh = sanma::shantenFast(after);
++            if (sh < bestSh) {
++                bestSh = sh;
++                pick = t;
++            }
++        }
++        return pick >= 0 ? pick : v.drawn.type;
++    }
++    // The two ryanmen tiles to protect for target t (-1: none).
++    void ryanmenTiles(int& keepA, int& keepB) const {
++        keepA = keepB = -1;
++        if (target_ < 0) return;
++        const int rank = (target_ <= 17) ? target_ - 9 : target_ - 18;
++        if (rank <= 6) {
++            keepA = target_ + 1;
++            keepB = target_ + 2;
++        } else {
++            keepA = target_ - 2;
++            keepB = target_ - 1;
++        }
++    }
++    int secondWait() const {
++        if (target_ < 0) return -1;
++        const int rank = (target_ <= 17) ? target_ - 9 : target_ - 18;
++        return (rank <= 6) ? target_ + 3 : target_ - 3;
++    }
++    bool inTargetTenpai(const Counts& c) const {
++        if (target_ < 0 || c[target_] != 0) return false;
++        const auto w = shapeWaits(c, 0);
++        return w.size() >= 2 &&
++               std::find(w.begin(), w.end(), target_) != w.end();
++    }
++    // Any wait other than T (the post-kan attempt target).
++    int otherWait(const Counts& c) const {
++        for (int t : shapeWaits(c, 0))
++            if (t != target_) return t;
++        return -1;
++    }
++    Action onDraw(const View& v) override {
++        if (v.ownDraws <= 1) {
++            if (started) history.push_back(cur);
++            started = true;
++            cur = Rec{};
++            target_ = -1;
++            second_ = -1;
++            declinedDraws_ = -1;
++        }
++        const Counts c = countsOf(v.hand);
++        Action a;
++        a.type = ActType::Discard;
++        if (v.riichi[v.self]) {
++            a.tileType = v.drawn.type;
++            a.discardRed = v.drawn.red;
++            return a;
++        }
++        if (target_ < 0) {
++            target_ = TargetHunter::targetType(v);
++            second_ = secondWait();
++        }
++        int pick = -1;
++        if (target_ >= 0 && c[target_] > 0) {
++            // Holding a copy of T kills the kakan (the actor can
++            // never draw the fourth copy): shed it and re-target
++            // later. (The shed makes us furiten on T, but that
++            // window is already dead.)
++            pick = target_;
++            target_ = -1;
++            second_ = -1;
++        }
++        if (pick < 0) pick = cheapDiscard(v);
++        a.tileType = pick;
++        for (const auto& pt : v.hand)
++            if (pt.type == pick && pt.red) {
++                a.discardRed = true;
++                break;
++            }
++        Counts after = c;
++        after[pick]--;
++        if (inTargetTenpai(after)) second_ = otherWait(after);
++        if (inTargetTenpai(after) && v.menzen() &&
++            v.scores[v.self] >= 1000 && v.drawable >= 3)
++            a.type = ActType::Riichi;
++        return a;
++    }
++    Action onDiscard(const View& v, int, PhysTile tile, bool) override {
++        if (cur.declined && second_ >= 0 && tile.type == second_ &&
++            (v.riichi[v.self] || v.ownDraws == declinedDraws_)) {
++            cur.attempted = true;
++            Action a;
++            a.type = ActType::Ron;
++            return a;
++        }
++        return {};
++    }
++    // Furiten as the engine sees it (mirrors sim's furiten()):
++    // the non-derivable flags from the View plus river furiten
++    // over the shape waits.
++    static bool furitenNow(const View& v) {
++        if (v.selfTempFuriten || v.selfRiichiFuriten) return true;
++        const Counts c = countsOf(v.hand);
++        for (int t : shapeWaits(c, (int)v.melds[v.self].size()))
++            if (v.discardCounts[v.self][t] > 0) return true;
++        return false;
++    }
++    Action onKan(const View& v, int, KanWindow kind, int tileType) override {
++        // Decline only a ron that is legal right now: if an
++        // earlier pass in the riichi already set furiten (an
++        // intervening discard of another wait), the window ron
++        // is not legal and declining it proves nothing -- those
++        // cases flooded the phase-1 candidate list and every
++        // phase-2 scan then rightly rejected them.
++        if (kind == KanWindow::Kakan && !cur.declined &&
++            tileType == target_ &&
++            inTargetTenpai(countsOf(v.hand)) && !furitenNow(v)) {
++            cur.declined = true;
++            declinedDraws_ = v.ownDraws;
++            second_ = otherWait(countsOf(v.hand));
++        }
++        return {};
++    }
++    Action onNuki(const View&, int) override { return {}; }
++};
++
++// Cheap kan actor for the U(b) search: pons any pair it holds,
++// kakans at the first opportunity after a short delay (so the
++// hunter has draws to reach its tenpai), ankans any quad, and
++// otherwise tsumogiris -- except that it never sheds a tile of a
++// ponned type (a held copy is the kakan material; tsumogiri
++// threw it away before the delay ran out). (KanSeeker's greedy
++// discards made the thousands-of-hanchan seed search too slow.)
++class KakanActor : public Player {
++public:
++    int delay = 2; // own draws to wait before declaring a kakan
++    const char* name() const override { return "kakan-actor"; }
++    Action onDraw(const View& v) override {
++        const Counts c = countsOf(v.hand);
++        if (v.hasDrawn && v.drawable > 0) {
++            for (const auto& m : v.melds[v.self])
++                if (m.kind == MeldKind::Pon && c[m.calledType] >= 1) {
++                    if (readyType_ != m.calledType) {
++                        readyType_ = m.calledType;
++                        readySince_ = v.ownDraws;
++                    }
++                    if (v.ownDraws - readySince_ >= delay) {
++                        Action a;
++                        a.type = ActType::Kakan;
++                        a.tileType = m.calledType;
++                        return a;
++                    }
++                }
++            for (int t = 0; t < sanma::kTileTypes; ++t)
++                if (c[t] == 4) {
++                    Action a;
++                    a.type = ActType::Ankan;
++                    a.tileType = t;
++                    return a;
++                }
++        }
++        Action a;
++        a.type = ActType::Discard;
++        a.tileType = v.drawn.type;
++        a.discardRed = v.drawn.red;
++        for (const auto& m : v.melds[v.self])
++            if (m.kind == MeldKind::Pon && m.calledType == v.drawn.type) {
++                for (const auto& pt : v.hand) {
++                    if (pt.type == v.drawn.type) continue;
++                    bool ponType = false;
++                    for (const auto& m2 : v.melds[v.self])
++                        if (m2.kind == MeldKind::Pon &&
++                            m2.calledType == pt.type)
++                            ponType = true;
++                    if (!ponType && c[pt.type] == 1) {
++                        a.tileType = pt.type;
++                        a.discardRed = pt.red;
++                        break;
++                    }
++                }
++                break;
++            }
++        return a;
++    }
++    Action onDiscard(const View& v, int, PhysTile tile, bool) override {
++        const Counts c = countsOf(v.hand);
++        Action a;
++        if (c[tile.type] >= 3 && v.drawable > 0)
++            a.type = ActType::Daiminkan;
++        else if (c[tile.type] >= 2)
++            a.type = ActType::Pon;
++        return a;
++    }
++    Action onKan(const View&, int, KanWindow, int) override { return {}; }
++    Action onNuki(const View&, int) override { return {}; }
++
++private:
++    int readyType_ = -1;
++    int readySince_ = 0;
++};
++
++static void testKanWindowPassFuriten() {
++    g_replayTrackFuriten = true;
++    KakanActor actor;
++    actor.delay = 0; // kakan at the first opportunity: keeps the
++                     // riichi -> kakan gap (and with it the chance
++                     // of an intervening wait pass) small
++    KanDeclineHunter probe;
++    BaitFeeder feeder;
++    bool found = false;
++    for (uint64_t seed = 1; seed <= 8000 && !found; ++seed) {
++        const int aSeat = static_cast<int>(seed % 3);
++        const int qSeat = (aSeat + 1) % 3;
++        std::array<Player*, 3> lu{};
++        lu[aSeat] = &actor;
++        lu[qSeat] = &probe;
++        lu[(aSeat + 2) % 3] = &feeder;
++        probe.reset();
++        playHanchan(lu, seed * 15485863 + 5, EngineOptions{});
++        probe.history.push_back(probe.cur);
++        bool candidate = false;
++        for (const auto& r : probe.history)
++            if (r.declined && r.attempted) candidate = true;
++        if (!candidate) continue;
++        std::ostringstream log;
++        EngineOptions opt;
++        opt.log = &log;
++        opt.validate = true;
++        std::vector<std::string> viols;
++        opt.onViolation = [&](const std::string& m) { viols.push_back(m); };
++        playHanchan(lu, seed * 15485863 + 5, opt);
++        const std::string wantViol =
++            "illegal ron declared by seat " + std::to_string(qSeat);
++        bool violSeen = false;
++        for (const auto& m : viols)
++            if (m == wantViol) violSeen = true;
++        if (!violSeen) continue;
++        ReplayState rp;
++        const auto events = parseLog(log.str());
++        bool kanSeen = false;
++        bool kanRiichi = false;
++        int waitX = -1;
++        for (size_t i = 0; i < events.size() && !found; ++i) {
++            const auto& e = events[i];
++            const std::string ty = e.value("type", "");
++            if (ty == "start_kyoku") {
++                kanSeen = false;
++                waitX = -1;
++            }
++            if (ty == "tsumo" && e.value("actor", -1) == qSeat &&
++                !kanRiichi)
++                kanSeen = false; // dama temp furiten ends at own draw
++            if (ty == "kakan" && e.value("actor", -1) == aSeat) {
++                bool tred = false;
++                const int T = typeFromName(e.value("pai", ""), tred);
++                const Counts pc = countsOf(rp.p[qSeat].hand);
++                const auto w = shapeWaits(pc, 0);
++                // The declined legal chankan: probe riichi, waits
++                // include T (no copy held -- else the kakan was
++                // impossible) and the ryanmen's other wait X
++                // (T+3 or T-3), and not already furiten by any
++                // replay-visible source (an intervening pass of
++                // another wait would explain a refusal without
++                // the kan window).
++                if (T >= 0 && pc[T] == 0 &&
++                    std::find(w.begin(), w.end(), T) != w.end() &&
++                    !replayFuriten(rp, qSeat)) {
++                    for (int X : w)
++                        if (X != T) {
++                            kanSeen = true;
++                            kanRiichi = rp.p[qSeat].riichi;
++                            waitX = X;
++                            break;
++                        }
++                }
++            }
++            if (kanSeen && ty == "dahai" &&
++                e.value("actor", -1) != qSeat) {
++                bool red = false;
++                const int T = typeFromName(e.value("pai", ""), red);
++                if (T == waitX && rp.p[qSeat].discardCounts[T] == 0 &&
++                    !replayFuriten(rp, qSeat) &&
++                    !horaFollows(events, i, qSeat,
++                                 e.value("actor", -2), T))
++                    found = true;
++            }
++            applyEvent(rp, e);
++        }
++    }
++    check("U(b) declined kan ron sets furiten: later ron refused",
++          found);
++}
++
+ int main() {
+     // SIM_TEST_ONLY=D (etc.) runs a single scenario group; a
+     // diagnostic aid, unset in normal `make test` runs.
+@@ -4202,6 +4763,10 @@
+     if (want("R")) testRiichiAnkanWaitPreserved();
+     if (want("S")) testTurnsAheadConversion();
+     if (want("T")) testPonWindowKanNukiRejected();
++    if (want("U")) {
++        testNukiWindowPassFuriten();
++        testKanWindowPassFuriten();
++    }
+     std::printf("test_sim_engine: %d passed, %d failed\n", g_pass, g_fail);
+     return g_fail ? 1 : 0;
+ }

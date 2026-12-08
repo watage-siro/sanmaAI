@@ -10,7 +10,10 @@
 // Reconstruction approximations (the dataset has no rivers / dora
 // indicators):
 //   - visible counts = zero (only the hand itself is known)
-//   - T (own remaining draws) = round(remaining / 3), clamped [1, 12],
+//   - T (own remaining draws) = floor(remaining / 3), clamped [1, 12]
+//     (the gameplay conversion since bug 7; this tool used to round
+//     to nearest, which overcounted by one on a third of positions
+//     -- bug 13 / Codex trial finding),
 //     then capped for EV-DP cost (see the report's Approximations)
 //   - round wind parsed from the kyoku label; seat wind is unknown,
 //     so it is fixed to North (30) -- a wind that is never a seat in
@@ -265,7 +268,7 @@ int main(int argc, char** argv) {
             }
             Counts visible{};
             int remaining = m.value("remaining", 0);
-            int turns = (int)std::lround(remaining / 3.0);
+            int turns = remaining / 3; // floor, as in gameplay (bug 7)
             turns = std::max(1, std::min(12, turns));
 
             EvContext ctx;
@@ -444,7 +447,7 @@ int main(int argc, char** argv) {
     }
     os << "\n## Approximations\n\n"
           "- visible = hand only (no rivers/indicators in the dataset)\n"
-          "- T = round(remaining/3), clamped to [1, 12], then capped for "
+          "- T = floor(remaining/3), clamped to [1, 12], then capped for "
           "EV-DP cost: at most 6 at 3-shanten, at most 5 otherwise (a "
           "5-shanten hand at T=12 does not finish; a hand at shanten s "
           "needs >= s+1 draws to win, so the kept horizon covers the "

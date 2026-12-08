@@ -740,11 +740,13 @@ struct Game {
     // Returns the winners (0, 1 or 2 seats), asked in turn order.
     std::vector<int> collectNukiRon(int actor, PhysTile north) {
         std::vector<int> winners;
+        std::array<bool, 3> declared{};
         for (int k = 1; k <= 2; ++k) {
             const int q = (actor + k) % 3;
             View v = buildView(q, false, PhysTile{-1, false}, false);
             Action a = players[q]->onNuki(v, actor);
             if (a.type == ActType::Ron) {
+                declared[q] = true;
                 if (legalRon(q, north, Sit::None)) {
                     winners.push_back(q);
                 } else {
@@ -755,7 +757,35 @@ struct Game {
                 }
             }
         }
+        // Passing a legal ron in this window sets furiten exactly
+        // as in the dahai window (bug 10 / Codex trial finding 2):
+        // the nukied North is a ron opportunity like any discard.
+        if (winners.empty())
+            for (int k = 1; k <= 2; ++k) {
+                const int q = (actor + k) % 3;
+                if (!declared[q] && legalRon(q, north, Sit::None)) {
+                    if (st[q].riichi) st[q].riichiFuriten = true;
+                    else st[q].tempFuriten = true;
+                }
+            }
         return winners;
+    }
+
+    // Could seat q legally ron the kan tile of a kan window?
+    // Kakan: any winning hand (+chankan han). Ankan: kokushi only.
+    bool kanRonLegal(int q, KanWindow kind, PhysTile tile) const {
+        if (furiten(q)) return false;
+        if (kind == KanWindow::Kakan)
+            return evalWin(q, tile, false, Sit::Chankan,
+                           st[q].ippatsuOpen)
+                .win;
+        // Kokushi on an ankan: scoreHand reports the yakuman;
+        // ippatsu never applies to a yakuman.
+        const WinEval we = evalWin(q, tile, false, Sit::None, false);
+        if (we.win && we.sr.yakuman > 0)
+            for (const auto& y : we.sr.yaku)
+                if (y.name.rfind("kokushi", 0) == 0) return true;
+        return false;
     }
 
     // Chankan window on actor's kan of tileType. Ankan can only be
@@ -763,29 +793,14 @@ struct Game {
     std::vector<int> collectChankan(int actor, KanWindow kind, int tileType,
                                     PhysTile addedTile) {
         std::vector<int> winners;
+        std::array<bool, 3> declared{};
         for (int k = 1; k <= 2; ++k) {
             const int q = (actor + k) % 3;
             View v = buildView(q, false, PhysTile{-1, false}, false);
             Action a = players[q]->onKan(v, actor, kind, tileType);
             if (a.type != ActType::Ron) continue;
-            bool ok = false;
-            if (!furiten(q)) {
-                if (kind == KanWindow::Kakan) {
-                    ok = evalWin(q, addedTile, false, Sit::Chankan,
-                                 st[q].ippatsuOpen)
-                             .win;
-                } else {
-                    // Kokushi on an ankan: scoreHand reports the
-                    // yakuman; ippatsu never applies to a yakuman.
-                    const WinEval we =
-                        evalWin(q, addedTile, false, Sit::None, false);
-                    ok = false;
-                    if (we.win && we.sr.yakuman > 0)
-                        for (const auto& y : we.sr.yaku)
-                            if (y.name.rfind("kokushi", 0) == 0) ok = true;
-                }
-            }
-            if (ok) {
+            declared[q] = true;
+            if (kanRonLegal(q, kind, addedTile)) {
                 winners.push_back(q);
             } else {
                 ++fallbacks;
@@ -794,6 +809,16 @@ struct Game {
                             std::to_string(q));
             }
         }
+        // Passing a legal ron in this window sets furiten exactly
+        // as in the dahai window (bug 10 / Codex trial finding 2).
+        if (winners.empty())
+            for (int k = 1; k <= 2; ++k) {
+                const int q = (actor + k) % 3;
+                if (!declared[q] && kanRonLegal(q, kind, addedTile)) {
+                    if (st[q].riichi) st[q].riichiFuriten = true;
+                    else st[q].tempFuriten = true;
+                }
+            }
         return winners;
     }
 

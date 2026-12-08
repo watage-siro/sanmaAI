@@ -54,6 +54,24 @@ bool ronWin(const View& v, PhysTile tile) {
     return r.win && !r.yaku.empty();
 }
 
+// Situational ron win (bug 11 / Codex trial finding 3): the
+// engine's evalWin accepts a complete hand whose only yaku is
+// situational -- houtei on the final discard, chankan on a
+// kakan -- through its fuForCompleteHand fallback, but the
+// scoreHand-only ronWin above misses those wins, so the stock
+// players passed on rons the engine would have accepted (and,
+// in the kan window, never set up the engine's pass-furiten
+// bookkeeping either). Mirror the fallback for callers that
+// know their window is situational.
+bool ronWinSituational(const View& v, PhysTile tile) {
+    if (ronWin(v, tile)) return true;
+    if (static_cast<int>(v.hand.size()) % 3 != 1) return false;
+    ScoreContext ctx = playerScoreCtx(v, false, tile.red ? 1 : 0);
+    return fuForCompleteHand(countsOf(v.hand),
+                             toScoreMelds(v.melds[v.self]), tile.type,
+                             ctx) > 0;
+}
+
 Action discardAction(int type, bool red) {
     Action a;
     a.type = ActType::Discard;
@@ -267,7 +285,9 @@ Action HeuristicPlayer::onDraw(const View& v) {
 
 Action HeuristicPlayer::onDiscard(const View& v, int, PhysTile tile, bool) {
     Action a;
-    if (ronWin(v, tile) && !isFuriten(v)) a.type = ActType::Ron;
+    const bool win = (v.drawable == 0) ? ronWinSituational(v, tile)
+                                        : ronWin(v, tile);
+    if (win && !isFuriten(v)) a.type = ActType::Ron;
     return a;
 }
 
@@ -429,8 +449,11 @@ Action EvPlayer::onDiscard(const View& v, int, PhysTile tile, bool) {
     if (static_cast<int>(v.hand.size()) % 3 == 1) {
         const Counts closed = countsOf(v.hand);
         const auto waits = shapeWaits(closed, (int)v.melds[v.self].size());
+        const bool win = (v.drawable == 0)
+                             ? ronWinSituational(v, tile)
+                             : ronWin(v, tile);
         if (std::find(waits.begin(), waits.end(), tile.type) != waits.end() &&
-            ronWin(v, tile) && !isFuriten(v))
+            win && !isFuriten(v))
             a.type = ActType::Ron;
     }
     return a;
@@ -540,7 +563,9 @@ Action RandomPlayer::onDraw(const View& v) {
 
 Action RandomPlayer::onDiscard(const View& v, int, PhysTile tile, bool) {
     Action a;
-    if (ronWin(v, tile) && !isFuriten(v) && chance(0.6)) {
+    const bool win = (v.drawable == 0) ? ronWinSituational(v, tile)
+                                        : ronWin(v, tile);
+    if (win && !isFuriten(v) && chance(0.6)) {
         a.type = ActType::Ron;
         return a;
     }
@@ -567,7 +592,8 @@ Action RandomPlayer::onKan(const View& v, int, KanWindow kind, int tileType) {
     PhysTile t{tileType, false};
     if (isFuriten(v)) return a;
     if (kind == KanWindow::Kakan) {
-        if (ronWin(v, t) && chance(0.6)) a.type = ActType::Ron;
+        if (ronWinSituational(v, t) && chance(0.6))
+            a.type = ActType::Ron;
     } else {
         // Ankan: kokushi only.
         if (static_cast<int>(v.hand.size()) % 3 == 1 && v.melds[v.self].empty()) {

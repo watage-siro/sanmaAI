@@ -139,12 +139,16 @@ struct Bot {
         c.doraIndicators = doraIndicators;
         c.nukidora = kita;
         c.redFives = redFivesInHand();
-        // Global part of furiten (the per-wait own-discard part is
-        // refined per candidate hand in the riichi comparison).
+        // Global part of furiten (temporary / riichi); the
+        // river part is carried separately in ownDiscards below
+        // and refined per candidate hand in the riichi comparison.
         c.furiten = tempFuriten || riichiFuriten;
-        // Per-tile furiten for the EV ron part: a wait we have
-        // discarded gets no ron value inside evaluateDiscardsEv
-        // either (audit 2026-12-06, finding 8-1).
+        // River furiten for the EV ron part is whole-hand since
+        // bug 1: if ANY wait is among our own discards, ron is
+        // blocked on every wait, so the evaluator suppresses the
+        // entire ron part (it tests ownDiscards against the
+        // hand's waits). The earlier per-tile reading -- only the
+        // discarded wait loses its ron value -- was bug 1 itself.
         c.ownDiscards = ownDiscards;
         c.opponentPressure = false;
         for (int p = 0; p < 3; ++p)
@@ -292,7 +296,11 @@ struct Bot {
             // Riichi'd hand cannot change: tsumogiri (agari handled above).
             return {{"type", "dahai"}, {"actor", id}, {"pai", drawn}, {"tsumogiri", true}};
         }
-        if (c[kNorth] > 0 && nukiGuardOk(c)) {
+        // Nukidora needs a rinshan tile: with the wall exhausted
+        // (wallLeft == 0 after this draw) there is none, and the
+        // sim engine rejects the action outright (bug 12 / Codex
+        // trial finding: the bot nukied on the haitei draw).
+        if (wallLeft > 0 && c[kNorth] > 0 && nukiGuardOk(c)) {
             return {{"type", "nukidora"}, {"actor", id}, {"pai", "N"}};
         }
         const int turns = turnsAhead();
@@ -368,7 +376,7 @@ struct Bot {
         if (riichiDeclared || riichi) {
             return {{"type", "dahai"}, {"actor", id}, {"pai", drawn}, {"tsumogiri", true}};
         }
-        if (c[kNorth] > 0 && nukiGuardOk(c)) {
+        if (wallLeft > 0 && c[kNorth] > 0 && nukiGuardOk(c)) {
             return {{"type", "nukidora"}, {"actor", id}, {"pai", "N"}};
         }
         if (!riichi && !riichiDeclared) {
@@ -529,6 +537,17 @@ struct Bot {
             if (idx >= 0 && c[idx] < 4) {
                 c[idx]++;
                 if (shanten(c) == -1) {
+                    // Furiten binds the heuristic bot exactly as
+                    // it binds the EV bot: a hand that has discarded
+                    // any of its waits (or passed a win) may not
+                    // ron. v0's shape-only looseness about yaku is
+                    // frozen baseline behavior, but legality is not
+                    // a heuristic choice (bug 9 / Codex trial
+                    // finding 2: this path used to hora on a tile
+                    // already in the bot's own river).
+                    if (isFuriten(winningTiles(counts()))) {
+                        return {{"type", "none"}};
+                    }
                     return {{"type", "hora"},
                             {"actor", id},
                             {"target", ev.value("actor", -1)},
