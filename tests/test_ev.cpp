@@ -1043,6 +1043,60 @@ int main() {
         }
     }
 
+    // ---- Tsumo/ron channel split (post-redesign batch A) ---------------
+    // EvResult / DiscardEv carry winProbTsumo + winProbRon == winProb.
+    // With the ron model off the ron channel is identically zero and
+    // every win is a tsumo; with it on, a dama tenpai hand with live
+    // waits has both channels positive; river furiten zeroes the ron
+    // channel only.
+    {
+        const EvParams defParams; // shipped defaults (ron model on)
+        Counts hA = hand({"2p", "3p", "4p", "5p", "6p", "7p", "3s", "4s",
+                          "5s", "6s", "7s", "9s", "9s"}); // pinfu ryanmen
+        EvResult r = evaluateHand(hA, zero, ctx(false), defParams, 8);
+        check("split sums to winProb (tenpai)",
+              near(r.winProbTsumo + r.winProbRon, r.winProb, 1e-9),
+              "tsumo " + std::to_string(r.winProbTsumo) + " + ron " +
+                  std::to_string(r.winProbRon) + " vs " +
+                  std::to_string(r.winProb));
+        check("split channels positive (dama tenpai)",
+              r.winProbTsumo > 0.0 && r.winProbRon > 0.0,
+              "tsumo " + std::to_string(r.winProbTsumo) + " ron " +
+                  std::to_string(r.winProbRon));
+        EvResult rn = evaluateHand(hA, zero, ctx(false), params, 8);
+        check("split ron off => all tsumo",
+              rn.winProbRon == 0.0 &&
+                  near(rn.winProbTsumo, rn.winProb, 1e-9),
+              "ron " + std::to_string(rn.winProbRon));
+        // River furiten: our river holds a wait tile (5s), so ron is
+        // blocked on every wait; the ron channel must vanish while
+        // the tsumo channel is untouched in kind.
+        EvContext fc = ctx(false);
+        fc.ownDiscards[tileIndex("5s")] = 1;
+        EvResult rf = evaluateHand(hA, zero, fc, defParams, 8);
+        check("split furiten => ron channel zero",
+              rf.winProbRon == 0.0 && rf.winProbTsumo > 0.0 &&
+                  near(rf.winProbTsumo, rf.winProb, 1e-9),
+              "ron " + std::to_string(rf.winProbRon) + " tsumo " +
+                  std::to_string(rf.winProbTsumo));
+        // Non-tenpai root: the split must still sum (DP-internal
+        // tenpai states pick ron up through value()).
+        Counts h14 = hand({"3p", "4p", "5p", "6p", "7p", "8p", "2s", "3s",
+                           "4s", "6s", "7s", "9s", "E", "1m"});
+        auto evs = evaluateDiscardsEv(h14, zero, ctx(false), defParams, 8);
+        bool sums = true, bounds = true;
+        for (const auto& e : evs) {
+            if (!near(e.winProbTsumo + e.winProbRon, e.winProb, 1e-9))
+                sums = false;
+            if (e.winProbTsumo < 0.0 || e.winProbRon < 0.0 ||
+                e.winProbTsumo > e.winProb + 1e-9 ||
+                e.winProbRon > e.winProb + 1e-9)
+                bounds = false;
+        }
+        check("split sums on every discard", sums);
+        check("split channels within [0, winProb]", bounds);
+    }
+
     // ---- Timing (printed, not asserted) -------------------------------
     {
         const EvParams defParams; // shipped defaults (gamma, ron on)

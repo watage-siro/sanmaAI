@@ -51,8 +51,9 @@ struct EvParams {
     int tierCapShanten2 = 6;
     int tierHighSlack = 2;
 
-    // Bounded flat DP memo: 2^cachePow2 entries, ~32 B each
-    // (128-bit key + two doubles). Evictions only cost recomputation;
+    // Bounded flat DP memo: 2^cachePow2 entries, ~64 B each
+    // (two 128-bit keys + four doubles: ev, win prob and its
+    // tsumo/ron split). Evictions only cost recomputation;
     // results stay exact for a fixed (visible, ctx, params).
     int cachePow2 = 21;
 
@@ -147,12 +148,23 @@ struct EvContext {
 struct EvResult {
     double ev = 0.0;      // expected points won within T draws
     double winProb = 0.0; // probability of winning within T draws
+    // Channel decomposition of winProb (post-redesign batch A,
+    // 2026-12-08): winProbTsumo is the probability mass credited to
+    // wins on our own draws, winProbRon the mass credited to ron
+    // wins on opponents' discards (the tenpai ron model). Their sum
+    // equals winProb up to floating-point association. The split
+    // exists so calibration can compare predicted vs realized per
+    // channel (competing risks) instead of only in total.
+    double winProbTsumo = 0.0;
+    double winProbRon = 0.0;
 };
 
 struct DiscardEv {
     int tile = -1;
     double ev = 0.0;
     double winProb = 0.0;
+    double winProbTsumo = 0.0; // see EvResult
+    double winProbRon = 0.0;
 };
 
 // Optional diagnostics from one evaluate* call (filled only when a

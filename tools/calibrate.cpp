@@ -35,8 +35,37 @@
 //     actually taken (pool = kyoku-start kyotaku + sticks added this
 //     kyoku; on a double ron the winner nearest the discarder in
 //     turn order takes it, per Majsoul sanma).
+//
+// v4 (post-redesign batch A, 2026-12-08; the DEFAULT mode; --legacy
+// reproduces the v2 methodology and report above on the current
+// engine): the Codex absorption verdict (docs/consult-codex-
+// absorption-2026-12-08.md) found the v2/v3 horizon retrospective --
+// T counted the player's ACTUAL future draws, so the label window
+// was selected by how the hand ended, and ron wins the DP's phase
+// order cannot credit leaked in. v4 fixes the methodology:
+//   - PROSPECTIVE horizon: T is computed only from information at
+//     the sampled discard -- drawable tiles remaining at that
+//     moment (55 minus every tsumo event so far this kyoku, the
+//     bot/sim wall convention) converted by the production floor
+//     rule T = floor(wallLeft / 3), capped at 12.
+//   - COMPETING RISKS: the realized outcome inside the prospective
+//     window is one of self tsumo / self ron / opponent win /
+//     exhaustive draw (or nagashi) / window elapsed with no win,
+//     and predictions are compared PER CHANNEL using the
+//     evaluator's winProbTsumo / winProbRon split.
+//   - VISIBILITY FIXED: visible now also counts every player's
+//     meld consumed tiles and every extracted North (the v2 file
+//     header above documents the old omission; --legacy keeps it).
+// The realized window for a sample with prospective T: our next T
+// draws; a ron counts only on an opponent discard before our T-th
+// draw (the DP's ron phases precede each draw; there is no ron
+// phase after the final draw's discard), a tsumo counts on any of
+// the T draws. An opponent win or a draw ends the window early
+// (competing risks). No holdout: n is small, everything is reported
+// on the same 37 logs with bucket sizes.
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -72,12 +101,29 @@ struct Sample {
     int kyokuIdx = -1;
     bool firstInKyoku = false;
     std::string review;
+    // v4 prospective fields (see header): horizon from information
+    // at the sampled discard only, fixed visibility, and the
+    // competing-risk outcome inside the prospective window.
+    Counts visibleFixed{};
+    int turnsPro = 0;
+    // 0 window elapsed, no win; 1 ron in window; 2 tsumo in window;
+    // 3 opponent win ended the window; 4 draw ended the window;
+    // 5 own nagashi mangan ended the window (a win, but neither
+    // tsumo nor ron channel).
+    int outcome = 0;
+    int pointsPro = 0; // realized points when outcome is 1/2/5
 };
 
 struct HoraRec {
     int index;
     int actor;
     int target;
+    std::vector<int> deltas;
+};
+
+struct RyuRec {
+    int index;
+    int nagashi = -1; // actor of a nagashi mangan, -1 when none/unknown
     std::vector<int> deltas;
 };
 
@@ -99,12 +145,14 @@ struct KyokuReplay {
     // per-actor state (index 3 unused for sanma)
     Counts closed[4]{};
     Counts river[4]{};
+    Counts meldTiles[4]{}; // consumed tiles per actor (v4 visibility)
     int redsClosed[4]{};
     int redsMelds[4]{};
     bool openHand[4]{};
     int openGroups[4]{};
     bool riichiDecl[4]{};
     int nuki[4]{};
+    int tsumoCount = 0; // every tsumo event this kyoku (v4 horizon)
     std::vector<int> pAnkanTiles; // player's ankan tile types
     std::vector<int> doraInd;
     int honba = 0;
@@ -122,10 +170,13 @@ struct KyokuReplay {
         int eventIndex;
         int kyokuIdx;
         Counts hand, visible;
+        Counts visibleFixed;
+        int tsumoSoFar = 0; // all actors' tsumo events up to the sample
         EvContext ctx;
     };
     std::vector<RawSample> raw;
     std::vector<HoraRec> horas;
+    std::vector<RyuRec> ryukyokus;
     std::vector<int> pTsumoIdx; // event indices of the player's draws
 
     Counts foldedHand() const {
@@ -167,18 +218,21 @@ struct KyokuReplay {
         kyokuNo++;        for (int a = 0; a < 4; a++) {
             closed[a].fill(0);
             river[a].fill(0);
+            meldTiles[a].fill(0);
             redsClosed[a] = redsMelds[a] = 0;
             openHand[a] = false;
             openGroups[a] = 0;
             riichiDecl[a] = false;
             nuki[a] = 0;
         }
+        tsumoCount = 0;
         pAnkanTiles.clear();
         doraInd.clear();
         tempFuriten = riichiFuriten = false;
         reachAccepted = 0;
         raw.clear();
         horas.clear();
+        ryukyokus.clear();
         pTsumoIdx.clear();
         honba = ev.value("honba", 0);
         kyotakuStart = ev.value("kyotaku", 0);
@@ -230,6 +284,7 @@ struct KyokuReplay {
                 continue;
             }
             closed[a][idx]--;
+            meldTiles[a][idx]++;
             if (isRed(t)) {
                 redsClosed[a]--;
                 redsMelds[a]++;
@@ -248,6 +303,22 @@ struct KyokuReplay {
         for (int ind : doraInd) vis[ind]++;
         for (int t : pAnkanTiles) vis[t]++; // 4th copy of own ankan
         s.visible = vis;
+        // v4 fixed visibility: additionally count every player's
+        // meld consumed tiles (the called tile of a pon/kan is
+        // already in the rivers above) and every extracted North.
+        // The player's own ankan stays as the legacy 4th-copy entry:
+        // its other 3 copies are folded into the evaluated hand, so
+        // counting all 4 consumed here would double-count them.
+        Counts visF = vis;
+        for (int a = 0; a < n; a++) {
+            if (a == player) continue;
+            for (int t = 0; t < kTileTypes; t++) visF[t] += meldTiles[a][t];
+        }
+        int nukiTotal = 0;
+        for (int a = 0; a < n; a++) nukiTotal += nuki[a];
+        visF[kNorth] += nukiTotal;
+        s.visibleFixed = visF;
+        s.tsumoSoFar = tsumoCount;
         EvContext& c = s.ctx;
         c.seatWind = 27 + ((player - oya + n) % n);
         c.roundWind = roundWind;
@@ -278,6 +349,7 @@ struct KyokuReplay {
             onStartKyoku(ev);
         } else if (type == "tsumo") {
             if (actor < 0 || actor >= n) return;
+            tsumoCount++;
             addToHand(actor, ev.value("pai", "?"));
             if (actor == player) {
                 tempFuriten = false; // clears at our draw
@@ -319,6 +391,8 @@ struct KyokuReplay {
             if (actor == player && tile >= 0) pAnkanTiles.push_back(tile);
         } else if (type == "kakan") {
             if (actor < 0 || actor >= n) return;
+            int kpai = parseTile(ev.value("pai", "?"));
+            if (kpai >= 0) meldTiles[actor][kpai]++;
             removeFromHand(actor, ev.value("pai", "?"));
             openHand[actor] = true; // implies a prior pon
         } else if (type == "nukidora") {
@@ -338,6 +412,27 @@ struct KyokuReplay {
                 for (const auto& d : ev["deltas"])
                     h.deltas.push_back(d.get<int>());
             horas.push_back(h);
+        } else if (type == "ryukyoku") {
+            RyuRec r;
+            r.index = index;
+            // Nagashi actor, when the log carries one: mjai forms
+            // seen in the wild are a bool array per seat or a plain
+            // seat index; anything else stays "unknown" (-1), which
+            // resolve() treats as a plain draw.
+            if (ev.contains("nagashi")) {
+                const json& ng = ev["nagashi"];
+                if (ng.is_array()) {
+                    for (int a = 0; a < n && a < (int)ng.size(); a++)
+                        if (ng[a].is_boolean() && ng[a].get<bool>())
+                            r.nagashi = a;
+                } else if (ng.is_number_integer()) {
+                    r.nagashi = ng.get<int>();
+                }
+            }
+            if (ev.contains("deltas"))
+                for (const auto& d : ev["deltas"])
+                    r.deltas.push_back(d.get<int>());
+            ryukyokus.push_back(r);
         }
     }
 
@@ -418,6 +513,127 @@ struct KyokuReplay {
                     }
                 }
             }
+            // ---- v4 prospective labels (see header) ----
+            s.visibleFixed = rs.visibleFixed;
+            {
+                const int wallLeft = 55 - rs.tsumoSoFar;
+                s.turnsPro =
+                    std::max(0, std::min(12, wallLeft / 3));
+                s.outcome = 0;
+                s.pointsPro = 0;
+                const int T = s.turnsPro;
+                if (T > 0) {
+                    // In-window events sit strictly before the
+                    // (T+1)-th own draw after the sample; the
+                    // drawsUsed tests below then apply the DP's
+                    // phase order exactly (ron before our T-th
+                    // draw: drawsUsed < T; tsumo on any of the T
+                    // draws: drawsUsed <= T).
+                    int bound = INT_MAX;
+                    int cnt = 0;
+                    for (int ti : pTsumoIdx) {
+                        if (ti <= rs.eventIndex) continue;
+                        if (++cnt == T + 1) {
+                            bound = ti;
+                            break;
+                        }
+                    }
+                    size_t hpos = horas.size();
+                    for (size_t i = 0; i < horas.size(); i++)
+                        if (horas[i].index > rs.eventIndex) {
+                            hpos = i;
+                            break;
+                        }
+                    const RyuRec* ryu = nullptr;
+                    for (const auto& r : ryukyokus)
+                        if (r.index > rs.eventIndex) {
+                            ryu = &r;
+                            break;
+                        }
+                    const int horaIdx =
+                        hpos < horas.size() ? horas[hpos].index : INT_MAX;
+                    const int ryuIdx = ryu ? ryu->index : INT_MAX;
+                    if (horaIdx < bound && horaIdx <= ryuIdx) {
+                        size_t hj = hpos;
+                        std::vector<const HoraRec*> group;
+                        group.push_back(&horas[hpos]);
+                        while (hj + 1 < horas.size() &&
+                               horas[hj + 1].index == horas[hj].index + 1) {
+                            hj++;
+                            group.push_back(&horas[hj]);
+                        }
+                        const HoraRec* mine = nullptr;
+                        for (const HoraRec* g : group)
+                            if (g->actor == player) mine = g;
+                        if (!mine) {
+                            s.outcome = 3; // opponent win
+                        } else {
+                            bool tsumo = mine->target == player;
+                            int drawsUsed = 0;
+                            for (int ti : pTsumoIdx) {
+                                if (ti <= rs.eventIndex) continue;
+                                if (tsumo ? (ti <= mine->index)
+                                          : (ti < mine->index))
+                                    drawsUsed++;
+                            }
+                            if (tsumo ? (drawsUsed <= T)
+                                      : (drawsUsed < T)) {
+                                s.outcome = tsumo ? 2 : 1;
+                                int pool = kyotakuStart +
+                                           reachAcceptedBefore(
+                                               group[0]->index);
+                                int taker = group[0]->actor;
+                                if (group.size() > 1) {
+                                    int target = group[0]->target;
+                                    taker = -1;
+                                    for (int k = 1; k <= n && taker < 0;
+                                         k++) {
+                                        int cand = (target + k) % n;
+                                        for (const HoraRec* g : group)
+                                            if (g->actor == cand) {
+                                                taker = cand;
+                                                break;
+                                            }
+                                    }
+                                }
+                                int kyotakuTaken =
+                                    taker == player ? pool : 0;
+                                int honbaGain = tsumo
+                                                    ? 100 * honba * (n - 1)
+                                                    : 200 * honba;
+                                int delta =
+                                    (player < (int)mine->deltas.size())
+                                        ? mine->deltas[player]
+                                        : 0;
+                                s.pointsPro = delta -
+                                              1000 * kyotakuTaken -
+                                              honbaGain;
+                            }
+                            // else: our win fell after the window
+                            // closed; outcome stays 0 (no win in
+                            // window) -- the selection effect the
+                            // retrospective labels baked in.
+                        }
+                    } else if (ryuIdx < bound && ryu) {
+                        if (ryu->nagashi == player) {
+                            s.outcome = 5;
+                            int delta =
+                                (player < (int)ryu->deltas.size())
+                                    ? ryu->deltas[player]
+                                    : 0;
+                            // Nagashi pays like a tsumo mangan and
+                            // does not take the kyotaku pool.
+                            s.pointsPro = delta - 100 * honba * (n - 1);
+                        } else if (ryu->nagashi >= 0) {
+                            s.outcome = 3; // opponent's nagashi
+                        } else {
+                            s.outcome = 4; // exhaustive draw / abort
+                        }
+                    }
+                    // else: the window elapsed (or the log segment
+                    // ended) with no end event inside: outcome 0.
+                }
+            }
             out.push_back(s);
         }
     }
@@ -468,6 +684,68 @@ Metrics computeMetrics(const std::vector<const Sample*>& samples,
     return m;
 }
 
+// v4 per-channel metrics: predictions use the prospective horizon
+// and the fixed visibility; realized rates use the competing-risk
+// outcome labels. The evaluator has no opponent-win / draw channel,
+// so those outcomes are reported as realized rates only.
+struct ChannelMetrics {
+    long n = 0;
+    long nTsumo = 0, nRon = 0, nOpp = 0, nDraw = 0, nNagashi = 0,
+         nSurvived = 0;
+    double meanWpT = 0, meanWpR = 0, meanWp = 0, meanEv = 0;
+    double meanRealPoints = 0;
+    double brierT = 0, brierR = 0, brier = 0;
+    double rateTsumo() const { return n ? (double)nTsumo / n : 0; }
+    double rateRon() const { return n ? (double)nRon / n : 0; }
+    double rateWin() const {
+        return n ? (double)(nTsumo + nRon) / n : 0;
+    }
+    double evBias() const { return meanEv - meanRealPoints; }
+};
+
+ChannelMetrics channelMetrics(const std::vector<const Sample*>& samples,
+                                const EvParams& params) {
+    ChannelMetrics m;
+    double sWpT = 0, sWpR = 0, sWp = 0, sEv = 0, sPts = 0;
+    double sBT = 0, sBR = 0, sB = 0;
+    for (const Sample* sp : samples) {
+        const Sample& s = *sp;
+        EvResult r = evaluateHand(s.hand, s.visibleFixed, s.ctx, params,
+                                  s.turnsPro);
+        const double yT = s.outcome == 2 ? 1.0 : 0.0;
+        const double yR = s.outcome == 1 ? 1.0 : 0.0;
+        const double yW = yT + yR;
+        sWpT += r.winProbTsumo;
+        sWpR += r.winProbRon;
+        sWp += r.winProb;
+        sEv += r.ev;
+        sPts += s.pointsPro;
+        sBT += (r.winProbTsumo - yT) * (r.winProbTsumo - yT);
+        sBR += (r.winProbRon - yR) * (r.winProbRon - yR);
+        sB += (r.winProb - yW) * (r.winProb - yW);
+        switch (s.outcome) {
+            case 1: m.nRon++; break;
+            case 2: m.nTsumo++; break;
+            case 3: m.nOpp++; break;
+            case 4: m.nDraw++; break;
+            case 5: m.nNagashi++; break;
+            default: m.nSurvived++; break;
+        }
+        m.n++;
+    }
+    if (m.n > 0) {
+        m.meanWpT = sWpT / m.n;
+        m.meanWpR = sWpR / m.n;
+        m.meanWp = sWp / m.n;
+        m.meanEv = sEv / m.n;
+        m.meanRealPoints = sPts / m.n;
+        m.brierT = sBT / m.n;
+        m.brierR = sBR / m.n;
+        m.brier = sB / m.n;
+    }
+    return m;
+}
+
 std::string f3(double v) {
     std::ostringstream os;
     os.setf(std::ios::fixed);
@@ -486,9 +764,22 @@ std::string f1(double v) {
 } // namespace
 
 int main(int argc, char** argv) {
-    std::string logsDir = argc > 1 ? argv[1] : "../gokujan/logs";
-    std::string outPath = argc > 2 ? argv[2] : "tools/calibration-results.md";
-    bool dump = argc > 3 && std::string(argv[3]) == "dump";
+    // v4 is the default methodology; --legacy reproduces the v2
+    // report (retrospective horizon, old visibility) on the current
+    // engine. Positional args: [logsDir] [outPath] [dump].
+    bool legacy = false;
+    std::vector<std::string> pos;
+    for (int i = 1; i < argc; i++) {
+        std::string a = argv[i];
+        if (a == "--legacy")
+            legacy = true;
+        else
+            pos.push_back(a);
+    }
+    std::string logsDir = pos.size() > 0 ? pos[0] : "../gokujan/logs";
+    std::string outPath =
+        pos.size() > 1 ? pos[1] : "tools/calibration-results.md";
+    bool dump = pos.size() > 2 && pos[2] == "dump";
 
     std::vector<std::filesystem::path> files;
     for (const auto& e : std::filesystem::directory_iterator(logsDir)) {
@@ -569,7 +860,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    // ---- v2 configurations --------------------------------------
+    // ---- configurations (shared by v4 and --legacy) --------------
     // Every config is built explicitly; nothing here relies on the
     // EvParams defaults of the day. Baseline = the pre-v2 shipped
     // defaults (constant gamma 0.92 / pressure 0.85, alpha scale 1).
@@ -589,6 +880,323 @@ int main(int argc, char** argv) {
     baselineParams.gammaLate = 0.92;          // constant: no late step
     baselineParams.gammaPressureLate = 0.85;  // constant
     const EvParams defaults = baselineParams;
+    const EvParams shippedParams; // EvParams defaults of the day
+
+    if (!legacy) {
+        // ================= v4 report =================
+        // Prospective sample sets.
+        std::vector<const Sample*> headPro, allPro, t0Pro;
+        for (const auto& s : samples) {
+            if (s.turnsPro <= 0) {
+                t0Pro.push_back(&s);
+                continue;
+            }
+            allPro.push_back(&s);
+            if (s.firstInKyoku) headPro.push_back(&s);
+        }
+        // Legacy headline size on the same logs/engine, for the
+        // comparison line in the samples section.
+        long headLegacyN = 0;
+        for (const auto& s : samples)
+            if (s.firstInKyoku && s.turns >= 1) headLegacyN++;
+
+        ChannelMetrics headShip = channelMetrics(headPro, shippedParams);
+        ChannelMetrics allShip = channelMetrics(allPro, shippedParams);
+
+        // Buckets by prospective T (shipped config, all samples).
+        auto bucketOfPro = [](int t) {
+            if (t <= 0) return 0;
+            if (t <= 3) return 1;
+            if (t <= 6) return 2;
+            return 3;
+        };
+        const char* bucketNamePro[4] = {"T=0", "T=1-3", "T=4-6", "T=7+"};
+        std::vector<const Sample*> bucketsPro[4];
+        for (const auto& s : samples)
+            bucketsPro[bucketOfPro(s.turnsPro)].push_back(&s);
+        ChannelMetrics bucketShip[4];
+        for (int b = 1; b < 4; b++)
+            if (!bucketsPro[b].empty())
+                bucketShip[b] = channelMetrics(bucketsPro[b], shippedParams);
+
+        // Grid refit on the prospective headline set, scored on the
+        // total win probability (Brier) with the prospective labels
+        // and fixed visibility: build field-swapped copies and reuse
+        // computeMetrics.
+        std::vector<Sample> headProCopies;
+        for (const Sample* sp : headPro) {
+            Sample c = *sp;
+            c.turns = c.turnsPro;
+            c.visible = c.visibleFixed;
+            c.win = (c.outcome == 1 || c.outcome == 2) ? 1 : 0;
+            c.points = c.pointsPro;
+            headProCopies.push_back(c);
+        }
+        std::vector<const Sample*> headProPtrs;
+        for (const auto& c : headProCopies) headProPtrs.push_back(&c);
+        const double gammas[] = {0.88, 0.90, 0.92, 0.94, 0.96};
+        const double scales[] = {0.75, 1.0, 1.25};
+        struct Cell {
+            double gamma, gammaLate, scale, brier, bias;
+        };
+        std::vector<Cell> cells;
+        Cell bestAny{0, 0, 0, 1e100, 0}, bestConst{0, 0, 0, 1e100, 0};
+        for (double g : gammas) {
+            double lates[] = {0.78, 0.82, 0.86, 0.90, g};
+            std::sort(lates, lates + 5);
+            int nLate = (int)(std::unique(lates, lates + 5) - lates);
+            for (int li = 0; li < nLate; li++) {
+                for (double sc : scales) {
+                    Metrics m = computeMetrics(
+                        headProPtrs, mkParams(g, lates[li], sc));
+                    Cell c{g, lates[li], sc, m.brier, m.evBias()};
+                    cells.push_back(c);
+                    if (c.brier < bestAny.brier) bestAny = c;
+                    if (lates[li] == g && c.brier < bestConst.brier)
+                        bestConst = c;
+                }
+            }
+        }
+        ChannelMetrics headBestAny =
+            channelMetrics(headPro, mkParams(bestAny.gamma,
+                                             bestAny.gammaLate,
+                                             bestAny.scale));
+        // Legacy-methodology comparison rows (retrospective labels,
+        // old visibility) on the current engine.
+        std::vector<const Sample*> headLegacyPtrs;
+        for (const auto& s : samples)
+            if (s.firstInKyoku && s.turns >= 1)
+                headLegacyPtrs.push_back(&s);
+        Metrics legBase = computeMetrics(headLegacyPtrs, baselineParams);
+        Metrics legShip = computeMetrics(headLegacyPtrs, shippedParams);
+
+        // What eventually happened to the prospective-T=0 samples
+        // (legacy outcome fields describe the rest of the kyoku).
+        long t0Win = 0, t0Ron = 0;
+        for (const Sample* sp : t0Pro) {
+            t0Win += sp->win;
+            if (sp->winKind == 1) t0Ron++;
+        }
+
+        std::ostringstream os;
+        os << "# EV model calibration vs real game logs -- v4 "
+              "(prospective horizon, competing risks)\n\n";
+        os << "Tool: `tools/calibrate.cpp` (default mode; "
+              "`--legacy` reproduces the v2 methodology). Data: the "
+              "same 37 Gokujan review logs as v2/v3. Every state "
+              "where the reviewed player is menzen tenpai right "
+              "after their own discard is sampled, as before -- but "
+              "the horizon and the labels are now prospective "
+              "(Codex absorption verdict, 2026-12-08):\n\n"
+              "- Horizon: T = floor(wallLeft / 3), capped at 12, "
+              "where wallLeft = 55 - (tsumo events so far this "
+              "kyoku, rinshan included) is the drawable count at "
+              "the sampled discard -- the bot/sim wall convention "
+              "and production floor conversion. Nothing about how "
+              "the hand ended enters T.\n"
+              "- Labels (competing risks inside the window): self "
+              "tsumo on any of the next T draws; self ron only on "
+              "an opponent discard before our T-th draw (the DP's "
+              "ron phases precede each draw; there is no ron phase "
+              "after the final draw's discard); an opponent win or "
+              "a draw ends the window early; otherwise the window "
+              "elapses with no win. Realized points keep the v2 "
+              "definition (hora delta minus honba/kyotaku parts).\n"
+              "- Predictions are compared per channel: the "
+              "evaluator's winProbTsumo / winProbRon split vs the "
+              "realized tsumo / ron rates. The evaluator has no "
+              "opponent-win or draw channel (gamma is its only "
+              "hand-ending mechanism), so those outcomes are "
+              "reported as realized rates only.\n"
+              "- Visibility is fixed: opponents' meld consumed "
+              "tiles and all extracted Norths now count as "
+              "unavailable (the v2 omission).\n"
+              "- No holdout (n is small); bucket sizes are printed "
+              "with every number.\n\n";
+        os << "## Samples\n\n";
+        os << "- Reviews replayed: " << files.size()
+           << ", kyoku: " << kyokuCount << "\n";
+        os << "- Total samples (menzen-tenpai discard states): "
+           << samples.size() << "\n";
+        os << "- Prospective headline set (first tenpai per kyoku, "
+              "prospective T>=1): "
+           << headPro.size() << " samples (legacy retrospective "
+              "headline on the same logs/engine: "
+           << headLegacyN << ")\n";
+        os << "- Secondary set (all samples, prospective T>=1): "
+           << allPro.size() << "; prospective T=0 samples: "
+           << t0Pro.size() << "\n";
+        if (anomalies > 0)
+            os << "- WARNING: " << anomalies
+               << " legacy winning samples had non-positive "
+                  "extracted points\n";
+        if (parseErrors > 0)
+            os << "- WARNING: " << parseErrors
+               << " unparsable tile strings\n";
+        os << "\n| review | player | samples |\n|---|---|---|\n";
+        for (const auto& path : files) {
+            std::string rid = path.stem().string();
+            os << "| " << rid << " | " << reviewPlayer[rid] << " | "
+               << perReview[rid] << " |\n";
+        }
+
+        auto channelTable = [&](const char* title,
+                                const ChannelMetrics& m) {
+            os << "\n## " << title << " (n = " << m.n << ")\n\n";
+            os << "| channel | mean pred | realized rate | gap "
+                  "(pred - realized) |\n|---|---|---|---|\n";
+            os << "| tsumo win | " << f3(m.meanWpT) << " | "
+               << f3(m.rateTsumo()) << " | "
+               << f3(m.meanWpT - m.rateTsumo()) << " |\n";
+            os << "| ron win | " << f3(m.meanWpR) << " | "
+               << f3(m.rateRon()) << " | "
+               << f3(m.meanWpR - m.rateRon()) << " |\n";
+            os << "| total win | " << f3(m.meanWp) << " | "
+               << f3(m.rateWin()) << " | "
+               << f3(m.meanWp - m.rateWin()) << " |\n";
+            os << "| opponent win (no pred channel) | - | "
+               << f3(m.n ? (double)m.nOpp / m.n : 0) << " | - |\n";
+            os << "| draw (no pred channel) | - | "
+               << f3(m.n ? (double)m.nDraw / m.n : 0) << " | - |\n";
+            os << "| window elapsed, no win | "
+               << f3(1.0 - m.meanWp) << " | "
+               << f3(m.n ? (double)m.nSurvived / m.n : 0) << " | - |\n";
+            os << "\nOutcome counts: tsumo " << m.nTsumo << ", ron "
+               << m.nRon << ", opponent win " << m.nOpp << ", draw "
+               << m.nDraw << ", own nagashi " << m.nNagashi
+               << ", elapsed " << m.nSurvived << ".\n";
+            os << "Brier: total " << f3(m.brier) << ", tsumo channel "
+               << f3(m.brierT) << ", ron channel " << f3(m.brierR)
+               << ". EV bias " << f1(m.evBias()) << " (mean pred EV "
+               << f1(m.meanEv) << " vs mean realized points "
+               << f1(m.meanRealPoints) << ").\n";
+        };
+        channelTable(
+            "Headline per-channel results -- shipped config "
+            "(gamma 0.92 / gammaLate 0.86, alpha scale 1.0)",
+            headShip);
+
+        os << "\n## By prospective T bucket (shipped config, all "
+              "samples)\n\n";
+        os << "| bucket | n | pred wpT | real tsumo | pred wpR | "
+              "real ron | pred wp | real win | opp win | draw |\n"
+              "|---|---|---|---|---|---|---|---|---|---|\n";
+        for (int b = 1; b < 4; b++) {
+            if (bucketsPro[b].empty()) continue;
+            const ChannelMetrics& m = bucketShip[b];
+            os << "| " << bucketNamePro[b] << " | " << m.n << " | "
+               << f3(m.meanWpT) << " | " << f3(m.rateTsumo()) << " | "
+               << f3(m.meanWpR) << " | " << f3(m.rateRon()) << " | "
+               << f3(m.meanWp) << " | " << f3(m.rateWin()) << " | "
+               << f3(m.n ? (double)m.nOpp / m.n : 0) << " | "
+               << f3(m.n ? (double)m.nDraw / m.n : 0) << " |\n";
+        }
+        os << "\nProspective T=0 samples (n = " << t0Pro.size()
+           << ") sit outside the model's contract (no own draws "
+              "left): "
+           << t0Win << " of them eventually won later in the kyoku, "
+           << t0Ron << " by ron -- under the prospective labels "
+              "those wins are outside the window by construction "
+              "and are excluded from every v4 metric.\n";
+
+        channelTable("Secondary per-channel results -- all "
+                     "prospective T>=1 samples, shipped config",
+                     allShip);
+
+        os << "\n## Grid refit on the prospective headline set "
+              "(total-win Brier)\n\n";
+        os << "gammaPressure = gamma - 0.07, gammaPressureLate = "
+              "gammaLate - 0.08 throughout.\n\n";
+        os << "| gamma | gammaLate | alpha 0.75 | alpha 1.0 | "
+              "alpha 1.25 |\n|---|---|---|---|---|\n";
+        for (double g : gammas) {
+            double lates[] = {0.78, 0.82, 0.86, 0.90, g};
+            std::sort(lates, lates + 5);
+            int nLate = (int)(std::unique(lates, lates + 5) - lates);
+            for (int li = 0; li < nLate; li++) {
+                os << "| " << f3(g) << " | " << f3(lates[li]) << " |";
+                for (double sc : scales) {
+                    double v = 0;
+                    for (const Cell& c : cells)
+                        if (c.gamma == g && c.gammaLate == lates[li] &&
+                            c.scale == sc)
+                            v = c.brier;
+                    os << " " << f3(v) << " |";
+                }
+                os << "\n";
+            }
+        }
+        os << "\nBest constant-gamma: gamma " << f3(bestConst.gamma)
+           << ", alpha scale " << bestConst.scale << " -> Brier "
+           << f3(bestConst.brier) << ", EV bias "
+           << f1(bestConst.bias) << ". Best turn-dependent: gamma "
+           << f3(bestAny.gamma) << ", gammaLate "
+           << f3(bestAny.gammaLate) << ", alpha scale "
+           << bestAny.scale << " -> Brier " << f3(bestAny.brier)
+           << ", EV bias " << f1(bestAny.bias) << ".\n";
+        os << "Per-channel at the grid best: pred wpT "
+           << f3(headBestAny.meanWpT) << " vs realized "
+           << f3(headBestAny.rateTsumo()) << "; pred wpR "
+           << f3(headBestAny.meanWpR) << " vs realized "
+           << f3(headBestAny.rateRon()) << ".\n";
+
+        os << "\n## Legacy methodology on the current engine "
+              "(comparison)\n\n";
+        os << "Retrospective labels + old visibility, first-tenpai "
+              "set (n = "
+           << headLegacyPtrs.size() << "):\n\n";
+        os << "| config | Brier | EV bias | mean pred winProb | "
+              "win rate |\n|---|---|---|---|---|\n";
+        os << "| constant-gamma baseline (gamma 0.92) | "
+           << f3(legBase.brier) << " | " << f1(legBase.evBias())
+           << " | " << f3(legBase.meanWp) << " | "
+           << f3(legBase.winRate) << " |\n";
+        os << "| shipped config | " << f3(legShip.brier) << " | "
+           << f1(legShip.evBias()) << " | " << f3(legShip.meanWp)
+           << " | " << f3(legShip.winRate) << " |\n";
+
+        os << "\n## Reading\n\n";
+        os << "- Tsumo channel gap (headline, shipped): "
+           << f3(headShip.meanWpT - headShip.rateTsumo())
+           << " (pred " << f3(headShip.meanWpT) << " vs realized "
+           << f3(headShip.rateTsumo()) << ").\n";
+        os << "- Ron channel gap (headline, shipped): "
+           << f3(headShip.meanWpR - headShip.rateRon()) << " (pred "
+           << f3(headShip.meanWpR) << " vs realized "
+           << f3(headShip.rateRon()) << ").\n";
+        os << "- The old T=7+ optimism (v2/v3: pred ~0.65 vs "
+              "realized 0.276 on the retrospective labels) was "
+              "mostly a label artifact: under prospective labels "
+              "the T=7+ bucket reads pred "
+           << f3(bucketShip[3].meanWp) << " vs realized "
+           << f3(bucketShip[3].rateWin()) << " (n = "
+           << bucketShip[3].n << ").\n";
+
+        os << "\n## Caveats\n\n"
+              "- One player's logs (plus one Tenhou AI game), no "
+              "holdout: treat every number as indicative. Bucket "
+              "sizes are small; the per-channel split roughly halves "
+              "the effective n per channel.\n"
+              "- The evaluator prices hand-ending risk only through "
+              "gamma; its predicted no-win mass (1 - winProb) lumps "
+              "opponent wins, draws and survival together, so the "
+              "opp-win and draw rates above have no predicted "
+              "counterpart.\n"
+              "- The wall convention counts rinshan draws against "
+              "the 55 drawable tiles, matching the bot/sim; real "
+              "Majsoul rinshan draws come from the dead wall, so "
+              "late prospective T can be understated by a draw "
+              "after several kans/nukis.\n"
+              "- Own nagashi mangan (outcome 5) is a win for "
+              "points but belongs to neither channel; counts are "
+              "printed in the outcome line.\n";
+
+        std::string report = os.str();
+        std::cout << report;
+        std::ofstream out(outPath);
+        out << report;
+        return 0;
+    }
 
     if (dump) {
         std::ofstream csv("/tmp/samples.csv");

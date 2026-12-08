@@ -245,12 +245,17 @@ int fastStandard(const Counts& c) {
 // key 0 marks an empty slot.
 // On a collision the entry with the smaller turns is evicted
 // (deeper states are more valuable to keep); eviction only ever
-// costs recomputation. ev/wp are stored as double (~48 B/entry),
-// keeping the analytic tests exact.
+// costs recomputation. ev/wp/wpT/wpR are stored as doubles
+// (~64 B/entry), keeping the analytic tests exact. wpT / wpR are
+// the tsumo / ron channel split of wp (see EvResult): every win
+// credited inside the DP is a self-draw completion (tsumo) except
+// the tenpai ron model's per-round ron phases, which credit wpR.
 
 struct EvPair {
     double ev = 0.0;
     double wp = 0.0;
+    double wpT = 0.0; // win probability mass via tsumo
+    double wpR = 0.0; // win probability mass via ron
 };
 
 uint64_t hash128(HandKey k) {
@@ -281,12 +286,14 @@ public:
     bool find(HandKey key, HandKey riverKey, EvPair& out) {
         const size_t s = slotOf(key, riverKey);
         if (table_[s].key == key && table_[s].riverKey == riverKey) {
-            out = {table_[s].ev, table_[s].wp};
+            out = {table_[s].ev, table_[s].wp, table_[s].wpT,
+                   table_[s].wpR};
             return true;
         }
         const size_t s2 = s ^ 1;
         if (table_[s2].key == key && table_[s2].riverKey == riverKey) {
-            out = {table_[s2].ev, table_[s2].wp};
+            out = {table_[s2].ev, table_[s2].wp, table_[s2].wpT,
+                   table_[s2].wpR};
             return true;
         }
         return false;
@@ -327,6 +334,8 @@ private:
         HandKey riverKey;
         double ev;
         double wp;
+        double wpT;
+        double wpR;
     };
     static int turnsOf(HandKey key) { return static_cast<int>(key & 31); }
     size_t slotOf(HandKey key, HandKey riverKey) const {
@@ -340,6 +349,8 @@ private:
         e.riverKey = riverKey;
         e.ev = v.ev;
         e.wp = v.wp;
+        e.wpT = v.wpT;
+        e.wpR = v.wpR;
     }
 
     Entry* table_ = nullptr;
@@ -606,6 +617,11 @@ private:
             const double ak = aTk + (1.0 - qTk) * p.aR;
             out.ev += prod * ak;
             out.wp += prod * qk;
+            // Channel split: this round's tsumo mass is prod * qTk,
+            // its ron mass prod * (1 - qTk) * qR (ron is conditioned
+            // on the draw missing, exactly as qk composes them).
+            out.wpT += prod * qTk;
+            out.wpR += prod * (1.0 - qTk) * p.qR;
             prod *= gammaAt(j0 + k) * (1.0 - qk);
             if (prod == 0.0) break;
         }
@@ -901,9 +917,14 @@ private:
         // Staying branch for one round: this round's ron phase with
         // the unchanged hand's waits, then the continuation, which
         // is reached only when the ron phase also missed (factor
-        // 1 - qR) and the kyoku survived (factor g).
-        const EvPair stayBranch{p0.aR + g * (1.0 - p0.qR) * stay.ev,
-                                p0.qR + g * (1.0 - p0.qR) * stay.wp};
+        // 1 - qR) and the kyoku survived (factor g). Channel split:
+        // the ron phase's qR is ron mass; the continuation carries
+        // the stay value's own split, scaled by the same factor.
+        const EvPair stayBranch{
+            p0.aR + g * (1.0 - p0.qR) * stay.ev,
+            p0.qR + g * (1.0 - p0.qR) * stay.wp,
+            g * (1.0 - p0.qR) * stay.wpT,
+            p0.qR + g * (1.0 - p0.qR) * stay.wpR};
         EvPair acc{};
         double selfMass = 0.0; // draws taking the staying branch
         size_t oi = 0; // opts are grouped by draw, in draw order
@@ -918,6 +939,7 @@ private:
                 if (sc >= 0) {
                     acc.ev += p * sc;
                     acc.wp += p;
+                    acc.wpT += p; // our own draw: tsumo channel
                 } else {
                     selfMass += p; // completes without yaku
                 }
@@ -935,7 +957,9 @@ private:
                     const EvPair cf = closedFormDepleted(p1, turns - 1);
                     const EvPair branch{
                         p1.aR + g * (1.0 - p1.qR) * cf.ev,
-                        p1.qR + g * (1.0 - p1.qR) * cf.wp};
+                        p1.qR + g * (1.0 - p1.qR) * cf.wp,
+                        g * (1.0 - p1.qR) * cf.wpT,
+                        p1.qR + g * (1.0 - p1.qR) * cf.wpR};
                     if (branch.ev > best.ev ||
                         (branch.ev == best.ev && branch.wp > best.wp))
                         best = branch;
@@ -946,6 +970,8 @@ private:
             if (has) {
                 acc.ev += p * best.ev;
                 acc.wp += p * best.wp;
+                acc.wpT += p * best.wpT;
+                acc.wpR += p * best.wpR;
             } else {
                 selfMass += p;
             }
@@ -953,6 +979,8 @@ private:
         if (selfMass > 0.0) {
             acc.ev += selfMass * stayBranch.ev;
             acc.wp += selfMass * stayBranch.wp;
+            acc.wpT += selfMass * stayBranch.wpT;
+            acc.wpR += selfMass * stayBranch.wpR;
         }
         out = acc;
         return true;
@@ -1014,6 +1042,7 @@ private:
                 if (sc >= 0) {
                     out.ev += p * sc;
                     out.wp += p;
+                    out.wpT += p; // our own draw: tsumo channel
                     continue;
                 }
                 // Complete but no yaku (not expected for a closed
@@ -1231,6 +1260,8 @@ private:
             // end there (survival discount gamma).
             out.ev += p * g * best.ev;
             out.wp += p * g * best.wp;
+            out.wpT += p * g * best.wpT;
+            out.wpR += p * g * best.wpR;
         }
         if (selfMass > 0.0) {
             // Folded tsumogiri draws: the drawn tile is discarded
@@ -1245,6 +1276,8 @@ private:
             EvPair self = value(hand, river, turns - 1);
             out.ev += selfMass * g * self.ev;
             out.wp += selfMass * g * self.wp;
+            out.wpT += selfMass * g * self.wpT;
+            out.wpR += selfMass * g * self.wpR;
         }
         return out;
     }
@@ -1343,7 +1376,7 @@ EvResult evaluateHand(const Counts& hand, const Counts& visible,
     Evaluator ev(visible, ctx, params);
     EvPair r = ev.valueRoot(hand, tierTurns(shantenFastGated(hand), turns, params));
     if (stats) ev.fillStats(*stats);
-    return {r.ev, r.wp};
+    return {r.ev, r.wp, r.wpT, r.wpR};
 }
 
 std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,
@@ -1430,7 +1463,7 @@ std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,
         ctxAfter.ownDiscards[d]++;
         Evaluator evD(visAfter, ctxAfter, params);
         EvPair r = evD.valueRoot(h13, tierTurns(sh13[d], baseTurns, params));
-        out.push_back({d, r.ev, r.wp});
+        out.push_back({d, r.ev, r.wp, r.wpT, r.wpR});
         if (stats) {
             EvStats one;
             evD.fillStats(one);

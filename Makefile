@@ -42,7 +42,9 @@ regret: build/regret
 	./build/regret ../gokujan tools/regret-results.md
 
 # Calibration of gamma / ron alpha vs real game logs; not built by default.
-# Run: ./build/calibrate ../gokujan/logs tools/calibration-results.md
+# Run: ./build/calibrate ../gokujan/logs <report.md>          (v4, default:
+#        prospective horizon + per-channel competing risks)
+#      ./build/calibrate --legacy ../gokujan/logs <report.md> (v2 methodology)
 build/calibrate: engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/shanten.h engine/score.h engine/ev.h tools/calibrate.cpp third_party/nlohmann/json.hpp
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -Iengine -Ithird_party engine/shanten.cpp engine/score.cpp engine/ev.cpp tools/calibrate.cpp -o $@
