@@ -52,6 +52,12 @@ build/calibrate: engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/shante
 calibrate: build/calibrate
 	./build/calibrate ../gokujan/logs tools/calibration-results.md
 
+# Hand-building quantification (batch B); not built by default.
+# Run: ./build/handbuild <sim-log.jsonl> [more logs...]  (report on stdout)
+build/handbuild: engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/shanten.h engine/score.h engine/ev.h tools/handbuild.cpp third_party/nlohmann/json.hpp
+	mkdir -p build
+	$(CXX) $(CXXFLAGS) -Iengine -Ithird_party engine/shanten.cpp engine/score.cpp engine/ev.cpp tools/handbuild.cpp -o $@
+
 # Phase 3 simulator; not built by default.
 # Run: ./build/sim_fuzz --kyoku 1000 / ./build/sim_run --games 30 ...
 SIM_SRCS := engine/shanten.cpp engine/score.cpp engine/ev.cpp sim/engine.cpp sim/players.cpp
