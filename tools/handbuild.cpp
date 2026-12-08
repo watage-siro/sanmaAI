@@ -55,7 +55,24 @@
 // opportunity classification. Red fives for B1 evaluations are
 // counted from the 14-tile hand, mirroring the sim's ctx.
 //
-// Usage: handbuild <log.jsonl> [more logs...]   (report on stdout)
+// C2 shadow mode (--shadow; post-redesign batch C2, 2026-12-08):
+// at every gated-shanten-veto decision of B2, shadow-score the
+// nuki the guard refused, WITHOUT changing any behaviour: the
+// hold value is the evaluator's best root discard EV from the
+// 14-tile hand as-is; the nuki value averages, over the immediate
+// replacement draw (pool = unseen copies after removing one
+// North into the nuki pile, nukidora +1), the best root discard
+// EV of the drawn hand -- or the tsumo score when the draw
+// completes the hand with a yaku. Both branches use the SIM
+// profile and the decision-time turns-ahead (the nuki branch
+// recomputes it after the replacement draw consumes a wall
+// tile). Replacement draws of 5p/5s are valued as plain tiles
+// (the red copy's extra dora is missed with weight 1/4 on those
+// types; a small one-directional undervaluation of nuki).
+// Reports how often nuki would have won the comparison.
+//
+// Usage: handbuild [--shadow] <log.jsonl> [more logs...]
+// (report on stdout)
 
 #include <algorithm>
 #include <array>
@@ -252,6 +269,14 @@ struct Replay {
     // B2 globals
     long nukiDecisions = 0, nukiTaken = 0, vetoKokushi = 0,
          vetoShanten = 0, nukiMismatch = 0;
+    // ---------- C2 shadow accumulators ----------
+    bool shadowMode = false;
+    struct ShadowAgg {
+        long n = 0, evWins = 0, wpWins = 0, completions = 0;
+        double sumHold = 0, sumNuki = 0, sumDiff = 0;
+    };
+    ShadowAgg shAll, shNorth[3], shHon[3], shGated[3];
+    long shadowSkipped = 0;
     int nukiExpect = -1; // 0 none, 1 expect nuki, 2 expect no-nuki
     std::map<int, long> vetoBeforeHist; // vetoes before first nuki
     long kyokuNorthHeldNoNuki = 0, noNukiVetoSum = 0;
@@ -351,6 +376,89 @@ struct Replay {
         if (isRedFive(t)) reds[p]++;
     }
 
+    // ----- C2: shadow-score a gated-shanten veto (see header) --
+    void shadowCompare(const Counts& h14, int nIdx, int hIdx) {
+        try {
+            const Counts vis = visibleNow();
+            const EvContext ctx = makeCtx(h14);
+            const int T = turnsAhead();
+            auto hold = evaluateDiscardsEv(h14, vis, ctx, simParams, T);
+            if (hold.empty()) {
+                shadowSkipped++;
+                return;
+            }
+            const double holdEv = hold.front().ev;
+            const double holdWp = hold.front().winProb;
+            Counts hand13 = h14;
+            hand13[kNorth]--;
+            Counts vis2 = vis;
+            vis2[kNorth]++; // the nukied North joins the visible set
+            EvContext ctx2 = ctx;
+            ctx2.nukidora++;
+            const int T2 = std::max(1, std::min(12, (drawable() - 1) / 3));
+            double wsum = 0, evSum = 0, wpSum = 0;
+            long completions = 0;
+            for (int t = 0; t < kTileTypes; ++t) {
+                if (t >= 1 && t <= 7) continue; // phantom manzu
+                const int copies = 4 - hand13[t] - vis2[t];
+                if (copies <= 0) continue;
+                Counts h14b = hand13;
+                h14b[t]++;
+                double vEv, vWp;
+                bool valued = false;
+                if (shanten(h14b) == -1) {
+                    ScoreContext sc;
+                    sc.seatWind = ctx.seatWind;
+                    sc.roundWind = ctx.roundWind;
+                    sc.tsumo = true;
+                    sc.doraIndicators = ctx.doraIndicators;
+                    sc.nukidora = ctx2.nukidora;
+                    sc.redFives = ctx.redFives;
+                    const ScoreResult sr =
+                        scoreHand(hand13, {}, t, sc);
+                    if (sr.win) {
+                        vEv = sr.totalPoints;
+                        vWp = 1.0;
+                        completions++;
+                        valued = true;
+                    }
+                }
+                if (!valued) {
+                    auto ev2 = evaluateDiscardsEv(h14b, vis2, ctx2,
+                                                  simParams, T2);
+                    if (ev2.empty()) continue;
+                    vEv = ev2.front().ev;
+                    vWp = ev2.front().winProb;
+                }
+                wsum += copies;
+                evSum += copies * vEv;
+                wpSum += copies * vWp;
+            }
+            if (wsum <= 0) {
+                shadowSkipped++;
+                return;
+            }
+            const double nukiEv = evSum / wsum;
+            const double nukiWp = wpSum / wsum;
+            auto upd = [&](ShadowAgg& a) {
+                a.n++;
+                a.sumHold += holdEv;
+                a.sumNuki += nukiEv;
+                a.sumDiff += nukiEv - holdEv;
+                if (nukiEv > holdEv) a.evWins++;
+                if (nukiWp > holdWp) a.wpWins++;
+                a.completions += completions;
+            };
+            upd(shAll);
+            upd(shNorth[nIdx]);
+            upd(shHon[hIdx]);
+            const int g = shantenGated(h14);
+            upd(shGated[g <= 1 ? 0 : g == 2 ? 1 : 2]);
+        } catch (const std::exception&) {
+            shadowSkipped++;
+        }
+    }
+
     // ----- B2: classify the nuki decision at an EV-seat draw -----
     void nukiDecision(const Counts& h14) {
         if (riichi[evSeat]) return;
@@ -387,6 +495,7 @@ struct Replay {
             cls = 0;
         strataN[nIdx][cls]++;
         strataH[hIdx][cls]++;
+        if (shadowMode && cls == 2) shadowCompare(h14, nIdx, hIdx);
         if (cls == 0) {
             nukiTaken++;
             if (!kNukiTaken) {
@@ -707,7 +816,7 @@ std::string pct(double num, double den) {
 
 int main(int argc, char** argv) {
     if (argc < 2) {
-        std::cerr << "usage: handbuild <log.jsonl> [more...]\n";
+        std::cerr << "usage: handbuild [--shadow] <log.jsonl> [more...]\n";
         return 1;
     }
     Replay rep;
@@ -716,7 +825,13 @@ int main(int argc, char** argv) {
     rep.simParams.tierCapShanten2 = 5;
     rep.noCapParams = EvParams{};
     rep.noCapParams.tierCapsEnabled = false;
+    int files = 0;
     for (int fi = 1; fi < argc; ++fi) {
+        if (std::string(argv[fi]) == "--shadow") {
+            rep.shadowMode = true;
+            continue;
+        }
+        files++;
         std::ifstream in(argv[fi]);
         if (!in) {
             std::cerr << "cannot open " << argv[fi] << "\n";
@@ -735,7 +850,7 @@ int main(int argc, char** argv) {
 
     std::ostringstream os;
     os << "# Hand-building quantification (batch B)\n\n";
-    os << "Corpus: " << (argc - 1) << " log files, " << rep.hanchan
+    os << "Corpus: " << files << " log files, " << rep.hanchan
        << " hanchan, " << rep.kyoku << " kyoku. EV-seat closed-hand "
           "discard decisions captured: "
        << rep.decisions << " over " << rep.kyokuWithDecisions
@@ -882,6 +997,39 @@ int main(int argc, char** argv) {
           "(regardless of alternatives); \"avoidable route loss\" "
           "is the subset where an alternative kept both routes "
           "live without worsening either route's shanten.\n";
+
+    if (rep.shadowMode) {
+        os << "\n## C2 North shadow-scoring (gated-shanten vetoes "
+              "only)\n\n";
+        os << "At each gated-shanten veto the guard refused, the "
+              "nuki branch was shadow-scored offline (see the tool "
+              "header for the exact comparison). Positions scored: "
+           << rep.shAll.n << "; skipped (evaluation failed): "
+           << rep.shadowSkipped << ". Completing replacement "
+              "draws valued at their tsumo score: "
+           << rep.shAll.completions << " draw-instances across "
+              "all positions.\n\n";
+        auto row = [&](const char* label, const Replay::ShadowAgg& a) {
+            os << "| " << label << " | " << a.n << " | "
+               << pct(a.evWins, a.n) << " | "
+               << (a.n ? f1(a.sumHold / a.n) : "-") << " | "
+               << (a.n ? f1(a.sumNuki / a.n) : "-") << " | "
+               << (a.n ? f1(a.sumDiff / a.n) : "-") << " | "
+               << pct(a.wpWins, a.n) << " |\n";
+        };
+        os << "| stratum | positions | nuki wins (EV) | mean hold "
+              "EV | mean nuki EV | mean diff | nuki wins (wp) |\n"
+              "|---|---|---|---|---|---|---|\n";
+        row("all shanten vetoes", rep.shAll);
+        const char* nname[3] = {"North x1", "North x2", "North x3+"};
+        for (int i = 0; i < 3; ++i) row(nname[i], rep.shNorth[i]);
+        const char* hhname[3] = {"off-suit <=2 (leaning)",
+                                 "off-suit 3-4", "off-suit >=5"};
+        for (int i = 0; i < 3; ++i) row(hhname[i], rep.shHon[i]);
+        const char* gname[3] = {"gated shanten <=1", "gated shanten 2",
+                                "gated shanten >=3"};
+        for (int i = 0; i < 3; ++i) row(gname[i], rep.shGated[i]);
+    }
 
     std::cout << os.str();
     return 0;
