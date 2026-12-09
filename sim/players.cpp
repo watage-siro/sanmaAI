@@ -95,9 +95,9 @@ Action discardAction(int type, bool red) {
 //     draw keeps the hand's shape class).
 // `hand` is the 3n+2 counts including the drawn tile. Riichi-
 // declared hands never reach the nuki decision (they tsumogiri);
-// nuki under riichi is the engine's wait-preservation rule, not
-// this policy. The mjai bot applies the identical guard (bot/
-// main.cpp, nukiGuardOk).
+// nuki under riichi is the engine's drawn-North-only legality
+// rule (2026-12-10 ruling), not this policy. The mjai bot
+// applies the identical guard (bot/main.cpp, nukiGuardOk).
 bool nukiGuardOk(const Counts& hand) {
     if (hand[kNorth] <= 0) return false;
     Counts after = hand;

@@ -198,7 +198,7 @@ struct Game {
         // Nukidora is NOT an opening call: for menzen it is
         // exactly an ankan (user-confirmed 2026-12-07), so riichi
         // may be declared after any number of nukis, and a nuki
-        // after riichi is constrained by the wait-preservation
+        // after riichi is constrained by the drawn-North-only
         // legality check (legalDrawAction), not by state sanity.
         // Double riichi implies riichi. (An ankan-only hand is
         // still menzen and may riichi. The naive global form --
@@ -468,17 +468,22 @@ struct Game {
             }
             case ActType::Nuki: {
                 // Nukidora never opens the hand (ankan-equivalent
-                // for menzen). Under riichi it is the one
-                // hand-changing action allowed besides tsumogiri,
-                // and only when the wait set is preserved -- the
-                // riichi-kan rule (rules-notes): after the nuki
-                // resolves, the rinshan draw is locked to
-                // tsumogiri, so the resulting tenpai shape is
-                // (hand - North) measured against the current
-                // (hand - drawn). Drawing the North itself always
-                // preserves the shape exactly; nuking one North of
-                // a North pair on a non-North draw breaks the pair
-                // and changes the wait, so it is rejected.
+                // for menzen). Developer ruling, 2026-12-10
+                // (rules-notes): off riichi, any North in hand --
+                // held or just drawn -- may be nukied. Under
+                // riichi the hand is locked, so only the
+                // just-drawn North may be nukied (unrestricted:
+                // it is not part of the locked hand, so the waits
+                // cannot change); a North that is part of the
+                // locked hand may not be nukied at all, regardless
+                // of wait preservation. This supersedes the former
+                // wait-preservation check, which mirrored the
+                // riichi-kan rule; a shape analysis found no
+                // reachable tenpai shape where wait preservation
+                // would accept a held-North nuki on another draw,
+                // but the drawn-only form is the stated rule and
+                // is enforced directly, exactly as the ankan case
+                // enforces its drawn-tile condition.
                 // Draw-turn action, like the kans: illegal in
                 // the post-pon window, where the ponner must
                 // discard (bug 8 / GPT P2-1 -- hasDrawn used to
@@ -487,28 +492,7 @@ struct Game {
                 if (!hasDrawn) return false;
                 if (hc[kNorth] == 0 || drawable() <= 0) return false;
                 if (!s.riichi) return true;
-                Counts before = hc;
-                before[drawn.type]--;
-                Counts after = hc;
-                after[kNorth]--;
-                // Wait sets: with melds fixed, the standard-form
-                // waits (chiitoi / kokushi are impossible then);
-                // with no melds, the full-shanten waits, so a
-                // chiitoi / kokushi wait broken by removing the
-                // North is caught too.
-                const int meldSets = static_cast<int>(s.melds.size());
-                auto waitSet = [&](const Counts& shape) {
-                    std::vector<int> w;
-                    if (!s.melds.empty()) return shapeWaits(shape, meldSets);
-                    for (int t = 0; t < kTileTypes; ++t) {
-                        if (shape[t] >= 4) continue;
-                        Counts c = shape;
-                        c[t]++;
-                        if (shantenFast(c) == -1) w.push_back(t);
-                    }
-                    return w;
-                };
-                return waitSet(before) == waitSet(after);
+                return drawn.type == kNorth;
             }
             case ActType::Kyushu: {
                 if (!hasDrawn || s.liveDraws != 1 || callsMade != 0)

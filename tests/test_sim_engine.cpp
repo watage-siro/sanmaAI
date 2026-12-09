@@ -2093,6 +2093,12 @@ public:
     bool protectNorth = false;        // never discard North
     bool nukiPostRiichi = false;      // riichi + held North pair ->
                                       // nuki before anything else
+    int nukiPostRiichiMinNorth = 2;   // held Norths needed for the
+                                      // post-riichi nuki proposal
+    bool riichiHoldSingleNorth = false; // riichi only when the
+                                      // after hand holds exactly
+                                      // one North (2026-12-10
+                                      // drawn-only ruling test)
     bool ronOnNuki = false;           // ron-attempt nukied Norths
     int nukiAttemptsDrawnNorth = 0;   // post-riichi nuki proposals
     int nukiAttemptsOtherDraw = 0;    //   by drawn tile (group O)
@@ -2102,7 +2108,8 @@ public:
         if (v.riichi[v.self]) {
             if (v.hasDrawn) {
                 if (!v.drawnFromRinshan && nukiPostRiichi &&
-                    c[sanma::kNorth] >= 2 && v.drawable > 0) {
+                    c[sanma::kNorth] >= nukiPostRiichiMinNorth &&
+                    v.drawable > 0) {
                     if (v.drawn.type == sanma::kNorth)
                         ++nukiAttemptsDrawnNorth;
                     else
@@ -2149,6 +2156,9 @@ public:
                                       sanma::kNorth) == waits.end())
                             continue;
                     }
+                    if (riichiHoldSingleNorth &&
+                        after[sanma::kNorth] != 1)
+                        continue;
                     if (riichiPreferNorthPair && pass == 0 &&
                         after[sanma::kNorth] < 2)
                         continue;
@@ -2645,6 +2655,69 @@ static void testRiichiNukiWaitPreserved() {
     }
     check("O riichi-then-nuki on a drawn North accepted", foundAccept);
     check("O riichi-then-nuki breaking a North pair rejected",
+          foundReject);
+}
+
+// Developer ruling, 2026-12-10: under riichi ONLY the just-drawn
+// North may be nukied; a North held at declaration may not be
+// nukied on any other draw, regardless of wait preservation
+// (the former engine rule). The prober riichis only with a
+// single held North in the tenpai shape and proposes nuki on
+// every post-riichi draw that finds one; the log scan asserts
+// every accepted post-riichi nukidora was triggered by drawing
+// the North itself, and that other-draw proposals were made
+// (and none leaked through).
+static void testRiichiNukiDrawnOnly() {
+    bool foundAccept = false; // post-riichi nuki on a drawn North
+    bool foundReject = false; // held-single-North attempts, none in
+    for (uint64_t seed = 1; seed <= 6000 &&
+         !(foundAccept && foundReject);
+         ++seed) {
+        FlexPlayer flex;
+        flex.protectNorth = true;
+        flex.riichiHoldSingleNorth = true;
+        flex.nukiPostRiichi = true;
+        flex.nukiPostRiichiMinNorth = 1;
+        TsumogiriPlayer t1, t2;
+        const int rSeat = static_cast<int>(seed % 3);
+        std::array<Player*, 3> lu{};
+        int ti = 0;
+        for (int s = 0; s < 3; ++s)
+            lu[s] = (s == rSeat) ? static_cast<Player*>(&flex)
+                                 : static_cast<Player*>(ti++ == 0 ? &t1
+                                                                  : &t2);
+        std::ostringstream log;
+        EngineOptions opt;
+        opt.log = &log;
+        playHanchan(lu, seed * 104729 + 37, opt);
+        bool riichiSeen = false;
+        std::string lastDraw;
+        bool invariantOk = true;
+        bool acceptedHere = false;
+        for (const auto& e : parseLog(log.str())) {
+            const std::string ty = e.value("type", "");
+            const int actor = e.value("actor", -1);
+            if (ty == "start_kyoku") {
+                riichiSeen = false;
+                lastDraw.clear();
+            }
+            if (ty == "tsumo" && actor == rSeat)
+                lastDraw = e.value("pai", "");
+            if (ty == "reach" && actor == rSeat) riichiSeen = true;
+            if (ty == "nukidora" && actor == rSeat && riichiSeen) {
+                if (lastDraw == "N")
+                    acceptedHere = true;
+                else
+                    invariantOk = false;
+            }
+        }
+        if (acceptedHere) foundAccept = true;
+        if (invariantOk && flex.nukiAttemptsOtherDraw > 0)
+            foundReject = true;
+    }
+    check("O riichi nuki of the drawn North accepted (single held)",
+          foundAccept);
+    check("O riichi nuki of a held North on another draw rejected",
           foundReject);
 }
 
@@ -5493,6 +5566,7 @@ int main() {
     if (want("O")) {
         testNukiMenzenTsumo();
         testRiichiNukiWaitPreserved();
+        testRiichiNukiDrawnOnly();
     }
     if (want("P")) testNukiPolicyGuard();
     if (want("Q")) {
