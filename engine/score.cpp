@@ -188,6 +188,47 @@ Eval evaluate(const std::vector<Group>& sets, int pair, Wait wait,
     }
     add("yakuhai", yakuhai);
 
+    // Ikkitsuukan: the 123/456/789 sequences of one suit among the
+    // sets of THIS decomposition (a hand whose counts merely cover
+    // 1-9 without a straight decomposition does not score it --
+    // phase-2 audit, gap G1). Only pinzu/souzu bases are checked:
+    // sanma manzu has no 2m-8m, so no manzu sequence can exist.
+    for (int base : {9, 18}) {
+        bool ok = true;
+        for (int off : {0, 3, 6}) {
+            bool found = false;
+            for (const auto& g : sets)
+                if (g.sequence && g.tile == base + off) found = true;
+            if (!found) ok = false;
+        }
+        if (ok) add("ikkitsuukan", menzen ? 2 : 1);
+    }
+
+    // Shousangen: exactly two dragon triplets/quads plus the dragon
+    // pair (the two triplets also score yakuhai above). Three
+    // dragon triplets are daisangen, a yakuman pattern handled by
+    // checkPatterns before this evaluation is ever consulted.
+    {
+        int dragonTrips = 0;
+        for (const auto& g : sets)
+            if (!g.sequence && isDragon(g.tile)) dragonTrips++;
+        if (dragonTrips == 2 && isDragon(pair)) add("shousangen", 2);
+    }
+
+    // Sanshoku doukou: triplets/quads of one rank in all three
+    // suits. Sanma manzu exists only at ranks 1 and 9, so those
+    // are the only ranks that can complete the pattern.
+    for (int r : {0, 8}) {
+        bool ok = true;
+        for (int t : {r, 9 + r, 18 + r}) {
+            bool found = false;
+            for (const auto& g : sets)
+                if (!g.sequence && g.tile == t) found = true;
+            if (!found) ok = false;
+        }
+        if (ok) add("sanshoku doukou", 2);
+    }
+
     if (allTrip) add("toitoi", 2);
     // Closed triplets: the caller marks the ron winning triplet open,
     // so sanankou/suuankou counting and triplet fu both follow the
@@ -320,6 +361,14 @@ int countDora(const Counts& full, const std::vector<Meld>& melds,
             n += full[d];
             for (const auto& m : melds)
                 for (int t : m.tiles) if (t == d) ++n;
+            // Nukied Norths are not part of the hand, but Majsoul
+            // also scans them for indicator dora: when an indicator
+            // points at North (a West indicator), each nukied North
+            // is one more dora, ON TOP of the flat +1 nukidora per
+            // North in ScoreContext::nukidora (phase-2 audit, gap
+            // G4; applies to ura indicators under the same riichi
+            // gate as ordinary ura dora below).
+            if (d == kNorth) n += ctx.nukidora;
         }
         return n;
     };

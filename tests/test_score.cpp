@@ -624,6 +624,153 @@ int main() {
               "got " + std::to_string(fu));
     }
 
+    // --- Ikkitsuukan (phase-2 audit gap G1) ---
+    { // closed pinzu ittsu: 123p 456p 789p 234s + 55s, tanki ron.
+      // Ittsu only: 2 han; fu 20 + tanki 2 + menzen ron 10 = 32 -> 40.
+        auto ctx = baseCtx(S, E);
+        auto r = run({"1p","2p","3p","4p","5p","6p","7p","8p","9p",
+                      "2s","3s","4s","5s"}, {}, "5s", ctx);
+        expect("ittsu closed 2han40fu", r, 2, 40, 2600);
+        check("ittsu closed yaku", yakuHan(r, "ikkitsuukan") == 2);
+    }
+    { // open ittsu: pon 5s + 123p 456p 789p + 55s pair, tanki ron.
+      // Ittsu open = 1 han; fu 20 + open trip 2 + tanki 2 = 24 -> 30.
+        auto ctx = baseCtx(S, E);
+        std::vector<Meld> melds = {{MeldKind::Pon, {22, 22, 22}}};
+        auto r = run({"1p","2p","3p","4p","5p","6p","7p","8p","9p",
+                      "5s"}, melds, "5s", ctx);
+        expect("ittsu open 1han30fu", r, 1, 30, 1000);
+        check("ittsu open yaku", yakuHan(r, "ikkitsuukan") == 1);
+    }
+    { // Counterexample (audit 51edce21829cfbb2 @782 shape class):
+      // chinitsu whose counts cover 1p-9p but whose decompositions
+      // (123p 234p 567p 789p + 11p) never assemble 123/456/789:
+      // NO ittsu despite the tile counts. Best interpretation is
+      // pinfu (ron 1p completes 123p ryanmen) + chinitsu = 7 han
+      // 30 fu; a tile-count ittsu would wrongly make it 9 han.
+        auto ctx = baseCtx(S, E);
+        auto r = run({"1p","1p","2p","2p","3p","3p","4p","5p","6p",
+                      "7p","7p","8p","9p"}, {}, "1p", ctx);
+        expect("chinitsu no-ittsu 7han30fu", r, 7, 30, 12000);
+        check("chinitsu no-ittsu yaku absent",
+              yakuHan(r, "ikkitsuukan") == 0 &&
+              yakuHan(r, "chinitsu") == 6 &&
+              yakuHan(r, "pinfu") == 1);
+    }
+
+    // --- Shousangen (audit gap G2; 683af4f95e793878 @346 shape) ---
+    { // open: pon chun + pon hatsu + 234p 678p + haku pair, tanki.
+      // Shousangen 2 + yakuhai 2 + honitsu (open) 2 = 6 han; fu
+      // 20 + 4 + 4 + dragon pair 2 + tanki 2 = 32 -> 40; haneman.
+        auto ctx = baseCtx(S, E);
+        std::vector<Meld> melds = {{MeldKind::Pon, {33, 33, 33}},
+                                   {MeldKind::Pon, {32, 32, 32}}};
+        auto r = run({"2p","3p","4p","6p","7p","8p","P"}, melds, "P",
+                     ctx);
+        expect("shousangen open 6han40fu", r, 6, 40, 12000);
+        check("shousangen open yaku",
+              yakuHan(r, "shousangen") == 2 &&
+              yakuHan(r, "yakuhai") == 2);
+    }
+    { // closed: CCC FFF 234p 678p + PP, tanki ron.
+      // Shousangen 2 + yakuhai 2 + honitsu (closed) 3 = 7 han;
+      // fu 20 + 8 + 8 + pair 2 + tanki 2 + menzen 10 = 50; haneman.
+        auto ctx = baseCtx(S, E);
+        auto r = run({"C","C","C","F","F","F","2p","3p","4p","6p",
+                      "7p","8p","P"}, {}, "P", ctx);
+        expect("shousangen closed 7han50fu", r, 7, 50, 12000);
+        check("shousangen closed yaku",
+              yakuHan(r, "shousangen") == 2 &&
+              yakuHan(r, "yakuhai") == 2);
+    }
+    { // negative: two dragon triplets but a non-dragon pair.
+      // Yakuhai 2 + honitsu (closed) 3 = 5 han, NO shousangen;
+      // fu 20 + 8 + 8 + tanki 2 + menzen 10 = 48 -> 50; mangan.
+        auto ctx = baseCtx(S, E);
+        auto r = run({"C","C","C","F","F","F","2p","3p","4p","6p",
+                      "7p","8p","5p"}, {}, "5p", ctx);
+        expect("two dragon trips no shousangen 5han50fu", r, 5, 50,
+               8000);
+        check("shousangen absent without dragon pair",
+              yakuHan(r, "shousangen") == 0 &&
+              yakuHan(r, "yakuhai") == 2);
+    }
+
+    // --- Sanshoku doukou (audit gap G3) ---
+    { // rank 1, closed: 111m 111p 111s 234s + 55s, tanki ron.
+      // Doukou 2 + sanankou 2 = 4 han; fu 20 + 8*3 + tanki 2 +
+      // menzen 10 = 56 -> 60; 4han60fu = mangan.
+        auto ctx = baseCtx(S, E);
+        auto r = run({"1m","1m","1m","1p","1p","1p","1s","1s","1s",
+                      "2s","3s","4s","5s"}, {}, "5s", ctx);
+        expect("sanshoku doukou rank1 4han60fu", r, 4, 60, 8000);
+        check("sanshoku doukou rank1 yaku",
+              yakuHan(r, "sanshoku doukou") == 2);
+    }
+    { // rank 9, open: pon 9m + pon 9p + 999s 234s + 55s, shanpon.
+      // Doukou 2 han; fu 20 + 4 + 4 + 8 = 36 -> 40.
+        auto ctx = baseCtx(S, E);
+        std::vector<Meld> melds = {{MeldKind::Pon, {8, 8, 8}},
+                                   {MeldKind::Pon, {17, 17, 17}}};
+        auto r = run({"9s","9s","2s","3s","4s","5s","5s"}, melds,
+                     "9s", ctx);
+        expect("sanshoku doukou rank9 2han40fu", r, 2, 40, 2600);
+        check("sanshoku doukou rank9 yaku",
+              yakuHan(r, "sanshoku doukou") == 2);
+    }
+
+    // --- Nukied Norths stack as indicator dora (audit gap G4) ---
+    { // West indicator -> North is dora; 2 nukied Norths stack on
+      // top of the flat nukidora bonus. Riichi+pinfu 2 han + dora
+      // 2 (stacking) + nukidora 2 = 6 han haneman.
+        auto ctx = baseCtx(S, E); ctx.riichi = 1;
+        ctx.doraIndicators = {29}; // W
+        ctx.nukidora = 2;
+        auto r = run(pinfuHand, {}, "8s", ctx);
+        expect("nuki dora stacking 6han30fu", r, 6, 30, 12000);
+        check("nuki dora stacking counts",
+              r.dora == 2 && r.nukidora == 2);
+    }
+    { // Stacking via an ura indicator (riichi ron): ura W -> each
+      // nukied North is one more dora. 2 + 1 + 1 = 4 han 30 fu.
+        auto ctx = baseCtx(S, E); ctx.riichi = 1;
+        ctx.uraIndicators = {29}; // W
+        ctx.nukidora = 1;
+        auto r = run(pinfuHand, {}, "8s", ctx);
+        expect("nuki ura dora stacking 4han30fu", r, 4, 30, 7700);
+        check("nuki ura dora stacking counts",
+              r.dora == 1 && r.nukidora == 1);
+    }
+    { // Kazoe boundary (audit 100bb68995669c99 @776 shape class):
+      // riichi+pinfu+tsumo 3 han; dora: 9s x2 (ind 8s) + stacking
+      // 3 (ind W x nukidora 3); reds 2; nukidora 3 -> han 13,
+      // kazoe yakuman, child tsumo 8000/16000.
+        auto ctx = baseCtx(S, E); ctx.riichi = 1; ctx.tsumo = true;
+        ctx.doraIndicators = {29, 25}; // W, 8s
+        ctx.nukidora = 3;
+        ctx.redFives = 2;
+        auto r = run(pinfuHand, {}, "8s", ctx);
+        check("nuki stacking kazoe yakuman",
+              r.win && r.yakuman == 1 && r.han == 13 &&
+              r.totalPoints == 24000 && r.tsumoFromDealer == 16000 &&
+              r.tsumoFromNonDealer == 8000,
+              "got win=" + std::to_string(r.win) + " han=" +
+              std::to_string(r.han) + " yakuman=" +
+              std::to_string(r.yakuman) + " total=" +
+              std::to_string(r.totalPoints));
+        check("nuki stacking kazoe dora", r.dora == 5);
+    }
+    { // Negative: East indicator -> dora is South; no stacking.
+      // Riichi+pinfu 2 + nukidora 2 = 4 han, dora 0.
+        auto ctx = baseCtx(S, E); ctx.riichi = 1;
+        ctx.doraIndicators = {27}; // E
+        ctx.nukidora = 2;
+        auto r = run(pinfuHand, {}, "8s", ctx);
+        expect("nuki no stacking on E indicator 4han30fu", r, 4, 30,
+               7700);
+        check("nuki no stacking dora 0", r.dora == 0);
+    }
+
     std::cout << (g_fail == 0 ? "ALL PASS" : "FAILURES PRESENT") << ": "
               << g_pass << " passed, " << g_fail << " failed\n";
     return g_fail == 0 ? 0 : 1;

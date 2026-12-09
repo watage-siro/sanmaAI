@@ -106,3 +106,37 @@ must PASS bitwise before and after.
 - fuzz (sim_fuzz): 130 hanchan, 1,004 kyoku, violations=0,
   fallbacks=0.
 - Clean -Wall build of all targets (incl. tools): 0 warnings.
+
+## Addendum (2026-12-09): reference re-captured after the score.cpp correctness fix
+
+The score.cpp fix for the phase-2 audit gaps (ikkitsuukan,
+shousangen, sanshoku doukou, nukied-North indicator-dora
+stacking) intentionally changes evaluator outputs, so the
+pre-fix reference no longer applies. Before re-capture, every
+differing position was enumerated and attributed by ablation
+(per-position checks against 14 evcorpus variants, each with a
+subset of the four gap fixes reverted; a position restored to
+bitwise PASS by reverting subset S and by no proper subset of
+S is explained by exactly S):
+
+- 126 / 380 positions bitwise identical to the pre-fix
+  reference.
+- 254 differ, by minimal sufficient revert set: G1 ittsu
+  alone 226; G1+G3 9; G1+G2 6; G4 nuki stacking alone 4;
+  G2 shousangen alone 3; G3 doukou alone 2; G1+G4 2;
+  G1+G2+G3 2. UNEXPLAINED: 0. (Per-position classes:
+  ~/workspace/sanma-ai-fixes/evcorpus-diff-classes.json and
+  the ablate-*-results.txt files beside it.)
+
+The reference was then re-captured from the same source logs
+(redesign screening, measure 777002, chunks 0-5) with the
+original sampling parameters (--sim-max 300 --live-max 16
+--mid-max 40 --wide-max 6): the replay pool reproduced
+exactly (17,292 decisions; classes <=2: 13,273 / 3: 2,768 /
+>=4: 1,251) and the new file's input blocks (POS/HAND/VIS/
+CTX/OD) are byte-identical to the old corpus for all 380
+positions -- same corpus, new expected outputs. Post-fix
+check against the new reference: see the batch status entry
+in docs/status-2026-12-07.md. The pre-fix reference is kept
+at ~/workspace/sanma-ai-fixes/evcorpus-reference-prefix.txt
+for auditability.
