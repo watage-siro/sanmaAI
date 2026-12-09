@@ -558,3 +558,28 @@ an effect of these fixes. The committed artifacts keep
 their closure-1 bytes; item 3's section was added by
 scoring the frozen committed table (`--extend-results`),
 not by a refit.
+
+Closure-3 (test adequacy only; Codex reverify3's single
+must-fix, also GPT reaudit2's non-blocking note): the two
+opposite-unit sentinel selftests previously re-derived the
+B selection inline before building the emit stash, so they
+would still have passed had the production selection
+regressed to the fitted unit. The selection is now a single
+shared function, `select_bb_emit()`, called verbatim by
+`compute_results` and by both sentinel cases. Mutation
+evidence: reverting `select_bb_emit` to the pre-closure-2
+fitted-unit behavior makes BOTH sentinel cases fail (each
+mutation run aborted with AssertionError at the header
+B-unit assertion; the case order was swapped for the
+second run so each case was exercised first), and
+restoring the selector returns the selftest to 11/11
+groups. Also folded in from GPT reaudit2: `extend_results`
+skips a stale `payment_validation` block when inserting
+the fresh evaluation after `payment`, and
+`payment_validation`'s scope string takes the validation
+game count from its input instead of a hard-coded 7 (the
+committed JSON keeps its current scope text, correct for
+the present corpus; the fix governs future runs). No
+shipped artifact changed: `defense_params.h`,
+`defense_model_fixtures.h`, and the results JSON are
+byte-identical to closure-2.
