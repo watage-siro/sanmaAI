@@ -1,0 +1,189 @@
+// Production bot batch-path tests for the defense D1 phase-1
+// tracker (Codex verify must-fix 1): the bot's OWN event loop --
+// Bot::apply + Bot::trackEvent + Bot::respond from bot/main.cpp,
+// included below with its main() renamed out of the way -- is
+// driven with one fixed mjai stream, split into batches at the
+// boundaries the verify flagged:
+//
+//   * after a dahai,
+//   * after reach_accepted (and after the following dora event),
+//   * between the two hora records of a double ron.
+//
+// The tracked public state (PublicInfo) must be a pure function
+// of the event PREFIX: identical at every batch boundary of
+// every split, identical to the one-event-per-batch reference,
+// and identical for the unsplit stream. The earlier replay
+// adapters (oracle / sim fixtures) bypass Bot::trackEvent, so
+// the production forwarding itself was untested until now.
+
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#define main sanma_bot_production_main
+#include "../bot/main.cpp"
+#undef main
+
+static int g_pass = 0, g_fail = 0;
+static void check(const char* name, bool ok) {
+    if (ok) {
+        ++g_pass;
+        std::printf("PASS %s\n", name);
+    } else {
+        ++g_fail;
+        std::printf("FAIL %s\n", name);
+    }
+}
+
+// One batch through the bot exactly as main() processes one
+// input line: apply + track every event, then respond once.
+static void processBatch(Bot& bot, const json& batch) {
+    if (batch.is_array()) {
+        for (const auto& ev : batch) {
+            bot.apply(ev);
+            bot.trackEvent(ev);
+        }
+    }
+    (void)bot.respond(batch);
+}
+
+static json makeBatch(const std::vector<json>& events, size_t from,
+                      size_t to) {
+    json batch = json::array();
+    for (size_t i = from; i < to; ++i) batch.push_back(events[i]);
+    return batch;
+}
+
+// The fixed stream (bot = seat 0, observing):
+//   seat 1 declares riichi (declaration discard E), accepted;
+//   a dora event follows the acceptance; seat 2 sheds 5p, which
+//   seat 1 lets pass; seat 1 sheds 2s; seat 2 sheds 8s and BOTH
+//   seat 1 and the bot ron it (double ron).
+static std::vector<json> makeStream() {
+    json hidden = json::array();
+    for (int i = 0; i < 13; ++i) hidden.push_back("?");
+    json tehai0 = {"1p", "2p", "3p", "4p", "6p", "7p", "8p",
+                   "9p", "2s", "3s", "4s", "6s", "8s"};
+    std::vector<json> ev;
+    ev.push_back({{"type", "start_game"}, {"id", 0}});
+    ev.push_back({{"type", "start_kyoku"},
+                  {"bakaze", "E"},
+                  {"kyoku", 1},
+                  {"honba", 0},
+                  {"kyotaku", 0},
+                  {"oya", 1},
+                  {"scores", {35000, 35000, 35000}},
+                  {"dora_marker", "9p"},
+                  {"tehai", {tehai0, hidden, hidden}}});
+    ev.push_back({{"type", "tsumo"}, {"actor", 1}, {"pai", "?"}});
+    ev.push_back({{"type", "reach"}, {"actor", 1}});
+    ev.push_back({{"type", "dahai"},
+                  {"actor", 1},
+                  {"pai", "E"},
+                  {"tsumogiri", false}}); // 4: declaration discard
+    ev.push_back({{"type", "reach_accepted"}, {"actor", 1}}); // 5
+    ev.push_back({{"type", "dora"}, {"pai", "3s"}});          // 6
+    ev.push_back({{"type", "tsumo"}, {"actor", 2}, {"pai", "?"}});
+    ev.push_back({{"type", "dahai"},
+                  {"actor", 2},
+                  {"pai", "5p"},
+                  {"tsumogiri", true}}); // 8: pass window for seat 1
+    ev.push_back({{"type", "tsumo"}, {"actor", 1}, {"pai", "?"}});
+    ev.push_back({{"type", "dahai"},
+                  {"actor", 1},
+                  {"pai", "2s"},
+                  {"tsumogiri", true}});
+    ev.push_back({{"type", "tsumo"}, {"actor", 2}, {"pai", "?"}});
+    ev.push_back({{"type", "dahai"},
+                  {"actor", 2},
+                  {"pai", "8s"},
+                  {"tsumogiri", true}}); // 12: ronned discard
+    ev.push_back({{"type", "hora"},
+                  {"actor", 1},
+                  {"target", 2},
+                  {"pai", "8s"}}); // 13: first ron record
+    ev.push_back({{"type", "hora"},
+                  {"actor", 0},
+                  {"target", 2},
+                  {"pai", "8s"}}); // 14: second ron record
+    ev.push_back({{"type", "end_kyoku"}});
+    return ev;
+}
+
+int main() {
+    const std::vector<json> events = makeStream();
+    const size_t n = events.size(); // 16
+
+    // Reference: one event per batch; ref[k] = tracked state
+    // after the first k events.
+    std::vector<PublicInfo> ref(n + 1);
+    {
+        Bot bot;
+        bot.useEv = false; // heuristic replies; tracker is mode-blind
+        ref[0] = bot.pub.info();
+        for (size_t i = 0; i < n; ++i) {
+            processBatch(bot, makeBatch(events, i, i + 1));
+            ref[i + 1] = bot.pub.info();
+        }
+    }
+
+    // Semantic expectations on the reference trajectory.
+    const PublicInfo& fin = ref[n];
+    check("bot-batch: declaration paired (tile E, ordinal 1)",
+          fin.seats[1].riichiDeclared &&
+              fin.seats[1].riichiDeclTile == 27 &&
+              fin.seats[1].riichiDeclOrdinal == 1);
+    check("bot-batch: riichi accepted", fin.seats[1].riichi);
+    check("bot-batch: pass not published while window open",
+          !ref[9].seats[1].passedAfterRiichi[13]);
+    check("bot-batch: 5p pass published at window close",
+          ref[10].seats[1].passedAfterRiichi[13] &&
+              fin.seats[1].passedAfterRiichi[13]);
+    check("bot-batch: no pass at first hora of the double ron",
+          !ref[14].seats[1].passedAfterRiichi[25]);
+    check("bot-batch: no pass after second hora either",
+          !ref[15].seats[1].passedAfterRiichi[25] &&
+              !fin.seats[1].passedAfterRiichi[25]);
+    check("bot-batch: discard histories complete",
+          fin.seats[1].dahaiCount == 2 &&
+              fin.seats[1].discardCounts[27] == 1 &&
+              fin.seats[1].discardCounts[19] == 1 &&
+              fin.seats[2].dahaiCount == 2 &&
+              fin.seats[2].discardCounts[13] == 1 &&
+              fin.seats[2].discardCounts[25] == 1);
+    check("bot-batch: bot seat untouched",
+          fin.seats[0] == SeatPublicInfo{});
+
+    // Split configurations: batch sizes; every boundary snapshot
+    // must equal the reference state at the same event count.
+    struct Split {
+        const char* name;
+        std::vector<size_t> sizes;
+    };
+    const std::vector<Split> splits = {
+        {"unsplit", {16}},
+        {"split after dahai (declaration)", {5, 11}},
+        {"split after reach_accepted", {6, 10}},
+        {"split after dora", {7, 9}},
+        {"split after dahai (pass window)", {9, 7}},
+        {"split between the two hora records", {14, 2}},
+        {"all flagged boundaries at once", {5, 1, 1, 2, 5, 2}},
+    };
+    for (const auto& sp : splits) {
+        Bot bot;
+        bot.useEv = false;
+        size_t at = 0;
+        bool ok = true;
+        for (size_t sz : sp.sizes) {
+            processBatch(bot, makeBatch(events, at, at + sz));
+            at += sz;
+            if (bot.pub.info() != ref[at]) ok = false;
+        }
+        if (at != n || bot.pub.info() != fin) ok = false;
+        check(sp.name, ok);
+    }
+
+    std::printf("test_bot_tracker: %d passed, %d failed\n", g_pass,
+                g_fail);
+    return g_fail ? 1 : 0;
+}

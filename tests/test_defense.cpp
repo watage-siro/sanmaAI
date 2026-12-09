@@ -14,6 +14,9 @@
 //     separate event; reach_accepted / dora never close a window;
 //     a pass is never published between the two hora records of a
 //     double ron.
+//   * kan windows are deferred in phase 1: a kakan tile an
+//     eligible riichi seat lets go by is NOT a recorded pass
+//     (the conservative subset must never over-claim safety).
 
 #include <cstdio>
 #include <string>
@@ -236,10 +239,46 @@ static void testPassRecording() {
           rs.info() == PublicInfo{} && !rs.windowOpen());
 }
 
+// Kakan exclusion (Codex verify must-fix 1): with an eligible
+// riichi seat present, a kakan window must NOT record a pass for
+// the exposed tile. Kan ron windows are deferred in phase 1, so
+// the tile a riichi seat lets go by on a kakan never enters its
+// passed set -- while ordinary dahai passes keep recording.
+static void testKakanExclusion() {
+    PublicTracker tr;
+    // Seat 1 pons seat 2's 5p, so it holds a pon it can convert.
+    tr.onDahai(2, 13);
+    tr.onCall(1, true);
+    // Seat 0 declares and is accepted.
+    tr.onReach(0);
+    tr.onDahai(0, 27);
+    tr.onReachAccepted(0);
+    // Seat 1 draws and declares kakan on 5p (the tracker's kakan
+    // path is onCall(actor, false), as the bot forwards it). Seat
+    // 0, in accepted riichi, does not ron the exposed tile.
+    tr.onTsumo(1);
+    tr.onCall(1, false);
+    check("kakan: exposed tile not recorded as a pass",
+          !tr.info().seats[0].passedAfterRiichi[13]);
+    check("kakan: exposed tile not exactly safe vs riichi seat",
+          !exactlySafeAgainst(tr.info().seats[0], 13));
+    check("kakan: meld count unchanged (pon converted, none added)",
+          tr.info().seats[1].meldCount == 1);
+    // Control: an ordinary dahai pass still records afterwards.
+    tr.onTsumo(2);
+    tr.onDahai(2, 18);
+    tr.onTsumo(0);
+    check("kakan: later dahai pass still recorded",
+          tr.info().seats[0].passedAfterRiichi[18]);
+    check("kakan: control tile exactly safe via pass set",
+          exactlySafeAgainst(tr.info().seats[0], 18));
+}
+
 int main() {
     testExactSafety();
     testTrackerBasics();
     testPassRecording();
+    testKakanExclusion();
     std::printf("test_defense: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

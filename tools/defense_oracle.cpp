@@ -110,6 +110,15 @@ struct Oracle {
         if (t == "dahai") {
             if (wOpen) ++anomalies; // previous window never resolved
             const int tile = tileIndex(e.value("pai", ""));
+            if (tile < 0) {
+                // Invalid or missing pai: never index the state
+                // with it. The tracker ignores such an event
+                // (PublicTracker::onDahai validates its input),
+                // so mirror that: count a stream anomaly and
+                // leave the recomputed state untouched.
+                ++anomalies;
+                return;
+            }
             SeatPublicInfo& s = info.seats[actor];
             s.discardCounts[tile]++;
             s.dahaiCount++;

@@ -3797,6 +3797,150 @@ static void testPublicInfoParity() {
           std::to_string(snapsChecked));
 }
 
+// X (cont.): a riichi DECLARATION discard that actually gets
+// ronned by a seat already in accepted riichi (Codex verify
+// must-fix 1). The parity fixture above never required such a
+// window to occur. Here a seed search over heuristic hanchan
+// finds one, and the fixture asserts on the produced stream:
+//   * event order: the declarer's reach_accepted is logged
+//     BEFORE the ron that resolves the declaration window (the
+//     sim emits acceptance ahead of ron resolution, Codex D);
+//   * pass suppression: the already-riichi ronner is NOT
+//     credited a pass for the ronned declaration tile -- not at
+//     the hora prefix, not at kyoku end -- while an ordinary
+//     passed discard in the same kyoku IS credited (control).
+static void testDeclarationDiscardRon() {
+    auto transparent = [](const std::string& t) {
+        return t == "reach" || t == "reach_accepted" || t == "dora";
+    };
+    bool found = false;
+    std::string detail;
+    for (uint64_t seed = 1; seed <= 2000 && !found; ++seed) {
+        CountingLog log;
+        HeuristicPlayer h0, h1, h2;
+        std::array<Player*, 3> lineup{&h0, &h1, &h2};
+        EngineOptions opt;
+        opt.log = &log;
+        playHanchan(lineup, seed * 7919 + 101, opt);
+        const std::vector<json> events = parseLog(log.text);
+        // Segment into kyokus.
+        for (size_t start = 0; start < events.size() && !found;) {
+            if (events[start].value("type", "") != "start_kyoku") {
+                ++start;
+                continue;
+            }
+            size_t end = start;
+            std::vector<json> kev;
+            while (end < events.size()) {
+                kev.push_back(events[end]);
+                ++end;
+                if (kev.back().value("type", "") == "end_kyoku")
+                    break;
+            }
+            start = end;
+            // Scan the kyoku for the pattern.
+            int acceptedIdx[3] = {-1, -1, -1};
+            bool reachPending[3] = {};
+            int controlTile = -1, controlSeat = -1;
+            for (int i = 0; i < static_cast<int>(kev.size()) && !found;
+                 ++i) {
+                const json& e = kev[i];
+                const std::string t = e.value("type", "");
+                const int actor = e.value("actor", -1);
+                if (actor < 0 || actor >= 3) continue;
+                if (t == "reach") {
+                    reachPending[actor] = true;
+                } else if (t == "reach_accepted") {
+                    acceptedIdx[actor] = i;
+                } else if (t == "dahai") {
+                    const int tile =
+                        sanma::tileIndex(e.value("pai", ""));
+                    const bool decl = reachPending[actor];
+                    reachPending[actor] = false;
+                    // First decisive (non-transparent) event after i.
+                    int j = i + 1;
+                    while (j < static_cast<int>(kev.size()) &&
+                           transparent(kev[j].value("type", "")))
+                        ++j;
+                    const bool ronned =
+                        j < static_cast<int>(kev.size()) &&
+                        kev[j].value("type", "") == "hora" &&
+                        kev[j].value("target", -1) == actor;
+                    if (decl && ronned) {
+                        // A ronner already in accepted riichi?
+                        int ronner = -1;
+                        for (int k = j;
+                             k < static_cast<int>(kev.size()) &&
+                             kev[k].value("type", "") == "hora" &&
+                             kev[k].value("target", -1) == actor;
+                             ++k) {
+                            const int a = kev[k].value("actor", -1);
+                            if (a >= 0 && a != actor &&
+                                acceptedIdx[a] >= 0 &&
+                                acceptedIdx[a] < i)
+                                ronner = a;
+                        }
+                        if (ronner < 0) continue;
+                        // The declarer's own acceptance index.
+                        int accS = -1;
+                        for (int k = i + 1; k < j; ++k)
+                            if (kev[k].value("type", "") ==
+                                    "reach_accepted" &&
+                                kev[k].value("actor", -1) == actor)
+                                accS = k;
+                        found = true;
+                        detail = "seed " + std::to_string(seed);
+                        check("X declaration-discard ron: acceptance "
+                              "logged before ron resolution",
+                              accS > i && accS < j, detail);
+                        sanma::PublicTracker tr;
+                        for (int k = 0; k <= j; ++k)
+                            feedTrackerEvent(tr, kev[k]);
+                        check("X declaration-discard ron: no pass at "
+                              "the hora prefix",
+                              !tr.info()
+                                   .seats[ronner]
+                                   .passedAfterRiichi[tile],
+                              detail);
+                        for (size_t k = static_cast<size_t>(j) + 1;
+                             k < kev.size(); ++k)
+                            feedTrackerEvent(tr, kev[k]);
+                        check("X declaration-discard ron: no pass at "
+                              "kyoku end",
+                              !tr.info()
+                                   .seats[ronner]
+                                   .passedAfterRiichi[tile],
+                              detail);
+                        check("X declaration-discard ron: declarer "
+                              "metadata frozen",
+                              tr.info().seats[actor].riichi &&
+                                  tr.info().seats[actor].riichiDeclTile ==
+                                      tile,
+                              detail);
+                        if (controlTile >= 0)
+                            check("X declaration-discard ron: control "
+                                  "pass credited in same kyoku",
+                                  tr.info()
+                                      .seats[controlSeat]
+                                      .passedAfterRiichi[controlTile],
+                                  detail);
+                    } else if (!ronned && controlTile < 0) {
+                        // An ordinary passed discard observed by an
+                        // already-riichi seat: the control case.
+                        for (int a = 0; a < 3; ++a)
+                            if (a != actor && acceptedIdx[a] >= 0 &&
+                                acceptedIdx[a] < i) {
+                                controlTile = tile;
+                                controlSeat = a;
+                            }
+                    }
+                }
+            }
+        }
+    }
+    check("X declaration-discard ron fixture found", found, detail);
+}
+
 static void testPassFuritenYakuless() {
     g_replayTrackFuriten = true;
     ShanponProbe probe;
@@ -5106,7 +5250,10 @@ int main() {
     }
     if (want("V")) testSituationalRon();
     if (want("W")) testKokushiScreenAndKyushu();
-    if (want("X")) testPublicInfoParity();
+    if (want("X")) {
+        testPublicInfoParity();
+        testDeclarationDiscardRon();
+    }
     std::printf("test_sim_engine: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }
