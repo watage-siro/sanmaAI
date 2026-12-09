@@ -1041,6 +1041,102 @@
   "pool_games": 24,
   "n_positive_pairs": 2989
  },
+ "payment_validation": {
+  "scope": "ranked validation split (7 games); frozen table and rho, no refitting or tuning",
+  "pairs_base": {
+   "overall": {
+    "n": 758,
+    "pred_mean": 8917.261624740304,
+    "realized_mean": 8836.807387862797,
+    "mae": 2890.2621359417694
+   },
+   "cells": {
+    "0,0": {
+     "n": 46,
+     "pred_mean": 7907.179999857488,
+     "realized_mean": 7069.565217391304,
+     "mae": 2411.640685980324
+    },
+    "0,1": {
+     "n": 127,
+     "pred_mean": 7434.981585951743,
+     "realized_mean": 5645.669291338582,
+     "mae": 3647.673126808743
+    },
+    "0,2": {
+     "n": 241,
+     "pred_mean": 7479.338448072617,
+     "realized_mean": 8397.510373443984,
+     "mae": 2552.6972937062546
+    },
+    "1,0": {
+     "n": 32,
+     "pred_mean": 10986.130970464035,
+     "realized_mean": 12003.125,
+     "mae": 2865.4427004219806
+    },
+    "1,1": {
+     "n": 85,
+     "pred_mean": 8942.022240123488,
+     "realized_mean": 7540.0,
+     "mae": 3604.311900268711
+    },
+    "1,2": {
+     "n": 227,
+     "pred_mean": 11176.928293801395,
+     "realized_mean": 11485.903083700441,
+     "mae": 2658.0088751739277
+    }
+   }
+  },
+  "actual_rons": {
+   "overall": {
+    "n": 37,
+    "pred_mean": 9852.058860435962,
+    "realized_mean": 7586.486486486487,
+    "mae": 3620.038761378736
+   },
+   "cells": {
+    "0,0": {
+     "n": 3,
+     "pred_mean": 8056.5368776254045,
+     "realized_mean": 3933.3333333333335,
+     "mae": 4129.956736986246
+    },
+    "0,1": {
+     "n": 10,
+     "pred_mean": 7708.795034215576,
+     "realized_mean": 7090.0,
+     "mae": 2754.48198631377
+    },
+    "0,2": {
+     "n": 10,
+     "pred_mean": 9592.318867241143,
+     "realized_mean": 8100.0,
+     "mae": 2503.391320344685
+    },
+    "1,0": {
+     "n": 0,
+     "pred_mean": null,
+     "realized_mean": null,
+     "mae": null
+    },
+    "1,1": {
+     "n": 6,
+     "pred_mean": 9008.688906790163,
+     "realized_mean": 6283.333333333333,
+     "mae": 4497.340746707832
+    },
+    "1,2": {
+     "n": 8,
+     "pred_mean": 14161.661843493288,
+     "realized_mean": 9912.5,
+     "mae": 5248.598301652873
+    }
+   },
+   "n_unmatched": 1
+  }
+ },
  "fitted_weights": {
   "pool": "ranked26",
   "pi_unit": "slots",

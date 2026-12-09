@@ -77,6 +77,7 @@ from scipy.optimize import minimize
 
 _POSARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
 SELFTEST = "--selftest" in sys.argv
+EXTEND = "--extend-results" in sys.argv
 LABELS_DIR = _POSARGS[0] if len(_POSARGS) > 0 else os.path.expanduser(
     "~/workspace/defense-labels-out-v3")
 LOGS_DIR = _POSARGS[1] if len(_POSARGS) > 1 else os.path.expanduser(
@@ -101,6 +102,19 @@ ALLOWED_TAG_SPLIT = {
 # Meld kinds that make a hand open. Kakan is a converted pon, so
 # a meld list containing it is open; ankan is not in this set.
 OPEN_MELD_KINDS = {"pon", "chi", "daiminkan", "kakan"}
+
+# Every meld kind the pipeline recognizes (closure-2, GPT
+# reaudit item 6): an unrecognized kind would silently count
+# toward opp_melds while never opening the hand in opp_is_open,
+# so loading fails closed on anything outside this set.
+MELD_KINDS = {"pon", "chi", "ankan", "daiminkan", "kakan"}
+
+
+def validate_meld_kinds(melds, where):
+    for m in melds:
+        if m["kind"] not in MELD_KINDS:
+            raise ValueError(
+                f"unknown meld kind {m['kind']!r} at {where}")
 
 
 def tile_index(name):
@@ -213,6 +227,7 @@ def load_pairs(labels_dir):
         for r in rows:
             t = r["tile_type"]
             for opp in r["opponents"]:
+                validate_meld_kinds(opp["melds"], key)
                 recon_total += 1
                 if 4 - pub[t] - self_counts[t] != opp["unseen"]:
                     recon_bad += 1
@@ -726,6 +741,97 @@ def fit_payment(pool_pairs, rho, k=10.0):
     return table, counts, glob, parent
 
 
+def payment_validation(valid_pairs, table, rho, logs_dir):
+    """Closure-2 (GPT reaudit 7.3): score the FROZEN payment
+    table on the ranked validation games. Nothing is refitted
+    or tuned here; `table` and `rho` are taken as given (in the
+    --extend-results path they come from the committed results
+    JSON, byte for byte the shipped model).
+
+    (a) Positive legal-ron pairs: predicted BASE -- the table's
+        riichi rows divided back by rho, because the uplift is
+        not part of the base estimand -- vs the label base
+        (ron_points - honba_rate * honba). The realized side is
+        honba-stripped; the predicted side carries no honba.
+    (b) Actual rons: predicted payment WITH the ura uplift
+        (the table as shipped) plus the honba charge at the
+        log's own rate, vs the discarder's realized payment
+        from the log's hora deltas. The discarder's delta
+        excludes kyotaku (the discarder never pays the pool),
+        and so does the prediction. Pairs whose opponent did
+        not actually ron this discard (a pass, or the other
+        opponent ronned) are unmatched and excluded.
+    Cells are (dealer, state); thin cells keep their n and are
+    reported as-is."""
+    def cell():
+        return {"n": 0, "sum_pred": 0.0, "sum_real": 0.0,
+                "sum_abs": 0.0}
+
+    def add(c, pred, real):
+        c["n"] += 1
+        c["sum_pred"] += pred
+        c["sum_real"] += real
+        c["sum_abs"] += abs(pred - real)
+
+    def finish(c):
+        n = c["n"]
+        return {"n": n,
+                "pred_mean": (c["sum_pred"] / n) if n else None,
+                "realized_mean": (c["sum_real"] / n) if n else None,
+                "mae": (c["sum_abs"] / n) if n else None}
+
+    def summarize(cells, overall):
+        return {"overall": finish(overall),
+                "cells": {f"{d},{s}": finish(cells[(d, s)])
+                          for d in (0, 1) for s in (0, 1, 2)}}
+
+    # (a) positive legal-ron pairs, base estimand.
+    cells = {(d, s): cell() for d in (0, 1) for s in (0, 1, 2)}
+    overall = cell()
+    for p in valid_pairs:
+        if not p["legal_ron"]:
+            continue
+        d = 1 if p["opp_seat"] == p["oya"] else 0
+        s = opp_state(p)
+        b = min(public_dora_count(p), 2)
+        pred = float(table[d][s][b])
+        if s == 2:
+            pred /= rho
+        real = p["ron_points"] - p["honba_rate"] * p["honba"]
+        add(cells[(d, s)], pred, real)
+        add(overall, pred, real)
+    pairs_base = summarize(cells, overall)
+
+    # (b) actual rons, uplifted estimand.
+    cells = {(d, s): cell() for d in (0, 1) for s in (0, 1, 2)}
+    overall = cell()
+    cand = [p for p in valid_pairs
+            if p["actual"] and p["legal_ron"]]
+    events = {}
+    for rev in sorted({p["review"] for p in cand}):
+        events[rev] = load_log_events(
+            os.path.join(logs_dir, rev + ".jsonl"))
+    n_unmatched = 0
+    for p in cand:
+        paid = scan_actual_payment(events[p["review"]], p)
+        if paid is None:
+            n_unmatched += 1
+            continue
+        d = 1 if p["opp_seat"] == p["oya"] else 0
+        s = opp_state(p)
+        b = min(public_dora_count(p), 2)
+        pred = float(table[d][s][b]) + p["honba_rate"] * p["honba"]
+        add(cells[(d, s)], pred, paid)
+        add(overall, pred, paid)
+    actual_rons = summarize(cells, overall)
+    actual_rons["n_unmatched"] = n_unmatched
+
+    return {"scope": "ranked validation split (7 games); frozen "
+                     "table and rho, no refitting or tuning",
+            "pairs_base": pairs_base,
+            "actual_rons": actual_rons}
+
+
 # ------------------------------------------------------------------
 # Main pipeline
 # ------------------------------------------------------------------
@@ -1122,6 +1228,18 @@ def compute_results(pairs, logs_dir):
         "n_positive_pairs": int(sum(counts.values())),
     }
 
+    # ---- payment validation: the frozen table scored on the
+    # validation games (closure-2; no refitting) ---------------
+    results["payment_validation"] = payment_validation(
+        valid, table, rho, logs_dir)
+    pv = results["payment_validation"]
+    print("payment validation (a) pairs base: n",
+          pv["pairs_base"]["overall"]["n"], "mae",
+          pv["pairs_base"]["overall"]["mae"],
+          "| (b) actual rons: n",
+          pv["actual_rons"]["overall"]["n"], "mae",
+          pv["actual_rons"]["overall"]["mae"])
+
     # ---- fitted weights of the adopted-pool fitted model --------
     fw = variants[fitted_name]
     results["fitted_weights"] = {
@@ -1156,11 +1274,26 @@ def compute_results(pairs, logs_dir):
             "pi_unit": v["pi_unit"],
         }
 
-    bb_emit = bb_slots if pi_unit == "slots" else bb_pairs
+    # Closure-2 (Codex reverify + GPT reaudit 7.2): EVERY
+    # generated artifact is driven by the selections recorded
+    # above, never re-derived from a related-but-different key.
+    # The emitted baseline B is the form the gate adopted when a
+    # B form wins; only when the fitted model wins does the
+    # diagnostic B follow the fitted model's pi unit. The fitted
+    # diagnostic weights are the recorded fitted variant's
+    # (fitted_name), whose pi unit also fixes the emitted lambda.
+    if adopted == "baseline_b_pairs":
+        bb_emit = bb_pairs
+    elif adopted == "baseline_b_slots":
+        bb_emit = bb_slots
+    else:
+        bb_emit = bb_slots if pi_unit == "slots" else bb_pairs
+    fitted_unit = variants[fitted_name]["pi_unit"]
     emit = {
-        "adopted": adopted, "variants": variants, "ba": ba,
+        "adopted": adopted, "fitted_name": fitted_name,
+        "variants": variants, "ba": ba,
         "bb": bb_emit, "payment_table": table, "rho": rho,
-        "lam_pi": (lam_pi_slots[0] if pi_unit == "slots"
+        "lam_pi": (lam_pi_slots[0] if fitted_unit == "slots"
                    else lam_pi_pairs[0]),
         "lam_r": lam_r[0],
         "adopted_pool_desc": adopted_pool_desc,
@@ -1190,8 +1323,43 @@ def main():
     print("results written")
     emit_params(emit)
     emit_fixtures(emit)
+    emit_payment_fixtures(emit)
     splice_doc(results)
     return results
+
+
+def extend_results():
+    """--extend-results: score the COMMITTED (frozen) payment
+    table on the validation split and add the payment_validation
+    section to the results JSON + doc, WITHOUT refitting
+    anything. The table and rho are read from the committed
+    results JSON, so every previously recorded number stays
+    byte-identical; only the new section is added. (A full
+    main() run computes the same section from its fresh fit;
+    the two paths share payment_validation().)"""
+    path = os.path.join(REPO, "tools",
+                        "defense-phase3-results.json")
+    with open(path) as f:
+        results = json.load(f)
+    pairs, recon_bad, recon_total = load_pairs(LABELS_DIR)
+    assert recon_bad == 0, "unseen reconstruction failed"
+    valid = [p for p in pairs if p["split"] == "validation"]
+    table = results["payment"]["table_base_plus_ura"]
+    rho = results["ura"]["rho"]
+    pval = payment_validation(valid, table, rho, LOGS_DIR)
+    out = {}
+    for k, v in results.items():
+        out[k] = v
+        if k == "payment":
+            out["payment_validation"] = pval
+    if "payment_validation" not in out:
+        out["payment_validation"] = pval
+    with open(path, "w") as f:
+        json.dump(out, f, indent=1, default=float)
+    print("results extended with payment_validation")
+    emit_payment_fixtures({"payment_table": table})
+    splice_doc(out)
+    return out
 
 
 # ------------------------------------------------------------------
@@ -1202,27 +1370,20 @@ def _fmt(x):
     return repr(float(x))
 
 
-def emit_params(emit):
+def emit_params(emit, out_path=None):
     adopted = emit["adopted"]
     kind = {"baseline_b_pairs": "BaselineB",
             "baseline_b_slots": "BaselineB",
             "baseline_a": "BaselineA"}.get(adopted, "FittedLogistic")
     pool_desc = emit["adopted_pool_desc"]
-    # The emitted pi/r weights are those of the fitted model on
-    # the adopted pool (the fallback baselines ship alongside, as
-    # before); when a baseline is adopted, kind selects it.
-    fitted_name = {"baseline_b_pairs": None,
-                   "baseline_b_slots": None,
-                   "baseline_a": None}.get(adopted, adopted)
-    if fitted_name is None:
-        # A baseline won the gate: still emit the fitted weights
-        # of the best fitted variant for the record (kind keeps
-        # the C++ on the baseline path).
-        fitted_name = max(
-            (n for n in emit["variants"]
-             if n.startswith("fitted")),
-            key=lambda n: -emit["variants"][n]["validation_p"]
-            ["logloss"])
+    # The emitted pi/r weights are those of the RECORDED fitted
+    # variant (emit["fitted_name"] -- the adopted pool's fitted
+    # model, the same one results["fitted_weights"] records);
+    # the fallback baselines ship alongside, and when a baseline
+    # is adopted, kind selects it in the C++ evaluator. (The
+    # pre-closure-2 code re-picked the min-logloss fitted
+    # variant here, which could disagree with the JSON.)
+    fitted_name = emit["fitted_name"]
     w_pi = emit["variants"][fitted_name]["w_pi"]
     w_r = emit["variants"][fitted_name]["w_r"]
     ba, bb = emit["ba"], emit["bb"]
@@ -1268,7 +1429,7 @@ def emit_params(emit):
     lines.append("// r by suji class [none, partial, full]. Its pi "
                  "buckets are")
     lines.append("// fitted on the %s unit, matching the adopted "
-                 "model." % emit["pi_unit"])
+                 "model." % bb["pi_unit"])
     lines.append("inline constexpr double kDefenseBaselineBPi[3][3] = {")
     for mc in range(3):
         row = ", ".join(_fmt(bb["pi_buckets"][(mc, b)])
@@ -1304,13 +1465,14 @@ def emit_params(emit):
     lines.append("};")
     lines.append("")
     lines.append("} // namespace sanma")
-    path = os.path.join(REPO, "engine", "defense_params.h")
+    path = out_path or os.path.join(REPO, "engine",
+                                     "defense_params.h")
     with open(path, "w") as f:
         f.write("\n".join(lines) + "\n")
     print("wrote", path)
 
 
-def emit_fixtures(emit):
+def emit_fixtures(emit, out_path=None):
     pairs = emit["pairs"]
     valid = [p for p in pairs if p["split"] == "validation"]
     if emit["adopted"] in emit["variants"]:
@@ -1430,10 +1592,62 @@ def emit_fixtures(emit):
     lines.append("};")
     lines.append("")
     lines.append("} // namespace sanma")
-    path = os.path.join(REPO, "tests", "defense_model_fixtures.h")
+    path = out_path or os.path.join(REPO, "tests",
+                                     "defense_model_fixtures.h")
     with open(path, "w") as f:
         f.write("\n".join(lines) + "\n")
     print("wrote", path, "fixtures:", len(picked))
+
+
+def emit_payment_fixtures(emit, out_path=None):
+    """Closure-2 (GPT reaudit 7.3): a (dealer, state, band,
+    honba) grid of Python-predicted expected ron payments --
+    frozen table value + 200 * honba, the C++ evaluator's
+    Majsoul convention -- for tests/test_defense.cpp to check
+    expectedRonPayment against. The values come from the fit's
+    table object, NOT from the generated C++ header, so the
+    check binds the inference path (state/band indexing and
+    the honba addition), not the header against itself."""
+    table = emit["payment_table"]
+    lines = []
+    lines.append("#pragma once")
+    lines.append("")
+    lines.append("// GENERATED by tools/fit_defense.py (defense D1 "
+                 "phase 3) -- do not edit by hand.")
+    lines.append("// Python-predicted expected ron payments over a")
+    lines.append("// (dealer, state, dora band, honba) grid: frozen")
+    lines.append("// table value + 200 * honba. The C++ evaluator")
+    lines.append("// must reproduce them within 1e-9 (see")
+    lines.append("// tests/test_defense.cpp).")
+    lines.append("")
+    lines.append("namespace sanma {")
+    lines.append("")
+    lines.append("struct DefensePaymentFixture {")
+    lines.append("    bool dealer;")
+    lines.append("    int state;")
+    lines.append("    int band;")
+    lines.append("    int honba;")
+    lines.append("    double expected;")
+    lines.append("};")
+    lines.append("")
+    lines.append("inline constexpr DefensePaymentFixture "
+                 "kDefensePaymentFixtures[] = {")
+    for d in (0, 1):
+        for s in range(3):
+            for b in range(3):
+                for h in (0, 1, 2, 5):
+                    exp = float(table[d][s][b]) + 200.0 * h
+                    lines.append("    {%s, %d, %d, %d, %s},"
+                                 % ("true" if d else "false",
+                                    s, b, h, _fmt(exp)))
+    lines.append("};")
+    lines.append("")
+    lines.append("} // namespace sanma")
+    path = out_path or os.path.join(REPO, "tests",
+                                    "defense_payment_fixtures.h")
+    with open(path, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    print("wrote", path)
 
 
 # ------------------------------------------------------------------
@@ -1590,6 +1804,47 @@ def render_blocks(results):
     lines.append("```")
     blocks["payment"] = "\n".join(lines)
 
+    if "payment_validation" in results:
+        pvv = results["payment_validation"]
+
+        def _pv_table(part):
+            rows = ["| dealer | state | n | pred mean | "
+                    "realized mean | MAE |",
+                    "|---|---|---|---|---|---|"]
+            for d, dname in ((0, "child"), (1, "dealer")):
+                for s in range(3):
+                    c = part["cells"][f"{d},{s}"]
+                    if c["n"]:
+                        rows.append(
+                            f"| {dname} | {state_names[s]} | "
+                            f"{c['n']} | {c['pred_mean']:.0f} | "
+                            f"{c['realized_mean']:.0f} | "
+                            f"{c['mae']:.0f} |")
+                    else:
+                        rows.append(
+                            f"| {dname} | {state_names[s]} | 0 "
+                            f"| -- | -- | -- |")
+            return rows
+
+        a = pvv["pairs_base"]["overall"]
+        b = pvv["actual_rons"]["overall"]
+        lines = [
+            f"(a) Positive legal-ron pairs, base estimand: "
+            f"n = {a['n']}; predicted mean "
+            f"{a['pred_mean']:.0f}, realized mean "
+            f"{a['realized_mean']:.0f}, MAE {a['mae']:.0f}.",
+            "",
+        ] + _pv_table(pvv["pairs_base"]) + [
+            "",
+            f"(b) Actual rons, uplifted estimand: "
+            f"n = {b['n']} (unmatched "
+            f"{pvv['actual_rons']['n_unmatched']}); predicted "
+            f"mean {b['pred_mean']:.0f}, realized mean "
+            f"{b['realized_mean']:.0f}, MAE {b['mae']:.0f}.",
+            "",
+        ] + _pv_table(pvv["actual_rons"])
+        blocks["payment_validation"] = "\n".join(lines)
+
     u = results["ura"]["detail"]
     r_, c_ = u["riichi"], u["non_riichi"]
     lines = [
@@ -1697,6 +1952,14 @@ def selftest():
     assert opp_state({"opp_riichi": True, "opp_open": True}) == 2
     ok("opp_state: riichi first, then true openness")
 
+    # -- closure-2: meld-kind allowlist ----------------------------
+    for kind in ("pon", "chi", "ankan", "daiminkan", "kakan"):
+        validate_meld_kinds([M(kind)], "selftest")
+    _expect_raises(
+        lambda: validate_meld_kinds([M("nukidora")], "selftest"),
+        "unknown meld kind must fail closed")
+    ok("meld kinds: known kinds pass, unknown kind fails closed")
+
     # -- fix 1: ura estimand on synthetic records ------------------
     with tempfile.TemporaryDirectory() as td:
         def write_log(rev, events):
@@ -1755,6 +2018,110 @@ def selftest():
                        "misaligned event_index must raise")
         ok("ura: scan anchored at the dahai (meta row skipped)")
 
+    # -- closure-2: fallback emitter coherence ---------------------
+    # Force a baseline-B win whose pi unit DIFFERS from the
+    # fitted model's unit, in both directions, and assert the
+    # header, the fixtures, and the recorded selections agree:
+    # the emitted B is the WINNING B form (not the fitted unit's
+    # form), the header's B-unit comment names that form's unit,
+    # and the diagnostic fitted weights are the recorded
+    # fitted variant's -- even though the OTHER fitted variant
+    # has the better validation log-loss (the pre-fix re-pick
+    # would have shipped it instead).
+    def fake_bb(unit, pi_v, r_v):
+        return {"pi_buckets": {(mc, b): pi_v
+                                for mc in range(3)
+                                for b in range(3)},
+                "r_by_suji": {s: r_v for s in range(3)},
+                "pi_unit": unit}
+
+    def fake_pair(**kw):
+        p = {"split": "validation", "safe": False, "tile": 13,
+             "opp_river": [], "opp_passed": [], "opp_riichi": False,
+             "opp_melds": 0, "remaining_draws": 50, "opp_draws": 5,
+             "pub": [0] * 34, "self_counts": [0] * 34,
+             "_feat": {"suji_class": 1, "kabe": 0, "unseen": 2}}
+        p.update(kw)
+        return p
+
+    fake_pairs = [
+        fake_pair(),  # melds0 early, suji partial
+        fake_pair(tile=30, opp_riichi=True, opp_melds=1,
+                  remaining_draws=20, opp_draws=9,
+                  _feat={"suji_class": 0, "kabe": 2, "unseen": 1}),
+        fake_pair(safe=True, opp_river=[13], remaining_draws=30,
+                  opp_draws=3,
+                  _feat={"suji_class": 2, "kabe": 0, "unseen": 0}),
+    ]
+    table = [[[1000.0 + 100 * d + 10 * s + b for b in range(3)]
+              for s in range(3)] for d in range(2)]
+    for adopted_b, fitted_unit, fitted_name, other_name in (
+            ("baseline_b_pairs", "slots", "fitted_slots26",
+             "fitted_pairs26"),
+            ("baseline_b_slots", "pairs", "fitted_pairs26",
+             "fitted_slots26")):
+        bb_pairs = fake_bb("pairs", 0.111, 0.222)
+        bb_slots = fake_bb("slots", 0.333, 0.444)
+        variants = {
+            fitted_name: {
+                "w_pi": [9.101, 9.102, 9.103, 9.104],
+                "w_r": [7.201] * 9, "pi_unit": fitted_unit,
+                "validation_p": {"brier": 0.02, "logloss": 0.09}},
+            other_name: {
+                "w_pi": [8.101, 8.102, 8.103, 8.104],
+                "w_r": [6.201] * 9,
+                "pi_unit": "pairs" if fitted_unit == "slots"
+                           else "slots",
+                "validation_p": {"brier": 0.01, "logloss": 0.05}},
+        }
+        if adopted_b == "baseline_b_pairs":
+            bb_emit = bb_pairs
+        elif adopted_b == "baseline_b_slots":
+            bb_emit = bb_slots
+        else:
+            bb_emit = (bb_slots if fitted_unit == "slots"
+                       else bb_pairs)
+        stash = {
+            "adopted": adopted_b, "fitted_name": fitted_name,
+            "variants": variants, "ba": {"c": 0.05}, "bb": bb_emit,
+            "payment_table": table, "rho": 1.25,
+            "lam_pi": 3.3, "lam_r": 4.4,
+            "adopted_pool_desc": "ranked26", "pi_unit": fitted_unit,
+            "pairs": fake_pairs,
+            "make_prob_fns": lambda a, b: (_ for _ in ()).throw(
+                AssertionError("fitted fns used for a B win")),
+        }
+        with tempfile.TemporaryDirectory() as td:
+            hp = os.path.join(td, "params.h")
+            fp = os.path.join(td, "fixtures.h")
+            emit_params(stash, hp)
+            emit_fixtures(stash, fp)
+            header = open(hp).read()
+            fixtures = open(fp).read()
+        assert f"adopted model: {adopted_b}" in header
+        assert "DefenseModelKind::BaselineB" in header
+        win_unit = ("pairs" if adopted_b == "baseline_b_pairs"
+                    else "slots")
+        assert f"fitted on the {win_unit} unit" in header
+        if adopted_b == "baseline_b_pairs":
+            assert "0.111" in header and "0.333" not in header
+            assert "0.111" in fixtures and "0.024642" in fixtures
+            assert "0.333" not in fixtures
+            assert "0.444" not in fixtures
+            assert "0.147852" not in fixtures
+        else:
+            assert "0.333" in header and "0.111" not in header
+            assert "0.333" in fixtures and "0.147852" in fixtures
+            assert "0.111" not in fixtures
+            assert "0.222" not in fixtures
+            assert "0.024642" not in fixtures
+        # Diagnostic fitted weights = the recorded variant's.
+        assert "9.101" in header and "7.201" in header
+        assert "8.101" not in header and "6.201" not in header
+        ok(f"fallback emitter: {adopted_b} wins over a "
+           f"{fitted_unit}-unit fitted model; header, fixtures "
+           f"and recorded selections agree")
+
     # -- fix 5: tournament invariance -------------------------------
     pairs, recon_bad, recon_total = load_pairs(LABELS_DIR)
     assert recon_bad == 0
@@ -1789,5 +2156,7 @@ def selftest():
 if __name__ == "__main__":
     if SELFTEST:
         selftest()
+    elif EXTEND:
+        extend_results()
     else:
         main()

@@ -257,6 +257,14 @@ struct Stats {
     long tsumoHoraRecords = 0;
     long exactSafePositives = 0; // legal_ron && exactly_safe (gate: 0)
     long kyokus = 0;
+    // Closure-2 direct meld audit (GPT reaudit item 6): at every
+    // decision snapshot, the meld list this replay writes into
+    // the label rows is cross-checked against the PublicTracker
+    // fed the same stream (see emitDecision).
+    long meldChecks = 0;          // decision x opponent snapshots
+    long meldMismatches = 0;      // count or open-count disagreements
+    long meldChecksWithMelds = 0; // of the checks, tracker meldCount > 0
+    long meldChecksWithNuki = 0;  // of the checks, tracker nukiCount > 0
 };
 
 struct Replay {
@@ -755,6 +763,44 @@ struct Replay {
         for (int d = 1; d <= 2; ++d) {
             const int q = (actor + d) % 3;
             const SeatPublicInfo& pi = info.seats[q];
+            // Closure-2 direct meld audit (GPT reaudit item 6):
+            // the meld list serialized into the label rows below
+            // is this replay's OWN seat state, while the phase-3
+            // fit also trusts the PublicTracker's counts of the
+            // same stream. Bind the two representations at
+            // exactly this snapshot: list size == tracker
+            // meldCount, and the open-kind count (pon / chi /
+            // daiminkan / kakan -- a kakan entry IS the converted
+            // pon; ankan is closed; nukidora is a meld in
+            // neither representation) == tracker openMeldCount.
+            // A disagreement is an anomaly and fails the run.
+            {
+                const auto& ownMelds = k.seats[q].melds;
+                int openKinds = 0;
+                for (const auto& m : ownMelds)
+                    if (m.kind != MeldKind::Ankan) ++openKinds;
+                stats->meldChecks++;
+                if (pi.meldCount > 0) stats->meldChecksWithMelds++;
+                if (pi.nukiCount > 0) stats->meldChecksWithNuki++;
+                if ((int)ownMelds.size() != pi.meldCount) {
+                    stats->meldMismatches++;
+                    anomaly(eventIndex, "meld_count_mismatch",
+                            "seat " + std::to_string(q) +
+                                ": label melds " +
+                                std::to_string(ownMelds.size()) +
+                                " vs tracker meldCount " +
+                                std::to_string(pi.meldCount));
+                }
+                if (openKinds != pi.openMeldCount) {
+                    stats->meldMismatches++;
+                    anomaly(eventIndex, "open_meld_count_mismatch",
+                            "seat " + std::to_string(q) +
+                                ": label open melds " +
+                                std::to_string(openKinds) +
+                                " vs tracker openMeldCount " +
+                                std::to_string(pi.openMeldCount));
+                }
+            }
             OppSnap os;
             os.seat = q;
             os.tenpai = tenpaiShape(q);
@@ -1395,6 +1441,8 @@ struct FileOutcome {
     long rows = 0;
     long labelPositives = 0;
     long ronHoraRecords = 0;
+    long meldChecks = 0;     // closure-2 meld audit (delta of Stats)
+    long meldMismatches = 0; // closure-2 meld audit (delta of Stats)
     int honbaRate = 200; // ron honba charge used for this file
     std::string streamHash; // hex, event stream excl. review_meta
 };
@@ -1462,6 +1510,8 @@ FileOutcome runFile(const std::string& path,
     fo.rows = stats.rows - before.rows;
     fo.labelPositives = stats.labelPositives - before.labelPositives;
     fo.ronHoraRecords = stats.ronHoraRecords - before.ronHoraRecords;
+    fo.meldChecks = stats.meldChecks - before.meldChecks;
+    fo.meldMismatches = stats.meldMismatches - before.meldMismatches;
     return fo;
 }
 
@@ -1679,6 +1729,7 @@ int main(int argc, char** argv) {
             int games = 0;
             long kyokus = 0, decisions = 0, tenpaiOpp = 0, threat = 0,
                  rows = 0, positives = 0, rons = 0;
+            long meldChecks = 0, meldMismatches = 0;
         };
         std::map<std::string, PoolAgg> pools;
         for (const auto& fo : outcomes) {
@@ -1694,6 +1745,8 @@ int main(int argc, char** argv) {
             p.rows += fo.rows;
             p.positives += fo.labelPositives;
             p.rons += fo.ronHoraRecords;
+            p.meldChecks += fo.meldChecks;
+            p.meldMismatches += fo.meldMismatches;
         }
         std::printf("per-pool headline counts:\n");
         for (const auto& [tag, p] : pools)
@@ -1708,6 +1761,30 @@ int main(int argc, char** argv) {
                 p.threat,
                 p.decisions ? 100.0 * p.threat / p.decisions : 0.0,
                 p.rows, p.positives, p.rons);
+    }
+    {
+        // Closure-2 meld audit summary: the model pools are
+        // ranked + ranked-gold; the corpus-wide line adds the
+        // excluded tournament games for completeness.
+        long modelChecks = 0, modelMismatch = 0;
+        for (const auto& fo : outcomes) {
+            const auto it = index.find(fo.review);
+            const std::string tag =
+                it != index.end() ? it->second.rulesTag : "unknown";
+            if (tag == "ranked" || tag == "ranked-gold") {
+                modelChecks += fo.meldChecks;
+                modelMismatch += fo.meldMismatches;
+            }
+        }
+        std::printf("meld audit (label meld list vs tracker, per "
+                    "decision x opponent): model pools (ranked + "
+                    "ranked-gold): %ld compared, %ld mismatches "
+                    "(gate: 0); corpus-wide: %ld compared, %ld "
+                    "mismatches; coverage: %ld checks with melds "
+                    "present, %ld with nukidora present\n",
+                    modelChecks, modelMismatch, stats.meldChecks,
+                    stats.meldMismatches, stats.meldChecksWithMelds,
+                    stats.meldChecksWithNuki);
     }
     std::printf("decision points (all seats): %ld\n", stats.decisions);
     std::printf("candidate rows: %ld\n", stats.rows);

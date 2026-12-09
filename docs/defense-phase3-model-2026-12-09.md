@@ -287,6 +287,58 @@ read as "parent mean, weakly adjusted", not as measurements.
 Band 0 is nearly empty because rons happen late, when much is
 public.
 
+### Validation of the frozen table (closure-2)
+
+The table above and rho were frozen after the fit and then
+scored, unchanged, on the ranked validation games (7 games;
+GPT reaudit item 7.3). Two estimands, matching the two ways
+the table is used:
+
+- (a) every positive legal-ron pair: predicted **base**
+  (riichi rows divided back by rho -- the uplift is not part
+  of the base estimand) vs the label base (honba stripped at
+  each log's own rate).
+- (b) every actual ron: predicted payment **with** the ura
+  uplift (the table as shipped) plus the honba charge at the
+  log's own rate, vs the discarder's realized payment from
+  the log's hora deltas (kyotaku excluded on both sides --
+  the discarder never pays the pool). Pairs whose opponent
+  did not actually ron this discard are unmatched and
+  excluded.
+
+<!-- GEN:payment_validation -->
+(a) Positive legal-ron pairs, base estimand: n = 758; predicted mean 8917, realized mean 8837, MAE 2890.
+
+| dealer | state | n | pred mean | realized mean | MAE |
+|---|---|---|---|---|---|
+| child | dama | 46 | 7907 | 7070 | 2412 |
+| child | open | 127 | 7435 | 5646 | 3648 |
+| child | riichi | 241 | 7479 | 8398 | 2553 |
+| dealer | dama | 32 | 10986 | 12003 | 2865 |
+| dealer | open | 85 | 8942 | 7540 | 3604 |
+| dealer | riichi | 227 | 11177 | 11486 | 2658 |
+
+(b) Actual rons, uplifted estimand: n = 37 (unmatched 1); predicted mean 9852, realized mean 7586, MAE 3620.
+
+| dealer | state | n | pred mean | realized mean | MAE |
+|---|---|---|---|---|---|
+| child | dama | 3 | 8057 | 3933 | 4130 |
+| child | open | 10 | 7709 | 7090 | 2754 |
+| child | riichi | 10 | 9592 | 8100 | 2503 |
+| dealer | dama | 0 | -- | -- | -- |
+| dealer | open | 6 | 9009 | 6283 | 4497 |
+| dealer | riichi | 8 | 14162 | 9912 | 5249 |
+<!-- /GEN:payment_validation -->
+
+Read the cells with their n: several are thin, and (b)'s
+counts are the validation games' actual ron counts, not a
+sample under our control. No pass threshold is imposed post
+hoc; the numbers are reported so phase 4 can judge how much
+trust C deserves. The C++ inference path over the same table
+is pinned by a generated fixture grid
+(`tests/defense_payment_fixtures.h`: dealer x state x band x
+honba), checked in test_defense.
+
 ## 6. Ura decision
 
 Labels exclude ura (a counterfactual discard's ura is
@@ -368,6 +420,23 @@ Closure run, all green:
 - fit --selftest: 8 groups passed, including the full-pipeline
   tournament-invariance run.
 
+Closure-2 run, all green:
+
+- make test: shanten 76, score 122, ev 107, defense 67
+  (66 + the payment fixture-grid check), bot_tracker 15,
+  sim 107 -- all pass.
+- scripts/bot_test.py: 47/47.
+- defense_oracle over all 48 logs: 48/48 clean, 0 mismatches.
+- fit --selftest: 11 groups (8 + meld-kind allowlist + the
+  two forced fallback-emitter directions).
+- Labeler rerun with the meld audit: labels.jsonl md5
+  unchanged (980e57f10c1aa0621daa987c3ab05e6a),
+  features.jsonl and manifest.csv byte-identical to v3; the
+  audit's only diff vs v3 is the new meld-audit line.
+- evcorpus was NOT rerun: closure-2 touches no C++ decision
+  code (labeler tool, fit script, tests, docs only), so the
+  closure-1 bitwise result stands.
+
 ## 9. Known limitations
 
 - **Selection bias (inherited from phase 2)**: the candidate
@@ -379,10 +448,10 @@ Closure run, all green:
   all-pairs validation mitigates but cannot remove this.
 - r's ranking signal within tenpai pairs is weak (section 3).
 - Payment band 0 is nearly empty (section 5); rho rests on a
-  small n (section 6). Payment predictions have not yet been
-  scored on the validation split (e.g. MAE / calibration by
-  state) -- a phase-4 prerequisite to schedule, noted by the
-  GPT audit as P2.
+  small n (section 6). Payment predictions are now scored on
+  the validation split (section 5, closure-2), but the
+  actual-ron cells rest on the validation games' ron counts,
+  so C's calibration is coarsely verified, not precise.
 - pi's features are progression-only; opponent hand-shape
   signals beyond meld count (e.g. discard composition) are
   phase-4+ refinements, not fitted here.
@@ -438,3 +507,54 @@ Codex verification
    section 6.
 2. Gold "pre-registered" wording -> corrected (section 4);
    the outcome is unchanged (gold lost on both metrics).
+
+Closure-2 (Codex re-verification,
+`docs/consult-codex-phase3-reverify-2026-12-09.md`; GPT
+reaudit, `docs/consult-gpt-phase3-reaudit-2026-12-09.md`):
+the reaudit closed 6 of the 8 items above; the remaining
+three are closed here.
+
+1. Baseline-B fallback emitter (the Codex must-fix; GPT
+   7.2): the emitted baseline B was chosen by the *fitted*
+   model's pi unit, and `emit_params` re-picked the fitted
+   diagnostic weights by validation log-loss -- a future B
+   win could have shipped a different model than the JSON
+   records. All generated artifacts are now driven by the
+   recorded selections: a winning B form emits *that* form,
+   and the diagnostic fitted weights are the recorded
+   fitted variant's. Regression tests force B wins in both
+   unit directions against sentinel values and assert
+   header / fixture / record coherence (fit --selftest).
+2. Meld-count direct audit (GPT item 6 remainder): the
+   labeler cross-checks, at every decision snapshot, its
+   own meld list -- the list serialized into the label
+   rows -- against the PublicTracker fed the same stream:
+   21,400 decision x opponent comparisons over the model
+   pools (ranked + ranked-gold), **0 mismatches**;
+   corpus-wide 28,048 / 0, including 4,293 checks over
+   seats holding melds and 14,172 over seats with
+   nukidora. Mismatches are anomalies and fail the labeler
+   run. The fit also fails closed on unknown meld kinds.
+3. Payment validation (GPT 7.3): section 5's frozen-table
+   scores. (a) is the estimand the table was built for and
+   is level-calibrated overall (8,917 vs 8,837); its
+   largest cell errors are child open (overpredicts:
+   7,435 vs 5,646) and child riichi base (underpredicts:
+   7,479 vs 8,398). (b) overpredicts (9,852 vs 7,586), but
+   it conditions on the ron actually occurring on the
+   human-chosen discard and rests on 37 rons, so its level
+   gap is a small-n, selection-flavored reading. Nothing
+   was refitted or tuned on validation.
+
+Regeneration note: a full refit in *this* environment
+reproduces the committed weights only to ~1e-13 relative
+(scipy optimizer last-bit drift against the environment
+that generated the closure-1 artifacts; decile bins of
+near-constant predictors also shift by tie order). The
+unmodified pre-closure-2 code drifts identically, and the
+fixed code's output is byte-identical to the unmodified
+code's output here, so the drift is pre-existing and not
+an effect of these fixes. The committed artifacts keep
+their closure-1 bytes; item 3's section was added by
+scoring the frozen committed table (`--extend-results`),
+not by a refit.

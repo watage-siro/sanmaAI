@@ -24,6 +24,7 @@
 
 #include "defense.h"
 #include "defense_model_fixtures.h"
+#include "defense_payment_fixtures.h"
 
 using namespace sanma;
 
@@ -476,6 +477,24 @@ static void testModelFixtures() {
     check("model: C++ matches Python on generated fixtures", bad == 0);
 }
 
+// Closure-2 (GPT reaudit 7.3): the C++ inference path over
+// the payment table -- state/band indexing plus the honba
+// addition -- against Python-predicted values emitted from
+// the fit's table object (NOT read back from the generated
+// C++ header, so this is not the header checking itself).
+static void testPaymentFixtures() {
+    int bad = 0;
+    for (const auto& fx : kDefensePaymentFixtures) {
+        const double got = expectedRonPayment(fx.dealer, fx.state,
+                                              fx.band, fx.honba);
+        if (!std::isfinite(got)
+            || std::fabs(got - fx.expected) > 1e-9)
+            ++bad;
+    }
+    check("payment: C++ matches Python on the fixture grid",
+          bad == 0);
+}
+
 int main() {
     testExactSafety();
     testTrackerBasics();
@@ -487,6 +506,7 @@ int main() {
     testPaymentState();
     testNukiNotInPi();
     testModelFixtures();
+    testPaymentFixtures();
     std::printf("test_defense: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }
