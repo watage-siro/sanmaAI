@@ -826,8 +826,9 @@ def payment_validation(valid_pairs, table, rho, logs_dir):
     actual_rons = summarize(cells, overall)
     actual_rons["n_unmatched"] = n_unmatched
 
-    return {"scope": "ranked validation split (7 games); frozen "
-                     "table and rho, no refitting or tuning",
+    n_games = len({p["review"] for p in valid_pairs})
+    return {"scope": f"ranked validation split ({n_games} games); "
+                     "frozen table and rho, no refitting or tuning",
             "pairs_base": pairs_base,
             "actual_rons": actual_rons}
 
@@ -866,6 +867,21 @@ def stage_metrics(pairs, pi_fn, r_fn):
 
 PI_MASK = lambda p: not p["opp_riichi"]
 R_MASK = lambda p: p["tenpai"] and not p["safe"]
+
+
+def select_bb_emit(adopted, fitted_pi_unit, bb_pairs, bb_slots):
+    """The single production rule for which baseline-B form is
+    emitted (closure-2 emitter fix; closure-3: shared verbatim
+    by compute_results and the fallback-emitter selftests, so
+    the tests exercise THIS selection and not a copy of it).
+    A winning B form is emitted as-is; only when the fitted
+    model wins does the diagnostic B follow the fitted model's
+    pi unit."""
+    if adopted == "baseline_b_pairs":
+        return bb_pairs
+    if adopted == "baseline_b_slots":
+        return bb_slots
+    return bb_slots if fitted_pi_unit == "slots" else bb_pairs
 
 
 def compute_results(pairs, logs_dir):
@@ -1282,12 +1298,7 @@ def compute_results(pairs, logs_dir):
     # diagnostic B follow the fitted model's pi unit. The fitted
     # diagnostic weights are the recorded fitted variant's
     # (fitted_name), whose pi unit also fixes the emitted lambda.
-    if adopted == "baseline_b_pairs":
-        bb_emit = bb_pairs
-    elif adopted == "baseline_b_slots":
-        bb_emit = bb_slots
-    else:
-        bb_emit = bb_slots if pi_unit == "slots" else bb_pairs
+    bb_emit = select_bb_emit(adopted, pi_unit, bb_pairs, bb_slots)
     fitted_unit = variants[fitted_name]["pi_unit"]
     emit = {
         "adopted": adopted, "fitted_name": fitted_name,
@@ -1349,6 +1360,11 @@ def extend_results():
     pval = payment_validation(valid, table, rho, LOGS_DIR)
     out = {}
     for k, v in results.items():
+        if k == "payment_validation":
+            # Skip a stale block from a previous extend run:
+            # the fresh evaluation is inserted after "payment"
+            # below and must not be overwritten by the copy.
+            continue
         out[k] = v
         if k == "payment":
             out["payment_validation"] = pval
@@ -2074,13 +2090,13 @@ def selftest():
                            else "slots",
                 "validation_p": {"brier": 0.01, "logloss": 0.05}},
         }
-        if adopted_b == "baseline_b_pairs":
-            bb_emit = bb_pairs
-        elif adopted_b == "baseline_b_slots":
-            bb_emit = bb_slots
-        else:
-            bb_emit = (bb_slots if fitted_unit == "slots"
-                       else bb_pairs)
+        # Closure-3 (Codex reverify3 must-fix): the selection
+        # goes through the PRODUCTION selector, not a manual
+        # re-derivation -- reverting select_bb_emit to the old
+        # fitted-unit behavior makes both cases below fail
+        # (mutation-checked, see PROGRESS-d1-phase3.md).
+        bb_emit = select_bb_emit(adopted_b, fitted_unit,
+                                 bb_pairs, bb_slots)
         stash = {
             "adopted": adopted_b, "fitted_name": fitted_name,
             "variants": variants, "ba": {"c": 0.05}, "bb": bb_emit,
