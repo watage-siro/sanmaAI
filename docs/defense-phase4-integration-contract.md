@@ -147,14 +147,21 @@ noted.
   occur for the very tile the riichi comparison is about, not
   only inside the audit 8-2 guard (bestReachEv at raw turns vs
   front.ev, whose horizon is tier-capped or cmpTurns-aligned
-  per the above). Phase 4 rule: the selector consumes A
-  exactly as returned by evaluateDiscardsEv; the riichi
-  comparison keeps raw turns on both of its sides; the guard
-  becomes V-based only if the developer approves U2b (until
-  then it keeps its current raw-ev form), and horizons are
-  **not** unified either way.
-  Re-tiering or horizon unification would change A0 behavior
-  and is a separate spec amendment, out of Phase 4 scope.
+  per the above). Phase 4 rule, **as amended by the rulings
+  addendum (docs/defense-phase4-rulings-2026-12-10.md §4,
+  which governs where it differs)**: the selector consumes A
+  exactly as returned by evaluateDiscardsEv, and horizons
+  across different tiles are **not** unified. U2b is approved:
+  on the ON path the guard is replaced by the addendum §4
+  all-candidate V scan, and the *local same-tile* riichi/dama
+  comparison is horizon-aligned — both `evaluateHand` calls
+  use that tile's effective T (the `tierTurns` result,
+  exposed as optional metadata; the returned vector, order
+  and numeric fields of `evaluateDiscardsEv` are unchanged).
+  The OFF path keeps raw turns on both sides of its riichi
+  comparison, exactly as today. Re-tiering or cross-tile
+  horizon unification would change A0 behavior and remains
+  out of Phase 4 scope.
 
 ### 2.4 Gamma / alpha (survival and ron models)
 
@@ -200,7 +207,9 @@ callers (sim `EvPlayer::onDraw`, players.cpp:454-512; bot
    by ri.ev.
 3. Audit 8-2 guard: declare only if the best riichi tile *is*
    the front pick, or its ri.ev beats `front.ev` (the screened
-   best dama discard, §6).
+   best dama discard, §6). (This is the OFF-path form; on the
+   ON path the guard — including the front.tile shortcut — is
+   replaced by the rulings addendum §4 scan.)
 4. Legality gates: score ≥ 1000 (both), and ≥ 3 drawable tiles
    remain (sim: `v.drawable >= 3`, players.cpp:459; bot:
    `wallLeft >= 3`, main.cpp:395).
@@ -229,7 +238,9 @@ Facts the integration must respect:
   horizon-truncated (T ≤ 12 draws, tier caps) and
   gamma-weighted, so it is **not** the full-kyoku
   pass-conditioned win probability the spec §5 formula names.
-  Choosing the approximation is unresolved item U2 (§10).
+  Choosing the approximation is item U2 (§10); it is now
+  pinned by the rulings addendum §4: q = the winProb of the
+  *aligned* (effective-T) riichi evaluation.
 - Existing pool (kyotaku already on the table) is likewise
   ignored by A for all wins; only the *new* deposit created by
   declaring is a differential cost, which is what the spec §5 /
@@ -426,16 +437,18 @@ never taken by EvPlayer/bot EV mode (onKan returns Pass).
 Per the repo plan §1.3, the integration points are exactly
 these two functions, and the shared selector sits **between
 the kokushi-screen front selection (step 8/6) and the riichi
-comparison (step 9/7)**: it re-ranks the evals by V = A − L,
-classifies the outcome (push / mawashi / betaori — the
-betaori label's definition is pending the U9 developer
-ruling, §10, and is not settled here), and the
-riichi comparison then runs against the *selected* dama pick
-(the 8-2 guard's `front` becomes the selector's pick). How
-the screen's veto composes with the V re-ranking is U9
-(recommendation: the screen defines the eligible set, the
-selector ranks within it). Both sides already build the same
-inputs:
+comparison (step 9/7)**: it re-ranks the evals by V = A − L
+and classifies the outcome with the labels frozen in the
+rulings addendum §6.3 (U9 ruled classification-only,
+addendum §2 — the betaori question is settled there, not
+pending). The screen defines the eligible set
+(filter-then-rank, addendum §2) and the selector ranks
+within it. On the ON path the riichi stage is the addendum
+§4 scan: every legal riichi candidate is qualified against
+its own tile's dama V and then against the best eligible
+dama V (the selector's pick); the 8-2 guard and its
+front.tile shortcut exist only on the OFF path. Both sides
+already build the same inputs:
 
 - sim: `View` → `publicInfoOf(v)` (sim_types.h:234-258) gives
   the shared `PublicInfo`; `visibleCounts(v)` gives pub
@@ -550,13 +563,13 @@ contradicts the code or a higher-priority document (see §9).
 | L computed for all of T | OK | Cheap (§7); evals already enumerate T |
 | A obtained for U under one horizon contract | OK | §2.3 |
 | Never fabricate A = 0 for non-attack candidates | OK | With U = T the case is vacuous on the normal path; on fallback paths Phase 4 does not integrate at all (§6.4) |
-| V_attack = A − L, V_fold = −L, compare bestAttack vs bestFold | **CONFLICT** | Repo plan §1.3 fixes a different shape: a single re-ranking of evals by V = A − L plus classification (push/mawashi/betaori). With U = T and A ≥ 0 the two shapes are outcome-equivalent (plan §5.3's own observation), but the fold tie-break chain's *place* differs — §9-C1, unresolved U1 |
+| V_attack = A − L, V_fold = −L, compare bestAttack vs bestFold | **CONFLICT** | Repo plan §1.3 fixes a different shape: a single re-ranking of evals by V = A − L plus classification (push/mawashi/betaori). With U = T and A ≥ 0 the two shapes are outcome-equivalent (plan §5.3's own observation), but the fold tie-break chain's *place* differs — §9-C1, unresolved U1. **Resolved 2026-12-10** (rulings addendum §§2–3): classification-only adopted as an approved change superseding the spec §5 two-list wording; U1 ruled as the addendum §3 exact tie chain |
 | Loss coefficient 1, no tuning knobs | OK | Spec §5 form; no parameter exists or will be added |
 | Fold tie-break: L → p_any → most remaining common safe tiles → fixed order | OK as spec | Spec §5 identical. Its interaction with the V re-ranking needs a ruling (U1) |
 | Attack tie-break: existing policy order | OK | evaluateDiscardsEv sort (ev/winProb/tile) is the existing order the re-ranking must remain stable against |
 | Record A0's best separately; mawashi = attack pick changed by L | OK as spec | Repo plan §1.3/§1.6: selection-reason recording is new (MISSING mechanism, §6.4 of this doc / plan §1.6 of repo plan) |
 | Re-evaluate every turn; no sticky fold mode; no shanten-threshold auto-fold | OK | Selector is stateless per decision; note the SIM high-shanten *bypass* is an attack-side heuristic fallback, not a fold mode, and stays Phase 5 |
-| §5.3 structural limit (fold can never strictly win when U = T, A ≥ 0) | OK (confirmed in code); definition PENDING | A = expected points *won* ≥ 0 always (EvPair accumulates non-negative score × probability mass), so no bestFold upset is possible on the normal path. What "betaori" *means* under this structure is **explicitly pending the U9 developer ruling** (§10): the V-argmax landing on a safe tile is an observable outcome, not a definition adopted here, and no section of this contract treats it as one. The measurement items in plan §5.3 remain valid and should be reported in 4.5 without presuming the classification |
+| §5.3 structural limit (fold can never strictly win when U = T, A ≥ 0) | OK (confirmed in code); definition RULED 2026-12-10 | A = expected points *won* ≥ 0 always (EvPair accumulates non-negative score × probability mass), so no bestFold upset is possible on the normal path. What "betaori" *means* under this structure was ruled on 2026-12-10 (U9): it is a **classification label only** (FOLD_LIKE, rulings addendum §§2/6.3) — the V-argmax landing on a safe tile is an observable outcome that the trace classifies, and there is no fold branch for any section to invoke. The measurement items in plan §5.3 remain valid and should be reported in 4.5 using the addendum's frozen labels |
 
 ### §6 (Riichi declaration)
 
@@ -564,7 +577,7 @@ contradicts the code or a higher-priority document (see §9).
 |---|---|---|
 | Reuse existing legality / post-riichi constraints / riichi comparison | OK | §3, §6 |
 | Declaration discard gets the same L evaluation | MISSING (4.3 work) | Today the declaration discard's risk is priced nowhere (§3) |
-| D_riichi = (1 − p_any) × 1000 × (1 − q_win_given_pass), only if A does not already net the deposit | DIFF | A does **not** net the deposit (confirmed, §3), so the term is needed in *some* form; but q_win_given_pass does not exist (U2) |
+| D_riichi = (1 − p_any) × 1000 × (1 − q_win_given_pass), only if A does not already net the deposit | DIFF → pinned 2026-12-10 | A does **not** net the deposit (confirmed, §3), so the term is needed in *some* form; but q_win_given_pass does not exist (U2). The rulings addendum §4 pins q as the winProb of the aligned (effective-T) riichi evaluation and fixes the two-stage strict comparison the term enters |
 | Never substitute unconditional win rate unvalidated | OK as constraint | Recorded as U2's decision boundary |
 | No double deduction if A already nets deposit | OK (vacuous) | A does not |
 | Pool gains / own-deposit recovery / declaration-ron non-establishment not conflated | OK | §4.1-4/5 inventory |
@@ -643,6 +656,12 @@ repo plan/spec freeze. No conflict.
   and under the repo shape "betaori" can only ever be a
   *classification* of the V-argmax, never a separate winning
   branch. The structural options this forces are U9.
+  **Resolution (2026-12-10):** the developer rulings adopt
+  exactly this reading — classification-only, recorded as an
+  approved change to the spec §5 / repo-plan deliverable
+  wording, with the FOLD_LIKE classification fixture
+  replacing any fold-activation fixture (rulings addendum
+  §2). The repo shape governs, as stated above.
 - **C2 — Environment labels.** GPT plan §9's "L1/L2" are the
   repo glossary's **L0/L1** (glossary.md:27-29; repo plan §0
   mapping table). All Phase 4 reporting must use glossary
@@ -685,7 +704,22 @@ Items marked [implementer] fall under repo plan §5(b)
 (implementer may decide and record); items marked [developer]
 change policy or spec formulas and need the developer.
 
-- **U1 [developer] — Fold tie-break placement (from C1).**
+**Update 2026-12-10:** U1, U2b, U7 and U9 were RULED by the
+developer (GPT rulings + Codex cross-check, folded in by
+`docs/defense-phase4-rulings-2026-12-10.md`, which governs
+where it differs); U2's q is pinned there too (to the aligned
+riichi evaluation). Each ruled item carries its resolution
+below; the options/recommendation text is kept as the record
+of what was decided between.
+
+- **U1 [developer] — Fold tie-break placement (from C1).
+  RULED 2026-12-10:** option (b) adopted, in the full exact
+  chain form of the rulings addendum §3 (within a mode:
+  exact V → L asc → p_any asc → remaining common-safe
+  physical count desc → winProb desc → tile asc → action ID;
+  across modes an exact V tie goes to dama). The addendum
+  also drops any expectation that ON reproduces A0 at
+  L = 0, replaced by intended-behavior fixtures.
   When several candidates share the maximal V, which order
   decides? (a) Existing evals order only (ev, winProb, tile).
   (b) Among V-ties, prefer the fold chain (L asc → p_any asc →
@@ -698,7 +732,9 @@ change policy or spec formulas and need the developer.
   common safe tiles" must be counted on the post-discard
   snapshot (both opponents, exactly-safe types still in hand).
 - **U2 [implementer] — D_riichi's q_win_given_pass
-  approximation (from C4).** Repo plan §5(b)-1 delegates
+  approximation (from C4). PINNED 2026-12-10:** option (a),
+  with q taken from the *aligned* riichi evaluation
+  (rulings addendum §4). Repo plan §5(b)-1 delegates
   exactly this choice to the implementer ("供託期待損失の
   第3項の近似 … フェーズ4で近似式を固定しテストで固定
   する"; §5(b) preamble: no developer ruling needed) — it is
@@ -722,7 +758,13 @@ change policy or spec formulas and need the developer.
   (b) has no validated basis; (c) splits a small term across
   phases for little gain. Also recorded with this choice:
   D_riichi applies to the riichi candidate's V only.
-- **U2b [developer] — 8-2 guard policy (split out of U2).**
+- **U2b [developer] — 8-2 guard policy (split out of U2).
+  RULED 2026-12-10:** adopted in the stronger
+  all-legal-candidate scan form (rulings addendum §4):
+  strict same-tile win, then strict global win over the best
+  eligible dama; the `front.tile == bestReachTile` shortcut
+  is removed on the ON path; the local comparison is
+  horizon-aligned per the addendum's explicit amendment.
   Making the audit 8-2 guard comparison V-based on both
   sides (front's V vs the riichi candidate's V_riichi; the
   current guard compares raw ev, §2.3/§3) changes declaration
@@ -766,7 +808,12 @@ change policy or spec formulas and need the developer.
   (repo plan §5(b)-7). *Recommendation: counters always on
   (cheap), traces flag-gated on both sides with the same
   schema (GPT plan §7.2 field list).*
-- **U7 [developer] — V = A − L vs (1 − p_any)·A − L.** The
+- **U7 [developer] — V = A − L vs (1 − p_any)·A − L.
+  RULED 2026-12-10:** the spec form ships; the pass-corrected
+  form is shadow-only under the corrected shadow contract
+  (rulings addendum §5: equality goes through the tie chain,
+  and the riichi shadow re-runs same-tile qualification
+  under the shadow formula before comparing final actions). The
   spec mandates A − L (§4.1-2). *Recommendation: implement
   the spec form in Phase 4* and report the §5.3 (GPT plan)
   structural measurements in 4.5; revisit only via a spec
@@ -778,7 +825,13 @@ change policy or spec formulas and need the developer.
   selector asserts it is only called from the two §6.3
   integration points.
 - **U9 [developer] — Betaori structure and the kokushi screen
-  (GPT review item 3, sharpened).** Given U = T and A ≥ 0
+  (GPT review item 3, sharpened). RULED 2026-12-10:** option
+  (c) classification-only, adopted as an approved change
+  with a decision record (rulings addendum §2 — the spec §5 /
+  repo-plan "attack vs fold comparison" deliverable is
+  superseded, and the fold-activation fixture is replaced by
+  a FOLD_LIKE classification fixture); screen composition
+  (i) filter-then-rank adopted. Given U = T and A ≥ 0
   (§9-C1's inequality), a distinct fold branch cannot win
   strictly. Options: (a) *Attack-eligibility definition* —
   restrict U by an eligibility rule (e.g. A(t) above a
