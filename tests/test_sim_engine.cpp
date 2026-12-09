@@ -3674,9 +3674,10 @@ static void feedTrackerEvent(sanma::PublicTracker& tr, const json& e) {
     else if (t == "reach") tr.onReach(actor);
     else if (t == "reach_accepted") tr.onReachAccepted(actor);
     else if (t == "nukidora") tr.onNukidora(actor);
-    else if (t == "pon" || t == "daiminkan" || t == "ankan")
-        tr.onCall(actor, true);
-    else if (t == "kakan") tr.onCall(actor, false);
+    else if (t == "pon" || t == "daiminkan")
+        tr.onCall(actor, sanma::CallKind::Open);
+    else if (t == "ankan") tr.onCall(actor, sanma::CallKind::Ankan);
+    else if (t == "kakan") tr.onCall(actor, sanma::CallKind::Kakan);
     else if (t == "hora") tr.onHora(actor, e.value("target", -1));
     else if (t == "ryukyoku" || t == "end_kyoku") tr.onKyokuEnd();
 }
@@ -3735,6 +3736,8 @@ static std::string parityDiff(const sanma::PublicInfo& a,
             return who + "passedAfterRiichi";
         if (x.nukiCount != y.nukiCount) return who + "nukiCount";
         if (x.meldCount != y.meldCount) return who + "meldCount";
+        if (x.openMeldCount != y.openMeldCount)
+            return who + "openMeldCount";
     }
     return "unknown field";
 }

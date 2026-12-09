@@ -59,6 +59,13 @@ struct SeatPublicInfo {
     std::array<bool, kTileTypes> passedAfterRiichi{};
     int nukiCount = 0;
     int meldCount = 0;
+    // Melds that OPEN the hand (pon / chi / daiminkan). Ankan
+    // adds to meldCount but not here; kakan converts an existing
+    // pon and adds to neither. Nukidora is not a meld at all.
+    // Payment state (dama vs open) is decided by this count, not
+    // by meldCount (phase-3 closure, audit fix: an ankan-only
+    // hand is still menzen).
+    int openMeldCount = 0;
 
     bool operator==(const SeatPublicInfo& o) const {
         return discardCounts == o.discardCounts &&
@@ -67,7 +74,8 @@ struct SeatPublicInfo {
                riichiDeclTile == o.riichiDeclTile &&
                riichiDeclOrdinal == o.riichiDeclOrdinal &&
                passedAfterRiichi == o.passedAfterRiichi &&
-               nukiCount == o.nukiCount && meldCount == o.meldCount;
+               nukiCount == o.nukiCount && meldCount == o.meldCount &&
+               openMeldCount == o.openMeldCount;
     }
     bool operator!=(const SeatPublicInfo& o) const { return !(*this == o); }
 };
@@ -171,9 +179,17 @@ int publicDoraCount(const Counts& pub,
 // (dealer/child x riichi/open/dama x dora band) plus the honba
 // charge of 200 per honba (spec section 4: kyotaku excluded,
 // honba included). oppState: 0 dama (closed, no riichi),
-// 1 open (melds, no riichi), 2 riichi.
+// 1 open (melds, no riichi), 2 riichi. Use paymentStateOf()
+// to derive oppState from a SeatPublicInfo.
 double expectedRonPayment(bool oppIsDealer, int oppState,
                           int publicDoraBand, int honba);
+
+// The payment state of an opponent, from public information:
+// 2 if riichi is accepted; else 1 if the hand is open (any pon /
+// chi / daiminkan -- ankan does NOT open, kakan keeps the pon's
+// openness, nukidora never opens); else 0 (dama / menzen).
+// Mirrors opp_state() in tools/fit_defense.py.
+int paymentStateOf(const SeatPublicInfo& opp);
 
 // Event-driven tracker over a public mjai-style event stream.
 // Both the bot (live batches) and offline tools feed the same
@@ -195,6 +211,10 @@ double expectedRonPayment(bool oppIsDealer, int oppState,
 //     was already accepted when the discard opened.
 // A batch boundary is not an event: feeding the same stream in
 // any number of chunks yields the same state.
+
+// The kind of a call, for meld/open bookkeeping in onCall().
+enum class CallKind { Open, Ankan, Kakan };
+
 class PublicTracker {
 public:
     void resetKyoku() {
@@ -221,13 +241,22 @@ public:
         (void)seat;
         closeWindow(false);
     }
-    // pon / daiminkan / ankan / kakan by `seat`: the call confirms
-    // the pending discard passed. `opensMeld` is false for kakan
-    // (it converts an existing pon, adding no meld).
-    void onCall(int seat, bool opensMeld) {
+    // A call by `seat`: confirms the pending discard passed.
+    //   Open  = pon / chi / daiminkan: meldCount and
+    //           openMeldCount both increase.
+    //   Ankan = closed kan: meldCount increases, the hand stays
+    //           closed (openMeldCount unchanged).
+    //   Kakan = added kan: converts an existing pon, so neither
+    //           count changes (the pon already opened the hand).
+    void onCall(int seat, CallKind kind) {
         closeWindow(false);
-        if (opensMeld && seat >= 0 && seat < 3)
+        if (seat < 0 || seat >= 3) return;
+        if (kind == CallKind::Open) {
             info_.seats[seat].meldCount++;
+            info_.seats[seat].openMeldCount++;
+        } else if (kind == CallKind::Ankan) {
+            info_.seats[seat].meldCount++;
+        }
     }
     // A nukied North can be ronned, but that window is deferred in
     // phase 1: no window is opened for it. The nuki itself is a

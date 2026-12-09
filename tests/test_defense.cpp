@@ -78,12 +78,13 @@ static void testTrackerBasics() {
     PublicTracker tr;
     // Discard history persists when the tile is called away.
     tr.onDahai(0, 9);
-    tr.onCall(1, true); // seat 1 pons it: window closes as passed
+    tr.onCall(1, CallKind::Open); // seat 1 pons it: window closes
     check("tracker: called-away tile stays in history",
           tr.info().seats[0].discardCounts[9] == 1 &&
               tr.info().seats[0].dahaiCount == 1);
     check("tracker: meld counted for caller",
-          tr.info().seats[1].meldCount == 1);
+          tr.info().seats[1].meldCount == 1 &&
+              tr.info().seats[1].openMeldCount == 1);
 
     // Declaration pairing: two plain discards, then reach + dahai
     // makes the declaration ordinal 3 (declaration discard counts).
@@ -250,16 +251,17 @@ static void testKakanExclusion() {
     PublicTracker tr;
     // Seat 1 pons seat 2's 5p, so it holds a pon it can convert.
     tr.onDahai(2, 13);
-    tr.onCall(1, true);
+    tr.onCall(1, CallKind::Open);
     // Seat 0 declares and is accepted.
     tr.onReach(0);
     tr.onDahai(0, 27);
     tr.onReachAccepted(0);
     // Seat 1 draws and declares kakan on 5p (the tracker's kakan
-    // path is onCall(actor, false), as the bot forwards it). Seat
-    // 0, in accepted riichi, does not ron the exposed tile.
+    // path is onCall(actor, CallKind::Kakan), as the bot forwards
+    // it). Seat 0, in accepted riichi, does not ron the exposed
+    // tile.
     tr.onTsumo(1);
-    tr.onCall(1, false);
+    tr.onCall(1, CallKind::Kakan);
     check("kakan: exposed tile not recorded as a pass",
           !tr.info().seats[0].passedAfterRiichi[13]);
     check("kakan: exposed tile not exactly safe vs riichi seat",
@@ -376,8 +378,73 @@ static void testPayment() {
           publicDoraCount(pub, {29}, 2) == 4);
 }
 
+// Payment-state classification (phase-3 closure, audit fix 6):
+// the state comes from riichi first, then TRUE openness -- an
+// ankan-only hand is menzen (dama bucket), a pon opens, kakan
+// changes nothing, nukidora never opens.
+static void testPaymentState() {
+    PublicTracker tr;
+    // Ankan only: meld for progression, hand still closed.
+    tr.onCall(1, CallKind::Ankan);
+    check("state: ankan counts as a meld",
+          tr.info().seats[1].meldCount == 1);
+    check("state: ankan does not open",
+          tr.info().seats[1].openMeldCount == 0);
+    check("state: ankan-only hand is dama",
+          paymentStateOf(tr.info().seats[1]) == 0);
+    // A second ankan changes nothing either.
+    tr.onCall(1, CallKind::Ankan);
+    check("state: two ankans still dama",
+          tr.info().seats[1].meldCount == 2 &&
+              paymentStateOf(tr.info().seats[1]) == 0);
+    // Pon opens.
+    tr.onCall(2, CallKind::Open);
+    check("state: pon opens the hand",
+          tr.info().seats[2].openMeldCount == 1 &&
+              paymentStateOf(tr.info().seats[2]) == 1);
+    // Kakan converts the pon: counts and openness unchanged.
+    tr.onCall(2, CallKind::Kakan);
+    check("state: kakan changes no counts",
+          tr.info().seats[2].meldCount == 1 &&
+              tr.info().seats[2].openMeldCount == 1);
+    check("state: kakan keeps the hand open",
+          paymentStateOf(tr.info().seats[2]) == 1);
+    // Nukidora never opens and is not a meld.
+    PublicTracker nk;
+    nk.onNukidora(0);
+    check("state: nuki is neither meld nor open",
+          nk.info().seats[0].meldCount == 0 &&
+              nk.info().seats[0].openMeldCount == 0 &&
+              paymentStateOf(nk.info().seats[0]) == 0);
+    // Riichi dominates: state 2 even for a closed hand, and even
+    // for an open one (riichi is checked first).
+    SeatPublicInfo closed;
+    closed.riichi = true;
+    check("state: riichi closed hand is state 2",
+          paymentStateOf(closed) == 2);
+    SeatPublicInfo openRiichi;
+    openRiichi.riichi = true;
+    openRiichi.openMeldCount = 1;
+    openRiichi.meldCount = 1;
+    check("state: riichi beats open", paymentStateOf(openRiichi) == 2);
+}
+
+// Nukidora must not leak into the tenpai model (audit fix 6 /
+// GPT 2.2): pi reads meldCount, never nukiCount, so two public
+// states differing only in nukidora give identical pi and p.
+static void testNukiNotInPi() {
+    SeatPublicInfo a, b;
+    b.nukiCount = 3;
+    Counts pub{}, own{};
+    check("model: nuki does not change tenpaiProb",
+          tenpaiProb(a, 30, 9) == tenpaiProb(b, 30, 9));
+    check("model: nuki does not change dealInProb",
+          dealInProb(a, pub, own, 30, 9, 13)
+              == dealInProb(b, pub, own, 30, 9, 13));
+}
+
 static void testModelFixtures() {
-    int bad = 0;
+    int bad = 0, badFinite = 0;
     for (const auto& fx : kDefenseFixtures) {
         SeatPublicInfo opp;
         opp.discardCounts = fx.oppRiver;
@@ -393,11 +460,19 @@ static void testModelFixtures() {
         const double r = ronProbGivenTenpai(f);
         const double p = dealInProb(opp, pub, own, fx.remainingDraws,
                                     fx.oppDraws, fx.tile);
+        // Finiteness / range are asserted explicitly: a NaN would
+        // silently PASS the tolerance comparison below (every
+        // comparison with NaN is false), so it must fail here
+        // (audit fix 8).
+        for (double v : {pi, r, p})
+            if (!std::isfinite(v) || v < 0.0 || v > 1.0) ++badFinite;
         if (std::fabs(pi - fx.pi) > 1e-6
             || std::fabs(r - fx.r) > 1e-6
             || std::fabs(p - fx.p) > 1e-6)
             ++bad;
     }
+    check("model: fixture outputs finite and within [0,1]",
+          badFinite == 0);
     check("model: C++ matches Python on generated fixtures", bad == 0);
 }
 
@@ -409,6 +484,8 @@ int main() {
     testModelStructural();
     testModelMonotonicity();
     testPayment();
+    testPaymentState();
+    testNukiNotInPi();
     testModelFixtures();
     std::printf("test_defense: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

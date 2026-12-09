@@ -48,10 +48,10 @@ void feedTracker(PublicTracker& tr, const json& e) {
     else if (t == "reach") tr.onReach(actor);
     else if (t == "reach_accepted") tr.onReachAccepted(actor);
     else if (t == "nukidora") tr.onNukidora(actor);
-    else if (t == "pon" || t == "chi" || t == "daiminkan" ||
-             t == "ankan")
-        tr.onCall(actor, true);
-    else if (t == "kakan") tr.onCall(actor, false);
+    else if (t == "pon" || t == "chi" || t == "daiminkan")
+        tr.onCall(actor, CallKind::Open);
+    else if (t == "ankan") tr.onCall(actor, CallKind::Ankan);
+    else if (t == "kakan") tr.onCall(actor, CallKind::Kakan);
     else if (t == "hora") tr.onHora(actor, e.value("target", -1));
     else if (t == "ryukyoku" || t == "end_kyoku") tr.onKyokuEnd();
 }
@@ -173,12 +173,16 @@ struct Oracle {
             acceptedIdx[actor] = i;
         } else if (t == "nukidora") {
             info.seats[actor].nukiCount++;
-        } else if (t == "pon" || t == "chi" || t == "daiminkan" ||
-                   t == "ankan") {
+        } else if (t == "pon" || t == "chi" || t == "daiminkan") {
+            info.seats[actor].meldCount++;
+            info.seats[actor].openMeldCount++;
+        } else if (t == "ankan") {
+            // Closed kan: a meld for progression, but the hand
+            // stays closed (openMeldCount unchanged).
             info.seats[actor].meldCount++;
         }
-        // kakan: converts a pon, meld count unchanged. All other
-        // event types carry no public-info change.
+        // kakan: converts a pon, both counts unchanged. All
+        // other event types carry no public-info change.
     }
 
     // After the kyoku's last event: a still-open window resolved
@@ -204,6 +208,8 @@ std::string diffInfo(const PublicInfo& a, const PublicInfo& b) {
             return who + "passedAfterRiichi";
         if (x.nukiCount != y.nukiCount) return who + "nukiCount";
         if (x.meldCount != y.meldCount) return who + "meldCount";
+        if (x.openMeldCount != y.openMeldCount)
+            return who + "openMeldCount";
     }
     return "unknown";
 }

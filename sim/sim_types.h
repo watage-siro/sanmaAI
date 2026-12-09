@@ -244,6 +244,14 @@ inline sanma::PublicInfo publicInfoOf(const View& v) {
         s.passedAfterRiichi = v.passedAfterRiichi[p];
         s.nukiCount = v.nuki[p];
         s.meldCount = static_cast<int>(v.melds[p].size());
+        // Open melds: pon / chi / daiminkan, plus kakan (it is a
+        // converted pon, so it still marks the hand open). Ankan
+        // does not open.
+        for (const auto& m : v.melds[p])
+            if (m.kind == MeldKind::Pon || m.kind == MeldKind::Chi ||
+                m.kind == MeldKind::Daiminkan ||
+                m.kind == MeldKind::Kakan)
+                s.openMeldCount++;
     }
     return info;
 }

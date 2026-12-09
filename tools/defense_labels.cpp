@@ -879,7 +879,8 @@ struct Replay {
         {
             std::ostringstream f;
             f << "{\"review_id\":\"" << review
-              << "\",\"decision_id\":" << decisionId << ",\"nuki\":["
+              << "\",\"decision_id\":" << decisionId
+              << ",\"honba_rate\":" << honbaRate << ",\"nuki\":["
               << tracker.info().seats[0].nukiCount << ","
               << tracker.info().seats[1].nukiCount << ","
               << tracker.info().seats[2].nukiCount << "],\"pub\":[";
@@ -1146,7 +1147,7 @@ struct Replay {
             clearAllIppatsu();
             k.callsMade++;
             if (type == "pon") s.kuikaeType = idx;
-            tracker.onCall(actor, true);
+            tracker.onCall(actor, CallKind::Open);
             return 0;
         }
         if (type == "ankan" || type == "kakan") {
@@ -1179,7 +1180,7 @@ struct Replay {
                         m.fromHand++;
                     }
                 s.melds.push_back(m);
-                tracker.onCall(actor, true);
+                tracker.onCall(actor, CallKind::Ankan);
             } else {
                 tileType = tileOf(ev, "pai");
                 anyRed = redOf(ev, "pai");
@@ -1201,7 +1202,7 @@ struct Replay {
                     anomaly(i, "kakan_without_pon",
                             "seat " + std::to_string(actor));
                 if (tileType >= 0) k.pubCounts[tileType]++;
-                tracker.onCall(actor, false);
+                tracker.onCall(actor, CallKind::Kakan);
             }
             clearAllIppatsu();
             k.callsMade++;
@@ -1394,6 +1395,7 @@ struct FileOutcome {
     long rows = 0;
     long labelPositives = 0;
     long ronHoraRecords = 0;
+    int honbaRate = 200; // ron honba charge used for this file
     std::string streamHash; // hex, event stream excl. review_meta
 };
 
@@ -1403,6 +1405,7 @@ FileOutcome runFile(const std::string& path,
                     std::ofstream& rowsOut, std::ofstream& featsOut) {
     FileOutcome fo;
     fo.review = reviewFallback;
+    fo.honbaRate = honbaRate;
     std::ifstream in(path);
     if (!in) {
         anomalies.push_back({reviewFallback, -1, "cannot_open", path});
@@ -1622,7 +1625,7 @@ int main(int argc, char** argv) {
     {
         std::ofstream mf(outDir + "/manifest.csv");
         mf << "review_id,rules_tag,platform,split,group_id,kyoku_"
-              "count,decision_points\n";
+              "count,decision_points,honba_rate\n";
         std::vector<FileOutcome> sorted = outcomes;
         std::sort(sorted.begin(), sorted.end(),
                   [](const FileOutcome& a, const FileOutcome& b) {
@@ -1659,7 +1662,8 @@ int main(int argc, char** argv) {
             }
             mf << fo.review << "," << tag << "," << platform << ","
                << split << "," << groupOf[fo.review] << ","
-               << fo.kyokus << "," << fo.decisions << "\n";
+               << fo.kyokus << "," << fo.decisions << ","
+               << fo.honbaRate << "\n";
         }
     }
 

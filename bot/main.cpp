@@ -749,10 +749,12 @@ struct Bot {
         } else if (type == "nukidora") {
             pub.onNukidora(actor);
         } else if (type == "pon" || type == "chi" ||
-                   type == "daiminkan" || type == "ankan") {
-            pub.onCall(actor, true);
+                   type == "daiminkan") {
+            pub.onCall(actor, CallKind::Open);
+        } else if (type == "ankan") {
+            pub.onCall(actor, CallKind::Ankan);
         } else if (type == "kakan") {
-            pub.onCall(actor, false);
+            pub.onCall(actor, CallKind::Kakan);
         } else if (type == "hora") {
             pub.onHora(actor, ev.value("target", -1));
         } else if (type == "ryukyoku" || type == "end_kyoku") {

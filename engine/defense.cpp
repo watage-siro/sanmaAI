@@ -169,6 +169,11 @@ double expectedRonPayment(bool oppIsDealer, int oppState,
            200.0 * honba;
 }
 
+int paymentStateOf(const SeatPublicInfo& opp) {
+    if (opp.riichi) return 2;
+    return opp.openMeldCount > 0 ? 1 : 0;
+}
+
 void PublicTracker::onDahai(int seat, int tileType) {
     if (seat < 0 || seat >= 3 || tileType < 0 || tileType >= kTileTypes)
         return;
