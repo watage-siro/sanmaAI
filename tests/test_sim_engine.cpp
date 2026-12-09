@@ -3725,6 +3725,7 @@ static std::string parityDiff(const sanma::PublicInfo& a,
         std::string who = "seat " + std::to_string(p) + " ";
         if (x.discardCounts != y.discardCounts) return who + "discardCounts";
         if (x.dahaiCount != y.dahaiCount) return who + "dahaiCount";
+        if (x.draws != y.draws) return who + "draws";
         if (x.riichi != y.riichi) return who + "riichi";
         if (x.riichiDeclared != y.riichiDeclared)
             return who + "riichiDeclared";

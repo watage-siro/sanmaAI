@@ -249,6 +249,7 @@ struct Game {
             v.riichiDeclTile[p] = st[p].riichiDeclTile;
             v.riichiDeclOrdinal[p] = st[p].riichiDeclOrdinal;
             v.passedAfterRiichi[p] = st[p].passedAfterRiichi;
+            v.draws[p] = st[p].allDraws;
         }
         v.doraIndicators = indicatorTypes();
         v.drawable = drawable();

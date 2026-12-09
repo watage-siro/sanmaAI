@@ -116,6 +116,57 @@ static void testTrackerBasics() {
               !tr3.windowOpen());
 }
 
+// Phase 4.1a supply: per-seat draw counts with the labeler's
+// SeatSt::draws semantics -- one per tsumo event for the seat,
+// rinshan draws (after kan / nukidora) included, since they are
+// tsumo events in the stream. Draws are NOT discards: a kan or
+// nuki adds a draw without a dahai, and a pon turn adds a dahai
+// without a draw.
+static void testTrackerDraws() {
+    PublicTracker tr;
+    tr.onTsumo(0);
+    tr.onDahai(0, 9);
+    tr.onTsumo(1);
+    tr.onDahai(1, 18);
+    tr.onTsumo(2);
+    tr.onDahai(2, 27);
+    tr.onTsumo(0);
+    tr.onDahai(0, 10);
+    check("draws: one per tsumo event",
+          tr.info().seats[0].draws == 2 &&
+              tr.info().seats[1].draws == 1 &&
+              tr.info().seats[2].draws == 1);
+    // Rinshan after an ankan: the kan itself is not a draw, the
+    // replacement tsumo is.
+    tr.onCall(1, CallKind::Ankan);
+    check("draws: kan itself is not a draw",
+          tr.info().seats[1].draws == 1);
+    tr.onTsumo(1);
+    check("draws: rinshan after kan counts",
+          tr.info().seats[1].draws == 2);
+    // Rinshan after nukidora: same.
+    tr.onNukidora(2);
+    tr.onTsumo(2);
+    check("draws: rinshan after nuki counts",
+          tr.info().seats[2].draws == 2);
+    // Out-of-range seats never count (and never crash).
+    tr.onTsumo(-1);
+    tr.onTsumo(3);
+    check("draws: invalid seat ignored",
+          tr.info().seats[0].draws == 2 &&
+              tr.info().seats[1].draws == 2 &&
+              tr.info().seats[2].draws == 2);
+    // Draws and discards are independent counters.
+    check("draws: distinct from dahaiCount",
+          tr.info().seats[0].dahaiCount == 2 &&
+              tr.info().seats[1].dahaiCount == 1);
+    tr.resetKyoku();
+    check("draws: reset clears counts",
+          tr.info().seats[0].draws == 0 &&
+              tr.info().seats[1].draws == 0 &&
+              tr.info().seats[2].draws == 0);
+}
+
 static void testPassRecording() {
     // Seat 0 in accepted riichi; seat 1 discards 1p; the next draw
     // confirms the pass.
@@ -498,6 +549,7 @@ static void testPaymentFixtures() {
 int main() {
     testExactSafety();
     testTrackerBasics();
+    testTrackerDraws();
     testPassRecording();
     testKakanExclusion();
     testModelStructural();

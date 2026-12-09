@@ -153,6 +153,30 @@ int main() {
               fin.seats[2].discardCounts[25] == 1);
     check("bot-batch: bot seat untouched",
           fin.seats[0] == SeatPublicInfo{});
+    // Phase 4.1a supply: per-seat draw counts through the bot's
+    // own trackEvent forwarding (tsumo events at stream indices
+    // 2/9 for seat 1, 7/11 for seat 2; the bot never draws).
+    check("bot-batch: draw counts tracked per seat",
+          fin.seats[0].draws == 0 && fin.seats[1].draws == 2 &&
+              fin.seats[2].draws == 2);
+    // Phase 4.1a supply: honba read from start_kyoku, reset by
+    // the next kyoku's start_kyoku.
+    {
+        Bot bot;
+        json kyoku1 = json::array();
+        kyoku1.push_back({{"type", "start_game"}, {"id", 0}});
+        json sk1 = makeStream()[1];
+        sk1["honba"] = 3;
+        kyoku1.push_back(sk1);
+        processBatch(bot, kyoku1);
+        check("bot-batch: honba read from start_kyoku", bot.honba == 3);
+        json kyoku2 = json::array();
+        json sk2 = makeStream()[1];
+        sk2["honba"] = 1;
+        kyoku2.push_back(sk2);
+        processBatch(bot, kyoku2);
+        check("bot-batch: honba reset per kyoku", bot.honba == 1);
+    }
 
     // Split configurations: batch sizes; every boundary snapshot
     // must equal the reference state at the same event count.

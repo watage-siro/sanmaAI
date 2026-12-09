@@ -107,7 +107,12 @@ struct Oracle {
                 ++anomalies; // sanma streams never act from seat 3+
             return;
         }
-        if (t == "dahai") {
+        if (t == "tsumo") {
+            // Phase 4.1a: per-seat draw counts (labeler
+            // SeatSt::draws semantics; rinshan draws are tsumo
+            // events and count).
+            info.seats[actor].draws++;
+        } else if (t == "dahai") {
             if (wOpen) ++anomalies; // previous window never resolved
             const int tile = tileIndex(e.value("pai", ""));
             if (tile < 0) {
@@ -197,6 +202,7 @@ std::string diffInfo(const PublicInfo& a, const PublicInfo& b) {
         std::string who = "seat " + std::to_string(p) + " ";
         if (x.discardCounts != y.discardCounts) return who + "discardCounts";
         if (x.dahaiCount != y.dahaiCount) return who + "dahaiCount";
+        if (x.draws != y.draws) return who + "draws";
         if (x.riichi != y.riichi) return who + "riichi";
         if (x.riichiDeclared != y.riichiDeclared)
             return who + "riichiDeclared";

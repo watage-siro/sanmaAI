@@ -195,6 +195,11 @@ struct View {
     bool drawnFromRinshan = false;
     int ownDraws = 0;  // own draws this kyoku incl. rinshan (junme)
     int liveDraws = 0; // own live-wall draws this kyoku
+    // Per-seat draw counts this kyoku, rinshan included (the
+    // engine's PState::allDraws; phase 4.1a supply for the
+    // defense model's oppDraws -- labeler SeatSt::draws
+    // semantics). ownDraws == draws[self].
+    std::array<int, 3> draws{};
     int callsMade = 0; // calls (pon/kan/nuki) by anyone this kyoku
     // Own furiten flags that are not derivable from the rivers:
     bool selfTempFuriten = false;
@@ -236,6 +241,7 @@ inline sanma::PublicInfo publicInfoOf(const View& v) {
     for (int p = 0; p < 3; ++p) {
         sanma::SeatPublicInfo& s = info.seats[p];
         s.discardCounts = v.discardCounts[p];
+        s.draws = v.draws[p];
         for (int t = 0; t < sanma::kTileTypes; ++t)
             s.dahaiCount += v.discardCounts[p][t];
         s.riichiDeclared = s.riichi = v.riichi[p];

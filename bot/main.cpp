@@ -93,6 +93,13 @@ struct Bot {
 
     // Kyoku state (reset on start_kyoku).
     int oya = -1;
+    // Honba count, read from every start_kyoku event (phase
+    // 4.1a supply, contract section 5.3-2): each kyoku opens
+    // with a start_kyoku carrying the current honba, so the
+    // per-kyoku reset is automatic. Consulted only by the
+    // defense path (expectedRonPayment adds 200 x honba
+    // itself; never add it at a call site).
+    int honba = 0;
     int bakaze = 27, jikaze = 27;      // tile indices of round/seat wind
     std::vector<int> scores;           // scores at kyoku start
     std::vector<int> doraIndicators;   // tile indices, grows on kan dora
@@ -620,6 +627,7 @@ struct Bot {
             riichi = riichiDeclared = pendingReach = false;
             kita = 0;
             oya = ev.value("oya", -1);
+            honba = ev.value("honba", 0);
             bakaze = tileIndex(ev.value("bakaze", "E"));
             jikaze = (id >= 0 && oya >= 0) ? 27 + ((id - oya + 3) % 3) : 27;
             scores.clear();

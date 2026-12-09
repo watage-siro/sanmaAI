@@ -52,6 +52,15 @@ namespace sanma {
 struct SeatPublicInfo {
     Counts discardCounts{}; // full history, called-away tiles included
     int dahaiCount = 0;
+    // Tsumo-event count this kyoku, rinshan draws included --
+    // the phase-2 labeler's SeatSt::draws semantics (one per
+    // tsumo event for this seat; kan / nuki replacement draws
+    // are tsumo events in the stream, so they count). Added in
+    // phase 4.1a as state recording only (contract section
+    // 5.3-1): the phase-3 pi model consumes it as oppDraws.
+    // dahaiCount is NOT a substitute (kans/nuki add draws
+    // without discards; pon turns add discards without draws).
+    int draws = 0;
     bool riichiDeclared = false; // reach seen, paired with its dahai
     bool riichi = false;         // riichi accepted
     int riichiDeclTile = -1;     // tile type of the declaration discard
@@ -69,7 +78,7 @@ struct SeatPublicInfo {
 
     bool operator==(const SeatPublicInfo& o) const {
         return discardCounts == o.discardCounts &&
-               dahaiCount == o.dahaiCount &&
+               dahaiCount == o.dahaiCount && draws == o.draws &&
                riichiDeclared == o.riichiDeclared && riichi == o.riichi &&
                riichiDeclTile == o.riichiDeclTile &&
                riichiDeclOrdinal == o.riichiDeclOrdinal &&
@@ -238,8 +247,11 @@ public:
 
     void onDahai(int seat, int tileType);
     void onTsumo(int seat) {
-        (void)seat;
         closeWindow(false);
+        // Every tsumo event counts for its seat, rinshan draws
+        // included (they are tsumo events in the stream) --
+        // labeler SeatSt::draws semantics (phase 4.1a).
+        if (seat >= 0 && seat < 3) info_.seats[seat].draws++;
     }
     // A call by `seat`: confirms the pending discard passed.
     //   Open  = pon / chi / daiminkan: meldCount and
