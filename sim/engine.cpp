@@ -280,7 +280,21 @@ struct Game {
     int countDoraAll(const Counts& full, int p, int redFives) const {
         int n = 0;
         auto countFor = [&](const std::vector<int>& inds) {
-            for (int ind : inds) n += full[doraFromIndicator(ind)];
+            for (int ind : inds) {
+                n += full[doraFromIndicator(ind)];
+                // Nukied Norths also scan as indicator dora when
+                // an indicator points at North (a West indicator),
+                // on top of the flat nukidora bonus below -- the
+                // same stacking as scoreHand's countDora (audit
+                // gap G4). This fallback serves situational-only
+                // wins, which scoreHand rejects; without the term
+                // a child houtei-only ron at 30 fu with 2 nukied
+                // Norths and a West indicator paid 3 han / 3900
+                // instead of 5 han / 8000 (Codex verification of
+                // cf69e11, must-fix 2).
+                if (doraFromIndicator(ind) == kNorth)
+                    n += st[p].nuki();
+            }
         };
         countFor(indicatorTypes());
         if (st[p].riichi) countFor(uraTypes());

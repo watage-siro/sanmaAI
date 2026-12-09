@@ -760,6 +760,26 @@ int main() {
               std::to_string(r.totalPoints));
         check("nuki stacking kazoe dora", r.dora == 5);
     }
+    { // Paired boundary: one fewer red than the kazoe fixture
+      // above -> 12 han, which is NOT kazoe (base stays 6000).
+      // Same dora 5 (9s x2 + stacking 3) and nukidora 3; han =
+      // 3 (riichi+pinfu+tsumo) + 5 + 1 (red) + 3 = 12; child
+      // tsumo 6000/12000, total 18000.
+        auto ctx = baseCtx(S, E); ctx.riichi = 1; ctx.tsumo = true;
+        ctx.doraIndicators = {29, 25}; // W, 8s
+        ctx.nukidora = 3;
+        ctx.redFives = 1;
+        auto r = run(pinfuHand, {}, "8s", ctx);
+        check("nuki stacking 12han not kazoe",
+              r.win && r.yakuman == 0 && r.han == 12 &&
+              r.totalPoints == 18000 && r.tsumoFromDealer == 12000 &&
+              r.tsumoFromNonDealer == 6000,
+              "got win=" + std::to_string(r.win) + " han=" +
+              std::to_string(r.han) + " yakuman=" +
+              std::to_string(r.yakuman) + " total=" +
+              std::to_string(r.totalPoints));
+        check("nuki stacking 12han dora", r.dora == 5);
+    }
     { // Negative: East indicator -> dora is South; no stacking.
       // Riichi+pinfu 2 + nukidora 2 = 4 han, dora 0.
         auto ctx = baseCtx(S, E); ctx.riichi = 1;

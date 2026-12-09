@@ -49,20 +49,25 @@
 // payment WITH the hora record's ura_markers and compares
 // against the recorded deltas exactly.
 //
-// Majsoul-truth adjustments (LABELER ONLY -- engine/score.cpp is
-// gameplay code and is not touched in phase 2): the audit over
-// the 48-log corpus (200 ron records) proved three scoring
-// facts scoreHand does not implement, each pinned by exact
-// payment deltas (docs/defense-phase2-labels-2026-12-09.md):
+// Majsoul-truth adjustments: the phase-2 audit over the 48-log
+// corpus (200 ron records) proved three scoring facts the
+// then-current scoreHand did not implement, each pinned by
+// exact payment deltas (docs/defense-phase2-labels-2026-12-09.md):
 //   * ikkitsuukan and shousangen are missing yaku in score.cpp
 //     (sanshoku doukou likewise; no corpus instance), and
 //   * a nukied North ALSO counts as a dora tile whenever a
 //     regular or ura indicator points at North (Majsoul scans
 //     the nukied Norths for indicator dora, on top of the flat
 //     nukidora bonus).
-// evalRon adds both on top of scoreHand so the labels carry the
-// real game's payments. The engine gaps are reported as phase-2
-// findings for a separate fix.
+// In phase 2 the labeler added both on top of scoreHand so the
+// labels carry the real game's payments. score.cpp has since
+// been fixed (commit cf69e11), so evalRon now takes ordinary
+// wins from scoreHand as-is; the labeler-side helpers
+// (missingYakuBonus, nukiIndicatorDora via countDoraAll) remain
+// ONLY for the situational-only fallback -- hands scoreHand
+// rejects whose sole yaku is situational -- where the han is
+// assembled by hand. (Codex verification of cf69e11, must-fix
+// 1: the ordinary path double-counted both adjustments.)
 //
 // Usage:
 //   defense_labels <logs-dir> <corpus-index.csv> <out-dir>
@@ -353,8 +358,9 @@ struct Replay {
     // Extra dora from nukied Norths under indicators pointing at
     // North (regular indicators always; ura only when the winner
     // declared riichi and ura are revealed for this evaluation).
-    // Corpus-proven Majsoul behavior; scoreHand's countDora scans
-    // only tiles physically in the hand (header note).
+    // Corpus-proven Majsoul behavior. Used by countDoraAll for
+    // the situational-only fallback; scoreHand's countDora now
+    // implements the same stacking for scored wins (cf69e11).
     int nukiIndicatorDora(int q, bool useUra,
                           const std::vector<int>& uraInds) const {
         int per = 0;
@@ -366,14 +372,16 @@ struct Replay {
         return per * tracker.info().seats[q].nukiCount;
     }
 
-    // Han from the yaku score.cpp does not implement --
-    // ikkitsuukan, shousangen, sanshoku doukou -- taken as the
-    // maximum over all decompositions of the completed hand
-    // (Majsoul scores the best decomposition). 0 when the hand
-    // is not complete or no decomposition carries one. Meld
-    // groups are triplet-family in sanma (no chi) and enter as
-    // fixed sets; the straight of an ittsu therefore always lies
-    // in the closed part.
+    // Han from ikkitsuukan, shousangen, sanshoku doukou, taken
+    // as the maximum over all decompositions of the completed
+    // hand (Majsoul scores the best decomposition). 0 when the
+    // hand is not complete or no decomposition carries one.
+    // Meld groups are triplet-family in sanma (no chi) and enter
+    // as fixed sets; the straight of an ittsu therefore always
+    // lies in the closed part. Since cf69e11 scoreHand scores
+    // these yaku itself; this helper now feeds only the
+    // situational-only fallback in evalRon (and its > 0 test
+    // there), never the ordinary scoreHand-success path.
     int missingYakuBonus(const Counts& closed, int winTile,
                          const std::vector<Meld>& melds) const {
         Counts full = closed;
@@ -469,20 +477,26 @@ struct Replay {
         const bool dealer = (q == k.oya);
         ScoreResult sr = scoreHand(closed, melds, tileType, ctx);
         const int bonus = missingYakuBonus(closed, tileType, melds);
-        const int nukiInd = nukiIndicatorDora(q, useUra, uraInds);
         if (sr.win) {
             re.legal = true;
             re.fu = sr.fu;
             if (sr.yakuman > 0) {
-                // Pattern yakuman: dora / missing-yaku adjustments
-                // do not stack; payment is fixed by the pattern.
+                // Pattern yakuman: dora adjustments do not stack;
+                // payment is fixed by the pattern.
                 re.han = sr.han;
                 Payments pay = paymentsFor(sr.han, sr.fu, dealer,
                                            false, sr.yakuman);
                 re.ronPoints = pay.ron + honbaRate * k.honba;
                 return re;
             }
-            re.han = sr.han + bonus + nukiInd;
+            // scoreHand (fixed in cf69e11) already carries the
+            // ittsu / shousangen / doukou han and the nukied-North
+            // indicator stacking; adding the labeler's legacy
+            // bonus / nukiInd here again would double-count them
+            // (Codex verification of cf69e11, must-fix 1). The
+            // helpers below remain only for the situational-only
+            // fallback, where scoreHand rejects the hand.
+            re.han = sr.han;
             if (sit != Sit::None) re.han += 1;
             Payments pay =
                 paymentsFor(re.han, sr.fu, dealer, false, 0);

@@ -72,6 +72,13 @@
 //      callback for a declaration discard the tracker prefix
 //      already holds the acceptance, and the sim's riichi flag
 //      (set at declaration) reads as accepted in publicInfoOf.
+//   Y. Situational-only payout with nukied Norths: the fallback
+//      dora count stacks each nukied North as indicator dora per
+//      West indicator, on top of the flat nukidora bonus (two
+//      mined hanchan pinned: Codex's worked example -- child
+//      houtei-only ron, 30 fu, 2 Norths, one West indicator pays
+//      5 han / 8000, not 3 han / 3900 -- and its dealer form,
+//      5 han mangan).
 
 #include <algorithm>
 #include <cstdio>
@@ -767,9 +774,11 @@ static OracleWin oracleEval(const ReplayState& rp, int winner, int winType,
         sitFu = sanma::fuForCompleteHand(closedC, melds, winType, ctx);
     ow.complete = sr.win || sitFu > 0;
     if (!ow.complete) return ow;
+    int nukiIndDora = 0;
     for (int ind : rp.indicators) {
         const int d = doraFromIndicator(ind);
         ow.indicatorDora += full[d];
+        if (d == sanma::kNorth) nukiIndDora += pl.nuki;
         for (const auto& m : pl.melds)
             for (const auto& t : m.tiles)
                 if (t.type == d) ow.meldDora++;
@@ -780,8 +789,13 @@ static OracleWin oracleEval(const ReplayState& rp, int winner, int winType,
         ow.yakuman = sr.yakuman;
         if (situational && sr.yakuman == 0) ow.han += 1;
     } else {
+        // Situational-only: the engine's countDoraAll fallback,
+        // including the nukied-North indicator stacking (visible
+        // indicators; the oracle has no ura source -- a
+        // pre-existing limitation, unchanged).
         ow.situationalOnly = true;
-        ow.han = 1 + ow.indicatorDora + redFives + pl.nuki;
+        ow.han = 1 + ow.indicatorDora + redFives + pl.nuki +
+                 nukiIndDora;
         ow.fu = sitFu;
     }
     ow.pay = sanma::paymentsFor(ow.han, ow.fu, winner == rp.oya, tsumo,
@@ -5194,6 +5208,247 @@ static void testSituationalRon() {
     }
 }
 
+// ------------------------------------------------------------------
+// Y. Situational-only payout stacks nukied Norths as indicator
+// dora (scorefix must-fix 2 / Codex verification of cf69e11):
+// when scoreHand rejects a hand whose only yaku is situational,
+// the engine's fallback dora count (countDoraAll) must add, per
+// indicator pointing at North, one dora per nukied North -- on
+// top of the flat nukidora bonus -- exactly like scoreHand's
+// countDora. Codex's worked example: child houtei-only ron,
+// 30 fu, 2 extracted Norths, one West indicator and no other
+// dora -> the Norths are worth 2 (flat) + 2 (stacking), so the
+// hand is 1 (houtei) + 4 = 5 han and pays 8000, not 3 han /
+// 3900. The pins below replay two mined hanchan: the worked
+// example itself and its dealer form (5 han mangan).
+// ------------------------------------------------------------------
+
+// Nukis every North it can, kans for extra indicators and
+// draws, opens with pons of non-yakuhai terminals/honors (an
+// open hand cannot hide behind pinfu), and only ever rons the
+// kyoku's final discard.
+class NukiHouteiSeeker : public Player {
+public:
+    const char* name() const override { return "nuki-houtei-seeker"; }
+    Action onDraw(const View& v) override {
+        const Counts c = countsOf(v.hand);
+        if (v.hasDrawn && v.drawable > 0 && c[sanma::kNorth] >= 1) {
+            Action a;
+            a.type = ActType::Nuki;
+            return a;
+        }
+        if (v.hasDrawn && v.drawable > 0)
+            for (int t = 0; t < sanma::kTileTypes; ++t) {
+                // No yakuhai quads: a dragon / value-wind ankan
+                // would hand the hand a yaku and end the
+                // situational-only hunt.
+                const bool yakuhaiTile = t >= 31 ||
+                                         t == v.seatWind() ||
+                                         t == v.roundWind;
+                if (t != sanma::kNorth && c[t] >= 4 && !yakuhaiTile) {
+                    Action a;
+                    a.type = ActType::Ankan;
+                    a.tileType = t;
+                    return a;
+                }
+            }
+        Action a;
+        a.type = ActType::Discard;
+        a.tileType = SituationalSeeker::bestDiscardType(v);
+        for (const auto& pt : v.hand)
+            if (pt.type == a.tileType && pt.red) {
+                a.discardRed = true;
+                break;
+            }
+        return a;
+    }
+    Action onDiscard(const View& v, int, PhysTile tile, bool) override {
+        if (v.drawable == 0) {
+            Action a;
+            a.type = ActType::Ron; // houtei window (engine validates)
+            return a;
+        }
+        if (v.riichi[v.self]) return {};
+        const Counts c = countsOf(v.hand);
+        if (c[tile.type] < 2) return {};
+        const bool toh =
+            tile.type >= 27 || tile.type % 9 == 0 || tile.type % 9 == 8;
+        const bool yakuhaiTile = tile.type >= 31 ||
+                                 tile.type == v.seatWind() ||
+                                 tile.type == v.roundWind;
+        if (toh && !yakuhaiTile) {
+            Action a;
+            a.type = c[tile.type] >= 3 ? ActType::Daiminkan
+                                       : ActType::Pon;
+            return a;
+        }
+        return {};
+    }
+    Action onKan(const View&, int, KanWindow, int) override { return {}; }
+    Action onNuki(const View&, int) override { return {}; }
+};
+
+// Tsumogiri, except it actually takes a tsumo win when the drawn
+// tile completes a scoring hand -- keeps hanchan moving (dealer
+// rotates, renchan chains break) without ever feeding the
+// seeker's ron windows on purpose.
+class TsumogiriWinner : public Player {
+public:
+    const char* name() const override { return "tsumogiri-winner"; }
+    Action onDraw(const View& v) override {
+        if (v.hasDrawn) {
+            Counts c = countsOf(v.hand);
+            c[v.drawn.type]--;
+            const auto waits =
+                shapeWaits(c, (int)v.melds[v.self].size());
+            if (std::find(waits.begin(), waits.end(), v.drawn.type) !=
+                waits.end()) {
+                sanma::ScoreContext ctx;
+                ctx.seatWind = v.seatWind();
+                ctx.roundWind = v.roundWind;
+                ctx.tsumo = true;
+                ctx.doraIndicators = v.doraIndicators;
+                ctx.nukidora = v.nuki[v.self];
+                ctx.redFives = redsOf(v.hand) + redsOfMelds(v.melds[v.self]);
+                const auto melds = toScoreMelds(v.melds[v.self]);
+                if (sanma::scoreHand(c, melds, v.drawn.type, ctx).win) {
+                    Action a;
+                    a.type = ActType::Tsumo;
+                    return a;
+                }
+            }
+            // Ankan a dealt quad: flips another dora indicator
+            // into the kyoku (more chances one points at North).
+            for (int t = 0; t < sanma::kTileTypes; ++t)
+                if (c[t] >= 4 && v.drawable > 0) {
+                    Action a;
+                    a.type = ActType::Ankan;
+                    a.tileType = t;
+                    return a;
+                }
+        }
+        Action a;
+        a.type = ActType::Discard;
+        const PhysTile d = v.hasDrawn ? v.drawn : v.hand.front();
+        a.tileType = d.type;
+        a.discardRed = d.red;
+        return a;
+    }
+    Action onDiscard(const View& v, int, PhysTile tile, bool) override {
+        // Daiminkan a held triplet: another indicator flip.
+        const Counts c = countsOf(v.hand);
+        if (v.drawable > 0 && c[tile.type] >= 3) {
+            Action a;
+            a.type = ActType::Daiminkan;
+            return a;
+        }
+        return {};
+    }
+    Action onKan(const View&, int, KanWindow, int) override { return {}; }
+    Action onNuki(const View&, int) override { return {}; }
+};
+
+// Replay one mined hanchan (seeker at sSeat) and look for the
+// pinned situational-only scenario: the seeker rons the kyoku's
+// final discard with a yaku-less hand, 2 nukied Norths, exactly
+// one West indicator and no other dora, so the stacking makes
+// han = 1 (houtei) + 2 (flat nukidora) + 2 (stacking) = 5 and
+// the winner delta must be payBase + 200 * honba. Returns true
+// when the scenario is found AND paid correctly; on a payout
+// mismatch, detail carries the observed numbers.
+static bool scanSituationalFixture(uint64_t hanchanSeed, int sSeat,
+                                   bool wantDealer, int wantFu,
+                                   int payBase, std::string& detail) {
+    NukiHouteiSeeker seeker;
+    TsumogiriWinner t1, t2;
+    std::array<Player*, 3> lu{};
+    int ti = 0;
+    for (int s = 0; s < 3; ++s)
+        lu[s] = (s == sSeat) ? static_cast<Player*>(&seeker)
+                             : static_cast<Player*>(ti++ == 0 ? &t1
+                                                              : &t2);
+    std::ostringstream log;
+    EngineOptions opt;
+    opt.log = &log; // validate off: the seeker's last-tile ron
+    // attempts are often not wins (silent engine fallbacks)
+    playHanchan(lu, hanchanSeed, opt);
+    ReplayState rp;
+    int tsumoCount = 0;
+    for (const auto& e : parseLog(log.str())) {
+        const std::string ty = e.value("type", "");
+        if (ty == "start_kyoku") tsumoCount = 0;
+        if (ty == "tsumo") ++tsumoCount;
+        if (ty == "hora") {
+            const int winner = e.value("actor", -1);
+            const int target = e.value("target", -1);
+            // Ron on the kyoku's final discard (houtei): all 55
+            // draws (rinshan included) are spent.
+            if (winner == sSeat && target != winner &&
+                tsumoCount == 55 && rp.pool == 0) {
+                bool wred = false;
+                const int wt = typeFromName(e.value("pai", ""), wred);
+                const OracleWin ow =
+                    oracleEval(rp, winner, wt, wred, false, true);
+                int per = 0;
+                for (int ind : rp.indicators)
+                    if (doraFromIndicator(ind) == sanma::kNorth)
+                        ++per;
+                const int reds = redsOf(rp.p[winner].hand) +
+                                 redsOfMelds(rp.p[winner].melds) +
+                                 (wred ? 1 : 0);
+                if (ow.complete && ow.situationalOnly &&
+                    rp.p[winner].nuki == 2 && per == 1 &&
+                    ow.indicatorDora == 0 && reds == 0 &&
+                    (rp.oya == winner) == wantDealer &&
+                    ow.fu == wantFu) {
+                    const int pay = payBase + 200 * rp.honba;
+                    const auto& d = e["deltas"];
+                    if (ow.han == 5 &&
+                        d[target].get<int>() == -pay &&
+                        d[winner].get<int>() == pay)
+                        return true;
+                    detail =
+                        "situational nuki-stacking payout "
+                        "mismatch: oracle han " +
+                        std::to_string(ow.han) + " fu " +
+                        std::to_string(ow.fu) + ", winner delta " +
+                        std::to_string(d[winner].get<int>()) +
+                        ", want " + std::to_string(pay);
+                    return false;
+                }
+            }
+        }
+        applyEvent(rp, e);
+        if (ty == "hora") rp.pool = 0;
+    }
+    detail = "mined scenario not found in the replayed hanchan";
+    return false;
+}
+
+static void testSituationalNukiStacking() {
+    // Mined fixtures (seed search over this lineup, 2026-12-09):
+    // the natural conjunction -- situational-only win, nukied
+    // Norths, an indicator pointing at North -- is too rare for
+    // an in-suite search (2 hits in ~1,900 hanchan), so the test
+    // replays two mined hanchan and pins the payout in each.
+    // Seed 1879 is Codex's worked example verbatim (child winner,
+    // 30 fu): 5 han pays 8000; pre-fix it paid 3900 (3 han).
+    // Seed 501 is the dealer form (40 fu): 5 han mangan pays
+    // 12000; pre-fix it paid 7700 (3 han 40 fu).
+    std::string dA, dB;
+    const bool okA = scanSituationalFixture(1879 * 104729 + 11, 1,
+                                            false, 30, 8000, dA);
+    check("Y situational-only houtei ron stacks nukied Norths as "
+          "indicator dora (worked example: child, 30 fu, 5 han / "
+          "8000, not 3 han / 3900)",
+          okA, dA);
+    const bool okB = scanSituationalFixture(501 * 104729 + 11, 0,
+                                            true, 40, 12000, dB);
+    check("Y situational-only nuki stacking, dealer form (5 han "
+          "mangan, not 3 han 40 fu)",
+          okB, dB);
+}
+
 int main() {
     // SIM_TEST_ONLY=D (etc.) runs a single scenario group; a
     // diagnostic aid, unset in normal `make test` runs.
@@ -5254,6 +5509,7 @@ int main() {
         testPublicInfoParity();
         testDeclarationDiscardRon();
     }
+    if (want("Y")) testSituationalNukiStacking();
     std::printf("test_sim_engine: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

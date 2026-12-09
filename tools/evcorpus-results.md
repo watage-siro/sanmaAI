@@ -117,16 +117,24 @@ differing position was enumerated and attributed by ablation
 (per-position checks against 14 evcorpus variants, each with a
 subset of the four gap fixes reverted; a position restored to
 bitwise PASS by reverting subset S and by no proper subset of
-S is explained by exactly S):
+S is classified by that minimal sufficient revert set S):
 
 - 126 / 380 positions bitwise identical to the pre-fix
   reference.
 - 254 differ, by minimal sufficient revert set: G1 ittsu
   alone 226; G1+G3 9; G1+G2 6; G4 nuki stacking alone 4;
   G2 shousangen alone 3; G3 doukou alone 2; G1+G4 2;
-  G1+G2+G3 2. UNEXPLAINED: 0. (Per-position classes:
+  G1+G2+G3 2. No position was left without a restoring revert
+  set. (Per-position classes:
   ~/workspace/sanma-ai-fixes/evcorpus-diff-classes.json and
   the ablate-*-results.txt files beside it.)
+- Attribution caveat (Codex verification of cf69e11): a
+  minimal sufficient revert shows that reverting S restores
+  the old output for a position; it does not prove the listed
+  fixes were its only influences. Scoring limits and EV
+  branch selection can mask effects, and alternative revert
+  sets were left unmeasured once a smaller set restored the
+  position.
 
 The reference was then re-captured from the same source logs
 (redesign screening, measure 777002, chunks 0-5) with the
