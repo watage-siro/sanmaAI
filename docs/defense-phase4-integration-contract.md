@@ -150,7 +150,9 @@ noted.
   per the above). Phase 4 rule: the selector consumes A
   exactly as returned by evaluateDiscardsEv; the riichi
   comparison keeps raw turns on both of its sides; the guard
-  becomes V-based per U2b but horizons are **not** unified.
+  becomes V-based only if the developer approves U2b (until
+  then it keeps its current raw-ev form), and horizons are
+  **not** unified either way.
   Re-tiering or horizon unification would change A0 behavior
   and is a separate spec amendment, out of Phase 4 scope.
 
@@ -425,7 +427,9 @@ Per the repo plan §1.3, the integration points are exactly
 these two functions, and the shared selector sits **between
 the kokushi-screen front selection (step 8/6) and the riichi
 comparison (step 9/7)**: it re-ranks the evals by V = A − L,
-classifies the outcome (push / mawashi / betaori), and the
+classifies the outcome (push / mawashi / betaori — the
+betaori label's definition is pending the U9 developer
+ruling, §10, and is not settled here), and the
 riichi comparison then runs against the *selected* dama pick
 (the 8-2 guard's `front` becomes the selector's pick). How
 the screen's veto composes with the V re-ranking is U9
@@ -791,9 +795,12 @@ change policy or spec formulas and need the developer.
   max(−L), so max(A−L) ≥ max(−L) always and the strict
   inequality can never hold. For δ < 0 the condition is not
   an "attack value too small" test either: it fires on the
-  *gap between the two maxima*, max(A−L) − max(−L), which is
-  governed by A at the safest tile (the L-argmin), not by A
-  at the V-argmax — the two argmaxes are generally different
+  *gap between the two maxima*, max(A−L) − max(−L), which
+  depends on both maxima. A at the safest tile (the
+  L-argmin) supplies only a lower bound for that gap —
+  max(A−L) ≥ A(t*) − L(t*) = max(−L) + A(t*) — not its
+  governing value, and the gap is in any case not A at the
+  V-argmax: the two argmaxes are generally different
   candidates, so the margin does not test the quantity its
   motivation names. A margin therefore cannot manufacture a
   fold branch under the current candidate structure.
