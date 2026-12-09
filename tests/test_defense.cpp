@@ -687,6 +687,333 @@ static void testLossEvaluator() {
               publicDoraBand(pubD, {}, 0) == 0);
 }
 
+// ----------------------------------------------------------------
+// Phase 4.2: the V = A - L selector. A is an input, so attack
+// values are set relative to the frozen model's actual L for
+// the fixture snapshot (premises asserted, not assumed).
+// ----------------------------------------------------------------
+
+static SelectorCandidate cand(int tile, double A, double wp, int id) {
+    SelectorCandidate c;
+    c.tile = tile;
+    c.A = A;
+    c.winProb = wp;
+    c.actionId = id;
+    return c;
+}
+
+static void testSelector() {
+    const Counts own = handOf({"3p", "4p", "5p", "6p", "7p", "8p", "2s",
+                               "3s", "4s", "6s", "7s", "8s", "9s", "9s"});
+    const int tDanger = tileIndex("5p");
+    const int tSafe = tileIndex("9s");
+    const int tFill = tileIndex("3p");
+    PublicInfo info;
+    info.seats[1].riichi = true; // dealer in accepted riichi
+    info.seats[1].draws = 10;
+    info.seats[2].draws = 10;
+    info.seats[1].discardCounts[tSafe] = 1;
+    info.seats[2].discardCounts[tSafe] = 1;
+    Counts pub{};
+    pub.fill(0);
+    pub[tSafe] = 2;
+    const LossContext ctx = lossCtx(info, pub, own);
+    const DiscardRisk rd = evaluateDiscardRisk(ctx, tDanger);
+    check("selector fixture: dangerous tile has real loss",
+          rd.valid && rd.L > 100.0);
+
+    // FOLD_LIKE classification fixture (addendum section 2 --
+    // replaces any fold-activation fixture): the V-argmax
+    // differs from the attack reference, has strictly lower L,
+    // is a global min-loss tile under threat, and sacrificed A;
+    // the selection itself follows V alone.
+    {
+        SelectorInput in;
+        in.loss = ctx;
+        in.cands = {cand(tDanger, rd.L - 50.0, 0.30, 0),
+                    cand(tSafe, 0.0, 0.10, 1),
+                    cand(tFill, 0.0, 0.05, 2)};
+        in.a0Tile = tDanger;
+        const SelectionResult r = selectDiscard(in);
+        check("selector: no fallback on a sane snapshot", !r.fallback);
+        check("selector FOLD_LIKE: pick moves to the safe tile",
+              r.selectedTile == tSafe);
+        check("selector FOLD_LIKE: label",
+              r.label == DefenseLabel::FoldLike);
+        check("selector FOLD_LIKE: changed flags",
+              r.changedVsA0 && r.changedVsRawAttack);
+        check("selector FOLD_LIKE: attack reference is the danger tile",
+              r.rawAttackBestTile == tDanger);
+        check("selector FOLD_LIKE: deltas",
+              std::fabs(r.deltaV - 50.0) < 1e-6 && r.deltaA > 0.0 &&
+                  r.deltaL > 0.0);
+        check("selector FOLD_LIKE: min-loss membership",
+              r.selectedIsLossMin && r.minLossLegal == 0.0 &&
+                  r.minLossLegalTile == tSafe);
+        check("selector FOLD_LIKE: threat counted", r.threatCount == 1);
+        check("selector FOLD_LIKE: invariant holds",
+              !r.invariantViolated);
+        DefenseCounters ctr;
+        ctr.addSelection(r);
+        check("selector FOLD_LIKE: counters",
+              ctr.decisions == 1 && ctr.labelFoldLike == 1 &&
+                  ctr.changedVsA0 == 1 && ctr.fallbacks == 0);
+        // Trace smoke: same-schema JSONL line with the label.
+        DefenseTraceContext tc;
+        tc.source = "test";
+        tc.seat = 0;
+        tc.dealer = 1;
+        const std::string line = selectionTraceJson(tc, r, nullptr);
+        check("selector: trace line carries the label",
+              line.find("\"type\":\"defense_decision\"") !=
+                      std::string::npos &&
+                  line.find("\"label\":\"FOLD_LIKE\"") !=
+                      std::string::npos);
+    }
+
+    // PUSH / UNCHANGED: the attack pick's margin dwarfs its loss.
+    {
+        SelectorInput in;
+        in.loss = ctx;
+        in.cands = {cand(tDanger, rd.L + 5000.0, 0.30, 0),
+                    cand(tSafe, 0.0, 0.10, 1),
+                    cand(tFill, 0.0, 0.05, 2)};
+        in.a0Tile = tDanger;
+        const SelectionResult r = selectDiscard(in);
+        check("selector PUSH: attack pick stands",
+              r.selectedTile == tDanger && !r.changedVsRawAttack &&
+                  !r.changedVsA0);
+        check("selector PUSH: label",
+              r.label == DefenseLabel::PushUnchanged);
+        check("selector PUSH: not safe vs threats",
+              !r.selectedIsSafeVsThreats);
+    }
+
+    // SAFE_NATURAL: the attack pick is already exactly safe
+    // against the threat opponent and stays.
+    {
+        SelectorInput in;
+        in.loss = ctx;
+        in.cands = {cand(tSafe, 5000.0, 0.30, 0),
+                    cand(tDanger, 100.0, 0.20, 1)};
+        in.a0Tile = tSafe;
+        const SelectionResult r = selectDiscard(in);
+        check("selector SAFE_NATURAL: label",
+              r.selectedTile == tSafe &&
+                  r.label == DefenseLabel::SafeNatural &&
+                  r.selectedIsSafeVsThreats);
+    }
+
+    // MAWASHI: a loss-driven change to a tile that is NOT the
+    // global min-loss tile. Under the fixture snapshot the
+    // model's L orders 5p > 6s > 9s (genbutsu); the premises
+    // are asserted from the model's own outputs.
+    {
+        const int tHi = tileIndex("5p");
+        const int tMid = tileIndex("6s");
+        const double Lhi = evaluateDiscardRisk(ctx, tHi).L;
+        const double Lmid = evaluateDiscardRisk(ctx, tMid).L;
+        check("selector MAWASHI fixture: L spread premise",
+              Lhi > Lmid + 50.0 && Lmid > 0.0);
+        SelectorInput in;
+        in.loss = ctx;
+        // V: hi = 100 (attack reference), mid = 150 (selected),
+        // safe tile = 0 (the min-loss tile is not picked).
+        in.cands = {cand(tHi, Lhi + 100.0, 0.30, 0),
+                    cand(tMid, Lmid + 150.0, 0.20, 1),
+                    cand(tSafe, 0.0, 0.10, 2)};
+        in.a0Tile = tHi;
+        const SelectionResult r = selectDiscard(in);
+        check("selector MAWASHI: pick moves to the mid tile",
+              r.selectedTile == tMid && r.rawAttackBestTile == tHi);
+        check("selector MAWASHI: label",
+              r.label == DefenseLabel::Mawashi &&
+                  !r.selectedIsLossMin && r.deltaL > 0.0);
+    }
+
+    // Exact tie chain, L key: equal V, the safer tile wins on
+    // L before winProb is consulted (the dangerous tile even
+    // has the higher winProb and the higher A).
+    {
+        SelectorInput in;
+        in.loss = ctx;
+        in.cands = {cand(tSafe, 1000.0, 0.50, 0),
+                    cand(tDanger, 1000.0 + rd.L, 0.90, 1)};
+        in.a0Tile = tDanger;
+        const SelectionResult r = selectDiscard(in);
+        check("selector tie: L breaks the V tie",
+              r.selectedTile == tSafe && r.decidedBy == TieKey::L &&
+                  r.topTieCount == 2);
+        check("selector tie: L-key change classifies FOLD_LIKE",
+              r.label == DefenseLabel::FoldLike && r.selectedIsLossMin);
+    }
+
+    // Exact tie chain, safe-count recording and the winProb
+    // key: two tiles exactly safe against both (plain)
+    // opponents tie on V, L, pAny and -- both being safe
+    // types -- on the remaining common-safe count as well
+    // (removing one copy of a safe type always leaves
+    // totalSafe - 1), so winProb decides. p == 0 also makes
+    // the shadow coincide exactly.
+    {
+        const Counts own2 = handOf({"3p", "4p", "5p", "6p", "7p", "8p",
+                                    "2s", "3s", "4s", "6s", "8s", "8s",
+                                    "9s", "9s"});
+        const int tA = tileIndex("9s");
+        const int tB = tileIndex("8s");
+        PublicInfo infoT;
+        infoT.seats[1].draws = 8;
+        infoT.seats[2].draws = 8;
+        for (int q : {1, 2}) {
+            infoT.seats[q].discardCounts[tA] = 1;
+            infoT.seats[q].discardCounts[tB] = 1;
+        }
+        Counts pubT{};
+        pubT.fill(0);
+        pubT[tA] = 2;
+        pubT[tB] = 2;
+        const LossContext ctxT = lossCtx(infoT, pubT, own2);
+        SelectorInput in;
+        in.loss = ctxT;
+        in.cands = {cand(tA, 1000.0, 0.50, 0), cand(tB, 1000.0, 0.40, 1)};
+        in.a0Tile = tA;
+        const SelectionResult r = selectDiscard(in);
+        check("selector tie: safe counts recorded",
+              r.cands[0].safeCount == 3 && r.cands[1].safeCount == 3);
+        check("selector tie: winProb breaks the V tie",
+              r.selectedTile == tA && r.decidedBy == TieKey::WinProb &&
+                  r.topTieCount == 2);
+        check("selector tie: zero-risk shadow agrees",
+              !r.shadowChanged && r.shadowRegret == 0.0);
+    }
+
+    // Shadow: the pass-corrected form moves a pick the
+    // production form keeps (addendum section 5 diagnostics).
+    {
+        SelectorInput in;
+        in.loss = ctx;
+        in.cands = {cand(tDanger, rd.L + 100.0, 0.30, 0),
+                    cand(tSafe, 90.0, 0.10, 1)};
+        in.a0Tile = tDanger;
+        const SelectionResult r = selectDiscard(in);
+        check("selector shadow: production keeps the attack pick",
+              r.selectedTile == tDanger);
+        check("selector shadow: corrected form moves to the safe tile",
+              r.shadowChanged && r.shadowTile == tSafe &&
+                  r.shadowRegret > 0.0);
+    }
+
+    // Fallbacks (addendum 6.4): invalid shared input -> the
+    // recorded A0 pick, with a reason; never a silent zero.
+    {
+        SelectorInput in;
+        in.loss = ctx;
+        in.loss.info = nullptr;
+        in.cands = {cand(tDanger, 100.0, 0.3, 0)};
+        in.a0Tile = tDanger;
+        const SelectionResult r = selectDiscard(in);
+        check("selector fallback: missing info",
+              r.fallback && r.selectedTile == tDanger &&
+                  !r.fallbackReason.empty());
+    }
+    {
+        SelectorInput in;
+        in.loss = ctx;
+        in.cands = {cand(tDanger,
+                         std::numeric_limits<double>::quiet_NaN(), 0.3, 0)};
+        in.a0Tile = tDanger;
+        const SelectionResult r = selectDiscard(in);
+        check("selector fallback: NaN attack value", r.fallback);
+    }
+    {
+        SelectorInput in;
+        in.loss = ctx;
+        in.cands = {cand(tileIndex("1m"), 100.0, 0.3, 0)}; // not in hand
+        in.a0Tile = tileIndex("1m");
+        const SelectionResult r = selectDiscard(in);
+        check("selector fallback: candidate not in hand", r.fallback);
+    }
+    {
+        Counts pubOver{};
+        pubOver.fill(0);
+        pubOver[tDanger] = 4; // unseen would go negative
+        SelectorInput in;
+        in.loss = lossCtx(info, pubOver, own);
+        in.cands = {cand(tDanger, 100.0, 0.3, 0)};
+        in.a0Tile = tDanger;
+        const SelectionResult r = selectDiscard(in);
+        check("selector fallback: invalid risk is global", r.fallback);
+    }
+
+    // Kokushi screen as eligibility (filter-then-rank): fixture
+    // A of the C1 screen tests -- discarding 2p leaves a
+    // 9-type sole-led kokushi hand (blocked); 1m does not.
+    {
+        const Counts ownK = handOf({"1m", "9m", "1p", "9p", "1s", "9s",
+                                    "E", "S", "W", "2p", "3p", "4p", "5s",
+                                    "6s"});
+        PublicInfo infoK;
+        infoK.seats[1].draws = 5;
+        infoK.seats[2].draws = 5;
+        Counts pubK{};
+        pubK.fill(0);
+        LossContext ctxK = lossCtx(infoK, pubK, ownK);
+        ctxK.remainingDraws = 55;
+        const int tBlocked = tileIndex("2p");
+        const int tOpen = tileIndex("1m");
+        SelectorInput in;
+        in.loss = ctxK;
+        in.cands = {cand(tBlocked, 200000.0, 0.30, 0),
+                    cand(tOpen, 100000.0, 0.30, 1),
+                    cand(tileIndex("E"), 0.0, 0.10, 2)};
+        in.a0Tile = tOpen;
+        const SelectionResult r = selectDiscard(in);
+        check("selector screen: blocked candidate marked",
+              r.cands[0].blocked && !r.cands[0].eligible);
+        check("selector screen: eligibility trumps raw A",
+              r.rawAttackBestTile == tOpen && r.selectedTile == tOpen);
+    }
+
+    // All candidates blocked: eligibility falls back to all
+    // candidates (the screen's return-0 rule), selection runs.
+    // The hand holds 9 yaochu types as singles plus a pair of
+    // W and pairs of the isolated middles 5p / 5s: every
+    // discard leaves a sole-led kokushi hand at <= 9 yaochu
+    // types (chiitoi stays gated off at <= 3 pairs, standard
+    // shanten stays high with no sequences or taatsu).
+    {
+        const Counts ownK2 = handOf({"1m", "9m", "1p", "9p", "1s", "9s",
+                                     "E", "S", "W", "W", "5p", "5p",
+                                     "5s", "5s"});
+        PublicInfo infoK;
+        infoK.seats[1].draws = 5;
+        infoK.seats[2].draws = 5;
+        Counts pubK{};
+        pubK.fill(0);
+        LossContext ctxK = lossCtx(infoK, pubK, ownK2);
+        ctxK.remainingDraws = 55;
+        SelectorInput in;
+        in.loss = ctxK;
+        int id = 0;
+        for (int t = 0; t < kTileTypes; ++t) {
+            if (ownK2[t] == 0) continue;
+            in.cands.push_back(cand(
+                t, t == tileIndex("E") ? 100000.0 : 0.0, 0.10, id++));
+        }
+        in.a0Tile = tileIndex("E");
+        const SelectionResult r = selectDiscard(in);
+        bool allBlocked = true, allEligible = true;
+        for (const auto& c : r.cands) {
+            if (!c.blocked) allBlocked = false;
+            if (!c.eligible) allEligible = false;
+        }
+        check("selector screen: all-blocked fixture premise", allBlocked);
+        check("selector screen: all-blocked keeps all eligible",
+              allEligible && !r.fallback &&
+                  r.selectedTile == tileIndex("E"));
+    }
+}
+
 int main() {
     testExactSafety();
     testTrackerBasics();
@@ -701,6 +1028,7 @@ int main() {
     testModelFixtures();
     testPaymentFixtures();
     testLossEvaluator();
+    testSelector();
     std::printf("test_defense: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

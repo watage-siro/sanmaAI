@@ -115,5 +115,481 @@ DiscardRisk evaluateDiscardRisk(const LossContext& ctx, int tileType) {
     return out;
 }
 
+// ----------------------------------------------------------------
+// 4.2: the V = A - L selector
+// ----------------------------------------------------------------
+
+const char* defenseLabelName(DefenseLabel label) {
+    switch (label) {
+    case DefenseLabel::PushUnchanged: return "PUSH/UNCHANGED";
+    case DefenseLabel::SafeNatural: return "SAFE_NATURAL";
+    case DefenseLabel::Mawashi: return "MAWASHI";
+    case DefenseLabel::FoldLike: return "FOLD_LIKE";
+    case DefenseLabel::OtherChange: return "OTHER_CHANGE";
+    }
+    return "UNKNOWN";
+}
+
+namespace {
+
+// The addendum section-3 within-mode chain, exact comparisons
+// only (no epsilon anywhere): V desc, L asc, pAny asc,
+// remaining common-safe physical count desc, winProb desc, tile
+// asc, actionId asc. With shadow=true the first key is V1.
+bool chainBefore(const SelectorCandidate& x, const SelectorCandidate& y,
+                 bool shadow) {
+    const double vx = shadow ? x.V1 : x.V;
+    const double vy = shadow ? y.V1 : y.V;
+    if (vx != vy) return vx > vy;
+    if (x.risk.L != y.risk.L) return x.risk.L < y.risk.L;
+    if (x.risk.pAny != y.risk.pAny) return x.risk.pAny < y.risk.pAny;
+    if (x.safeCount != y.safeCount) return x.safeCount > y.safeCount;
+    if (x.winProb != y.winProb) return x.winProb > y.winProb;
+    if (x.tile != y.tile) return x.tile < y.tile;
+    return x.actionId < y.actionId;
+}
+
+// The existing attack order (evaluateDiscardsEv's sort): A desc,
+// winProb desc, tile asc, actionId asc.
+bool attackBefore(const SelectorCandidate& x, const SelectorCandidate& y) {
+    if (x.A != y.A) return x.A > y.A;
+    if (x.winProb != y.winProb) return x.winProb > y.winProb;
+    if (x.tile != y.tile) return x.tile < y.tile;
+    return x.actionId < y.actionId;
+}
+
+// Representative of a min-loss set: the first member under the
+// section-3 chain restricted to the set (pAny asc -> safe count
+// desc -> winProb desc -> tile asc -> actionId asc).
+bool minLossBefore(const SelectorCandidate& x, const SelectorCandidate& y) {
+    if (x.risk.pAny != y.risk.pAny) return x.risk.pAny < y.risk.pAny;
+    if (x.safeCount != y.safeCount) return x.safeCount > y.safeCount;
+    if (x.winProb != y.winProb) return x.winProb > y.winProb;
+    if (x.tile != y.tile) return x.tile < y.tile;
+    return x.actionId < y.actionId;
+}
+
+int argmaxEligible(const std::vector<SelectorCandidate>& cands, bool shadow,
+                   bool attackOrder) {
+    int best = -1;
+    for (int i = 0; i < static_cast<int>(cands.size()); ++i) {
+        if (!cands[i].eligible) continue;
+        if (best < 0) {
+            best = i;
+            continue;
+        }
+        const bool before = attackOrder
+                                ? attackBefore(cands[i], cands[best])
+                                : chainBefore(cands[i], cands[best], shadow);
+        if (before) best = i;
+    }
+    return best;
+}
+
+} // namespace
+
+SelectionResult selectDiscard(const SelectorInput& in) {
+    SelectionResult res;
+    res.a0Tile = in.a0Tile;
+    res.cands = in.cands;
+
+    auto fallback = [&](const std::string& why) {
+        res.fallback = true;
+        res.fallbackReason = why;
+        res.selectedTile = in.a0Tile;
+        for (int i = 0; i < static_cast<int>(res.cands.size()); ++i)
+            if (res.cands[i].tile == in.a0Tile) {
+                res.selectedIndex = i;
+                res.rawAttackBestIndex = i;
+                res.rawAttackBestTile = in.a0Tile;
+            }
+        return res;
+    };
+
+    std::string why;
+    if (!lossContextOk(in.loss, why)) return fallback(why);
+    if (in.cands.empty()) return fallback("no candidates");
+    const LossContext& ctx = in.loss;
+    const PublicInfo& info = *ctx.info;
+
+    // Validate the attack-side shared inputs and price every
+    // candidate. Any invalid value is global (addendum 6.4):
+    // L rests on shared inputs, so there is no per-candidate
+    // patch -- the whole decision falls back to the A0 pick.
+    for (auto& c : res.cands) {
+        if (c.tile < 0 || c.tile >= kTileTypes)
+            return fallback("candidate tile out of range");
+        if (ctx.ownHand[c.tile] <= 0)
+            return fallback("candidate tile not in hand");
+        if (!std::isfinite(c.A) || c.A < 0.0)
+            return fallback("candidate A invalid");
+        if (!std::isfinite(c.winProb) || c.winProb < 0.0 ||
+            c.winProb > 1.0)
+            return fallback("candidate winProb invalid");
+        c.risk = evaluateDiscardRisk(ctx, c.tile);
+        if (!c.risk.valid)
+            return fallback("candidate risk invalid (tile " +
+                            std::to_string(c.tile) + ")");
+        c.V = c.A - c.risk.L;
+        c.V1 = (1.0 - c.risk.pAny) * c.A - c.risk.L;
+        c.correction = c.risk.pAny * c.A;
+    }
+
+    // Pre-discard safety snapshot: per-opponent exactly-safe sets
+    // and their intersection, for the section-3 safe count.
+    std::array<bool, kTileTypes> bothSafe{};
+    for (int t = 0; t < kTileTypes; ++t) {
+        bool all = true;
+        for (int q = 0; q < 3; ++q) {
+            if (q == ctx.self) continue;
+            if (!exactlySafeAgainst(info.seats[q], t)) all = false;
+        }
+        bothSafe[t] = all;
+    }
+    for (auto& c : res.cands) {
+        for (int q = 0; q < 3; ++q)
+            c.safeVs[q] =
+                q != ctx.self && exactlySafeAgainst(info.seats[q], c.tile);
+        int n = 0;
+        for (int t = 0; t < kTileTypes; ++t) {
+            if (!bothSafe[t]) continue;
+            n += ctx.ownHand[t] - (t == c.tile ? 1 : 0);
+        }
+        c.safeCount = n;
+        Counts after = ctx.ownHand;
+        after[c.tile]--;
+        c.shantenAfter = shantenFastGated(after);
+        c.blocked = kokushiRootScreenBlocks(after);
+    }
+
+    // Filter-then-rank (addendum 2): the screen defines the
+    // eligible set; when every candidate is blocked, eligibility
+    // is all candidates (the screen's return-0 fallback).
+    bool anyNonBlocked = false;
+    for (const auto& c : res.cands)
+        if (!c.blocked) anyNonBlocked = true;
+    for (auto& c : res.cands) c.eligible = !anyNonBlocked || !c.blocked;
+
+    res.rawAttackBestIndex = argmaxEligible(res.cands, false, true);
+    res.selectedIndex = argmaxEligible(res.cands, false, false);
+    res.shadowIndex = argmaxEligible(res.cands, true, false);
+    if (res.selectedIndex < 0 || res.rawAttackBestIndex < 0 ||
+        res.shadowIndex < 0)
+        return fallback("no eligible candidate");
+    const SelectorCandidate& sel = res.cands[res.selectedIndex];
+    const SelectorCandidate& ref = res.cands[res.rawAttackBestIndex];
+    const SelectorCandidate& shd = res.cands[res.shadowIndex];
+    res.selectedTile = sel.tile;
+    res.rawAttackBestTile = ref.tile;
+    res.changedVsA0 = res.selectedTile != in.a0Tile;
+    res.changedVsRawAttack = res.selectedTile != ref.tile;
+    res.deltaA = ref.A - sel.A;
+    res.deltaL = ref.risk.L - sel.risk.L;
+    res.deltaV = res.deltaL - res.deltaA;
+    res.shadowTile = shd.tile;
+    res.shadowRegret = shd.V1 - sel.V1;
+    res.shadowChanged = res.shadowTile != res.selectedTile;
+
+    // Min-loss references over T (all candidates) and over the
+    // eligible set; is_loss_min is a membership test (6.2).
+    auto minLoss = [&](bool eligibleOnly, double& minOut, int& tileOut) {
+        double m = 0.0;
+        bool have = false;
+        for (const auto& c : res.cands) {
+            if (eligibleOnly && !c.eligible) continue;
+            if (!have || c.risk.L < m) {
+                m = c.risk.L;
+                have = true;
+            }
+        }
+        minOut = m;
+        int best = -1;
+        for (int i = 0; i < static_cast<int>(res.cands.size()); ++i) {
+            const auto& c = res.cands[i];
+            if (eligibleOnly && !c.eligible) continue;
+            if (c.risk.L != m) continue;
+            if (best < 0 || minLossBefore(c, res.cands[best])) best = i;
+        }
+        tileOut = best >= 0 ? res.cands[best].tile : -1;
+    };
+    minLoss(false, res.minLossLegal, res.minLossLegalTile);
+    minLoss(true, res.minLossEligible, res.minLossEligibleTile);
+    res.selectedIsLossMin = sel.risk.L == res.minLossLegal;
+
+    // Threat classification (6.1/6.2): log-only quantities.
+    res.threatCount = 0;
+    bool safeVsThreats = true;
+    for (int q = 0; q < 3; ++q) {
+        if (q == ctx.self) continue;
+        if (!defenseThreat(info.seats[q])) continue;
+        ++res.threatCount;
+        if (!sel.safeVs[q]) safeVsThreats = false;
+    }
+    res.selectedIsSafeVsThreats = res.threatCount >= 1 && safeVsThreats;
+
+    // Exclusive display label (6.3), computed from the flags.
+    if (res.selectedTile == ref.tile) {
+        res.label = res.selectedIsSafeVsThreats
+                        ? DefenseLabel::SafeNatural
+                        : DefenseLabel::PushUnchanged;
+    } else if (sel.risk.L < ref.risk.L) {
+        res.label = (res.threatCount >= 1 && res.selectedIsLossMin &&
+                     sel.A < ref.A)
+                        ? DefenseLabel::FoldLike
+                        : DefenseLabel::Mawashi;
+    } else if (sel.risk.L == ref.risk.L) {
+        res.label = DefenseLabel::OtherChange;
+    } else {
+        // Impossible on the normal path (6.3): the V-argmax
+        // cannot have both A <= A(ref) and L > L(ref).
+        res.invariantViolated = true;
+        res.label = DefenseLabel::OtherChange;
+    }
+
+    // Tie diagnostics: how many eligible candidates share the
+    // maximal V exactly, and which chain key separated the
+    // winner from the rest of that set.
+    {
+        std::vector<int> tied;
+        for (int i = 0; i < static_cast<int>(res.cands.size()); ++i)
+            if (res.cands[i].eligible && res.cands[i].V == sel.V)
+                tied.push_back(i);
+        res.topTieCount = static_cast<int>(tied.size());
+        if (tied.size() > 1) {
+            res.decidedBy = TieKey::ActionId;
+            for (int key = 1; key <= 6; ++key) {
+                auto keyVal = [&](const SelectorCandidate& c,
+                                  double& dv, long& iv) {
+                    dv = 0.0;
+                    iv = 0;
+                    switch (static_cast<TieKey>(key)) {
+                    case TieKey::L: dv = -c.risk.L; break;
+                    case TieKey::PAny: dv = -c.risk.pAny; break;
+                    case TieKey::SafeCount: iv = c.safeCount; break;
+                    case TieKey::WinProb: dv = c.winProb; break;
+                    case TieKey::Tile: iv = -c.tile; break;
+                    case TieKey::ActionId: iv = -c.actionId; break;
+                    default: break;
+                    }
+                };
+                double bd = 0.0;
+                long bi = 0;
+                bool first = true;
+                for (int i : tied) {
+                    double dv;
+                    long iv;
+                    keyVal(res.cands[i], dv, iv);
+                    if (first || dv > bd || (dv == bd && iv > bi)) {
+                        bd = dv;
+                        bi = iv;
+                        first = false;
+                    }
+                }
+                std::vector<int> next;
+                for (int i : tied) {
+                    double dv;
+                    long iv;
+                    keyVal(res.cands[i], dv, iv);
+                    if (dv == bd && iv == bi) next.push_back(i);
+                }
+                tied.swap(next);
+                if (tied.size() == 1) {
+                    res.decidedBy = static_cast<TieKey>(key);
+                    break;
+                }
+            }
+        }
+    }
+    return res;
+}
+
+// ----------------------------------------------------------------
+// Counters and trace
+// ----------------------------------------------------------------
+
+void DefenseCounters::addSelection(const SelectionResult& r) {
+    ++decisions;
+    if (r.fallback) {
+        ++fallbacks;
+        return;
+    }
+    if (r.changedVsA0) ++changedVsA0;
+    if (r.changedVsRawAttack) ++changedVsRawAttack;
+    switch (r.label) {
+    case DefenseLabel::PushUnchanged: ++labelPushUnchanged; break;
+    case DefenseLabel::SafeNatural: ++labelSafeNatural; break;
+    case DefenseLabel::Mawashi: ++labelMawashi; break;
+    case DefenseLabel::FoldLike: ++labelFoldLike; break;
+    case DefenseLabel::OtherChange: ++labelOtherChange; break;
+    }
+    if (r.shadowChanged) ++shadowChanged;
+    if (r.topTieCount > 1) ++topTies;
+    if (r.invariantViolated) ++invariantViolations;
+}
+
+void DefenseCounters::addRiichiScan(const RiichiScanResult& r) {
+    ++riichiScans;
+    if (r.declare) ++riichiDeclares;
+    riichiCandidateEvalFailures += r.evalFailures;
+    if (r.shadowModeChanged) ++riichiShadowModeChanges;
+    if (r.shadowTileChanged) ++riichiShadowTileChanges;
+}
+
+namespace {
+
+const char* tieKeyName(TieKey k) {
+    switch (k) {
+    case TieKey::None: return "V";
+    case TieKey::L: return "L";
+    case TieKey::PAny: return "p_any";
+    case TieKey::SafeCount: return "safe_count";
+    case TieKey::WinProb: return "win_prob";
+    case TieKey::Tile: return "tile";
+    case TieKey::ActionId: return "action_id";
+    }
+    return "V";
+}
+
+} // namespace
+
+std::string selectionTraceJson(const DefenseTraceContext& tc,
+                               const SelectionResult& sel,
+                               const RiichiScanResult* riichi) {
+    std::string s;
+    s += "{\"type\":\"defense_decision\",\"source\":\"";
+    s += tc.source;
+    s += "\",\"decision\":" + std::to_string(tc.decisionIndex);
+    s += ",\"seat\":" + std::to_string(tc.seat);
+    s += ",\"dealer\":" + std::to_string(tc.dealer);
+    s += ",\"honba\":" + std::to_string(tc.honba);
+    s += ",\"remaining_draws\":" + std::to_string(tc.remainingDraws);
+    s += ",\"fallback\":";
+    s += sel.fallback ? "true" : "false";
+    s += ",\"fallback_reason\":";
+    if (sel.fallback) {
+        s += "\"";
+        for (char ch : sel.fallbackReason)
+            if (ch != '"' && ch != '\\') s += ch;
+        s += "\"";
+    } else {
+        s += "null";
+    }
+    s += ",\"a0_tile\":" + std::to_string(sel.a0Tile);
+    s += ",\"raw_attack_best\":" + std::to_string(sel.rawAttackBestTile);
+    s += ",\"selected\":" + std::to_string(sel.selectedTile);
+    s += ",\"label\":\"";
+    s += defenseLabelName(sel.label);
+    s += "\"";
+    s += ",\"changed_vs_a0\":";
+    s += sel.changedVsA0 ? "true" : "false";
+    s += ",\"changed_vs_raw_attack\":";
+    s += sel.changedVsRawAttack ? "true" : "false";
+    s += ",\"delta_A\":" + fmtD(sel.deltaA);
+    s += ",\"delta_L\":" + fmtD(sel.deltaL);
+    s += ",\"delta_V\":" + fmtD(sel.deltaV);
+    s += ",\"min_loss_legal\":" + fmtD(sel.minLossLegal);
+    s += ",\"min_loss_legal_tile\":" + std::to_string(sel.minLossLegalTile);
+    s += ",\"min_loss_eligible\":" + fmtD(sel.minLossEligible);
+    s += ",\"min_loss_eligible_tile\":" +
+         std::to_string(sel.minLossEligibleTile);
+    s += ",\"selected_is_loss_min\":";
+    s += sel.selectedIsLossMin ? "true" : "false";
+    s += ",\"selected_is_safe_vs_threats\":";
+    s += sel.selectedIsSafeVsThreats ? "true" : "false";
+    s += ",\"threat_count\":" + std::to_string(sel.threatCount);
+    s += ",\"top_tie_count\":" + std::to_string(sel.topTieCount);
+    s += ",\"decided_by\":\"";
+    s += tieKeyName(sel.decidedBy);
+    s += "\"";
+    s += ",\"shadow\":{\"tile\":" + std::to_string(sel.shadowTile);
+    s += ",\"regret\":" + fmtD(sel.shadowRegret);
+    s += ",\"changed\":";
+    s += sel.shadowChanged ? "true" : "false";
+    s += "}";
+    s += ",\"invariant_violated\":";
+    s += sel.invariantViolated ? "true" : "false";
+    s += ",\"candidates\":[";
+    bool first = true;
+    for (const auto& c : sel.cands) {
+        if (!first) s += ",";
+        first = false;
+        s += "{\"tile\":" + std::to_string(c.tile);
+        s += ",\"A\":" + fmtD(c.A);
+        s += ",\"win_prob\":" + fmtD(c.winProb);
+        s += ",\"eligible\":";
+        s += c.eligible ? "true" : "false";
+        s += ",\"blocked\":";
+        s += c.blocked ? "true" : "false";
+        s += ",\"shanten_after\":" + std::to_string(c.shantenAfter);
+        s += ",\"safe_count\":" + std::to_string(c.safeCount);
+        s += ",\"opp\":[";
+        bool firstOpp = true;
+        for (int q = 0; q < 3; ++q) {
+            if (q == tc.seat) continue;
+            if (!firstOpp) s += ",";
+            firstOpp = false;
+            const auto& ol = c.risk.opp[q];
+            s += "{\"seat\":" + std::to_string(q);
+            s += ",\"p\":" + fmtD(ol.p);
+            s += ",\"C\":" + fmtD(ol.C);
+            s += ",\"L\":" + fmtD(ol.L);
+            s += ",\"state\":" + std::to_string(ol.state);
+            s += ",\"safe\":";
+            s += ol.exactlySafe ? "true" : "false";
+            s += "}";
+        }
+        s += "]";
+        s += ",\"L\":" + fmtD(c.risk.L);
+        s += ",\"p_any\":" + fmtD(c.risk.pAny);
+        s += ",\"V\":" + fmtD(c.V);
+        s += ",\"V1\":" + fmtD(c.V1);
+        s += ",\"correction\":" + fmtD(c.correction);
+        s += ",\"selected\":";
+        s += c.tile == sel.selectedTile ? "true" : "false";
+        s += "}";
+    }
+    s += "]";
+    if (riichi != nullptr) {
+        s += ",\"riichi\":{\"declare\":";
+        s += riichi->declare ? "true" : "false";
+        s += ",\"tile\":" + std::to_string(riichi->tile);
+        s += ",\"best_vreach\":" + fmtD(riichi->bestVreach);
+        s += ",\"shadow_declare\":";
+        s += riichi->shadowDeclare ? "true" : "false";
+        s += ",\"shadow_tile\":" + std::to_string(riichi->shadowTile);
+        s += ",\"shadow_mode_changed\":";
+        s += riichi->shadowModeChanged ? "true" : "false";
+        s += ",\"shadow_tile_changed\":";
+        s += riichi->shadowTileChanged ? "true" : "false";
+        s += ",\"eval_failures\":" + std::to_string(riichi->evalFailures);
+        s += ",\"candidates\":[";
+        bool firstR = true;
+        for (const auto& c : riichi->cands) {
+            if (!firstR) s += ",";
+            firstR = false;
+            s += "{\"tile\":" + std::to_string(c.tile);
+            s += ",\"A_reach\":" + fmtD(c.A_reach);
+            s += ",\"q\":" + fmtD(c.q);
+            s += ",\"A_dama\":" + fmtD(c.A_dama);
+            s += ",\"L\":" + fmtD(c.L);
+            s += ",\"p_any\":" + fmtD(c.pAny);
+            s += ",\"D\":" + fmtD(c.D);
+            s += ",\"V_reach\":" + fmtD(c.Vreach);
+            s += ",\"V_dama\":" + fmtD(c.Vdama);
+            s += ",\"V1_reach\":" + fmtD(c.V1reach);
+            s += ",\"V1_dama\":" + fmtD(c.V1dama);
+            s += ",\"qualified\":";
+            s += c.qualified ? "true" : "false";
+            s += ",\"qualified_shadow\":";
+            s += c.qualifiedShadow ? "true" : "false";
+            s += ",\"eval_ok\":";
+            s += c.evalOk ? "true" : "false";
+            s += "}";
+        }
+        s += "]}";
+    }
+    s += "}";
+    return s;
+}
 
 } // namespace sanma
