@@ -1014,6 +1014,116 @@ static void testSelector() {
     }
 }
 
+// ----------------------------------------------------------------
+// Phase 4.3: the riichi V scan math (addendum section 4) -- pure
+// injected-value fixtures, independent of the model.
+// ----------------------------------------------------------------
+
+static RiichiCandidateEval rc(int tile, double A_reach, double q,
+                              double A_dama, double L, double pAny,
+                              int id) {
+    RiichiCandidateEval c;
+    c.tile = tile;
+    c.A_reach = A_reach;
+    c.q = q;
+    c.A_dama = A_dama;
+    c.L = L;
+    c.pAny = pAny;
+    c.actionId = id;
+    return c;
+}
+
+static void testRiichiScan() {
+    const int t = tileIndex("5p");
+    // Deposit term: D = (1 - pAny) * 1000 * (1 - q); the GPT
+    // plan's T16 numbers (pAny 0.2, q 0.4 -> 480).
+    {
+        auto r = scanRiichi({rc(t, 5000.0, 0.4, 4000.0, 0.0, 0.2, 0)},
+                            0.0, 0.0, tileIndex("9s"), tileIndex("9s"));
+        check("riichi: deposit term matches T16 arithmetic",
+              std::fabs(r.cands[0].D - 480.0) < 1e-9);
+        check("riichi: qualified and declared",
+              r.cands[0].qualified && r.declare && r.tile == t);
+    }
+    // Same-tile loss purely through the deposit: q = 0.5 makes
+    // D = 500 exceed the riichi EV gain of 200.
+    {
+        auto r = scanRiichi({rc(t, 5000.0, 0.5, 4800.0, 0.0, 0.0, 0)},
+                            0.0, 0.0, tileIndex("9s"), tileIndex("9s"));
+        check("riichi: deposit can veto same-tile",
+              !r.cands[0].qualified && !r.declare);
+    }
+    // Global dama upset: same-tile win, but a different dama
+    // discard's V is higher -- no declaration.
+    {
+        auto r = scanRiichi({rc(t, 5000.0, 0.9, 4800.0, 0.0, 0.0, 0)},
+                            4950.0, 4950.0, tileIndex("9s"),
+                            tileIndex("9s"));
+        check("riichi: global dama upset blocks declaration",
+              r.cands[0].qualified && !r.declare);
+    }
+    // Safer alternative riichi tile wins the scan.
+    {
+        const int t2 = tileIndex("9s");
+        auto r = scanRiichi({rc(t, 6000.0, 0.9, 5000.0, 800.0, 0.0, 0),
+                             rc(t2, 5800.0, 0.9, 5000.0, 100.0, 0.0, 1)},
+                            5000.0, 5000.0, tileIndex("1m"),
+                            tileIndex("1m"));
+        check("riichi: safer alternative tile chosen",
+              r.declare && r.tile == t2);
+    }
+    // Ties go to dama at both stages (strict wins only).
+    {
+        auto r = scanRiichi({rc(t, 5000.0, 1.0, 4000.0, 0.0, 0.0, 0)},
+                            5000.0, 5000.0, tileIndex("9s"),
+                            tileIndex("9s"));
+        check("riichi: global tie goes to dama", !r.declare);
+        auto r2 = scanRiichi({rc(t, 4800.0, 1.0, 4800.0, 0.0, 0.0, 0)},
+                             0.0, 0.0, tileIndex("9s"), tileIndex("9s"));
+        check("riichi: same-tile tie is not qualified",
+              !r2.cands[0].qualified && !r2.declare);
+    }
+    // Per-candidate failure excludes only that candidate.
+    {
+        RiichiCandidateEval bad = rc(t, 5000.0, 0.9, 4000.0, 0.0, 0.0, 0);
+        bad.A_reach = std::numeric_limits<double>::quiet_NaN();
+        const int t2 = tileIndex("9s");
+        auto r = scanRiichi(
+            {bad, rc(t2, 5000.0, 0.9, 4000.0, 0.0, 0.0, 1)}, 4500.0,
+            4500.0, tileIndex("1m"), tileIndex("1m"));
+        check("riichi: failed candidate excluded, scan proceeds",
+              r.evalFailures == 1 && r.declare && r.tile == t2);
+        DefenseCounters ctr;
+        ctr.addRiichiScan(r);
+        check("riichi: counters",
+              ctr.riichiScans == 1 && ctr.riichiDeclares == 1 &&
+                  ctr.riichiCandidateEvalFailures == 1);
+    }
+    // The shadow re-runs same-tile qualification (addendum
+    // section 5, correction 2): production qualifies and
+    // declares; under V1 the same tile no longer qualifies.
+    {
+        const double q = 1.0 - 600.0 / 700.0; // D = 600 at pAny 0.3
+        auto r = scanRiichi({rc(t, 4700.0, q, 4000.0, 0.0, 0.3, 0)},
+                            4050.0, 2700.0, tileIndex("9s"),
+                            tileIndex("9s"));
+        check("riichi shadow: production declares",
+              r.cands[0].qualified && r.declare);
+        check("riichi shadow: qualification re-run flips the mode",
+              !r.cands[0].qualifiedShadow && !r.shadowDeclare &&
+                  r.shadowModeChanged && r.shadowTileChanged);
+    }
+    // p == 0 everywhere: the shadow procedure coincides.
+    {
+        auto r = scanRiichi({rc(t, 5000.0, 0.4, 4000.0, 0.0, 0.0, 0)},
+                            4300.0, 4300.0, tileIndex("9s"),
+                            tileIndex("9s"));
+        check("riichi shadow: zero-risk shadow agrees",
+              r.declare && r.shadowDeclare &&
+                  !r.shadowModeChanged && !r.shadowTileChanged);
+    }
+}
+
 int main() {
     testExactSafety();
     testTrackerBasics();
@@ -1029,6 +1139,7 @@ int main() {
     testPaymentFixtures();
     testLossEvaluator();
     testSelector();
+    testRiichiScan();
     std::printf("test_defense: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

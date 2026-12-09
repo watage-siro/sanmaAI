@@ -404,6 +404,96 @@ SelectionResult selectDiscard(const SelectorInput& in) {
 }
 
 // ----------------------------------------------------------------
+// 4.3: riichi V scan math
+// ----------------------------------------------------------------
+
+namespace {
+
+// Within-mode chain over riichi candidates: V_reach desc, L asc,
+// pAny asc, safe count desc, aligned riichi winProb (q) desc,
+// tile asc, actionId asc (addendum sections 3/4).
+bool riichiChainBefore(const RiichiCandidateEval& x,
+                       const RiichiCandidateEval& y, bool shadow) {
+    const double vx = shadow ? x.V1reach : x.Vreach;
+    const double vy = shadow ? y.V1reach : y.Vreach;
+    if (vx != vy) return vx > vy;
+    if (x.L != y.L) return x.L < y.L;
+    if (x.pAny != y.pAny) return x.pAny < y.pAny;
+    if (x.safeCount != y.safeCount) return x.safeCount > y.safeCount;
+    if (x.q != y.q) return x.q > y.q;
+    if (x.tile != y.tile) return x.tile < y.tile;
+    return x.actionId < y.actionId;
+}
+
+} // namespace
+
+RiichiScanResult scanRiichi(std::vector<RiichiCandidateEval> cands,
+                            double bestDamaV, double bestDamaV1,
+                            int prodDamaTile, int shadowDamaTile) {
+    RiichiScanResult res;
+    res.cands = std::move(cands);
+    for (auto& c : res.cands) {
+        const bool bad = !c.evalOk || !std::isfinite(c.A_reach) ||
+                         !std::isfinite(c.q) || c.q < 0.0 || c.q > 1.0 ||
+                         !std::isfinite(c.A_dama) ||
+                         !std::isfinite(c.L) || c.L < 0.0 ||
+                         !std::isfinite(c.pAny) || c.pAny < 0.0 ||
+                         c.pAny > 1.0;
+        if (bad) {
+            // Per-candidate failure (addendum 6.4): exclude this
+            // candidate only; the decision proceeds.
+            c.evalOk = false;
+            ++res.evalFailures;
+            continue;
+        }
+        c.D = (1.0 - c.pAny) * 1000.0 * (1.0 - c.q);
+        c.Vreach = c.A_reach - c.L - c.D;
+        c.Vdama = c.A_dama - c.L;
+        c.V1reach = (1.0 - c.pAny) * c.A_reach - c.L - c.D;
+        c.V1dama = (1.0 - c.pAny) * c.A_dama - c.L;
+        c.qualified = c.Vreach > c.Vdama;       // strict same-tile win
+        c.qualifiedShadow = c.V1reach > c.V1dama;
+    }
+    auto pickBest = [&](bool shadow, bool& anyOut, double& bestVOut) {
+        int best = -1;
+        for (int i = 0; i < static_cast<int>(res.cands.size()); ++i) {
+            const auto& c = res.cands[i];
+            if (!c.evalOk) continue;
+            if (!(shadow ? c.qualifiedShadow : c.qualified)) continue;
+            if (best < 0 || riichiChainBefore(c, res.cands[best], shadow))
+                best = i;
+        }
+        anyOut = best >= 0;
+        bestVOut = best >= 0
+                       ? (shadow ? res.cands[best].V1reach
+                                 : res.cands[best].Vreach)
+                       : 0.0;
+        return best;
+    };
+    bool anyQ = false, anyQS = false;
+    double bestVR = 0.0, bestV1R = 0.0;
+    const int bi = pickBest(false, anyQ, bestVR);
+    const int bsi = pickBest(true, anyQS, bestV1R);
+    res.bestVreach = bestVR;
+    // Strict global win over the best eligible dama V; a tie (or
+    // no qualified candidate) goes to dama.
+    if (anyQ && std::isfinite(bestDamaV) && bestVR > bestDamaV) {
+        res.declare = true;
+        res.tile = res.cands[bi].tile;
+    }
+    if (anyQS && std::isfinite(bestDamaV1) && bestV1R > bestDamaV1) {
+        res.shadowDeclare = true;
+        res.shadowTile = res.cands[bsi].tile;
+    }
+    const int prodFinal = res.declare ? res.tile : prodDamaTile;
+    const int shadowFinal =
+        res.shadowDeclare ? res.shadowTile : shadowDamaTile;
+    res.shadowModeChanged = res.declare != res.shadowDeclare;
+    res.shadowTileChanged = prodFinal != shadowFinal;
+    return res;
+}
+
+// ----------------------------------------------------------------
 // Counters and trace
 // ----------------------------------------------------------------
 

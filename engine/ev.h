@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <vector>
 
@@ -230,12 +231,24 @@ EvResult evaluateHand(const Counts& hand, const Counts& visible,
 // matching the per-candidate correction the riichi decision
 // applies to evaluateHand. Sorted by ev desc, then
 // winProb desc, then tile index asc (deterministic).
+//
+// Optional metadata (defense phase 4, rulings addendum section
+// 4 -- a narrow, explicit exception to the repo plan's "ev.cpp
+// unchanged" rule for phase 4): when `effTurns` is non-null it
+// is filled, per tile type, with the effective horizon (the
+// tierTurns result) that type's root candidate was evaluated
+// at, or -1 for types not in hand. It captures a value the
+// function already computes; the returned vector, its order
+// and every numeric field are unchanged, and callers that pass
+// nullptr observe no difference.
 std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,
                                           const Counts& visible,
                                           const EvContext& ctx,
                                           const EvParams& params,
                                           int turns,
-                                          EvStats* stats = nullptr);
+                                          EvStats* stats = nullptr,
+                                          std::array<int, kTileTypes>*
+                                              effTurns = nullptr);
 
 // ---- Root-level hand-building policies (post-redesign batch C1) ----
 //

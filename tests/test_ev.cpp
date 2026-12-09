@@ -859,6 +859,86 @@ int main() {
               std::to_string(v12.ev) + " vs " + std::to_string(v9.ev));
     }
 
+    // ---- Effective-T metadata (defense phase 4, addendum 4) --------
+    // evaluateDiscardsEv's optional effTurns output must report,
+    // per tile type, the tierTurns horizon the root candidate
+    // was actually evaluated at (-1 for types not in hand), and
+    // must not change the returned values. On the shanten-back
+    // fixture above (tiers on, turns 12), the back candidate
+    // aligns baseTurns to cmpTurns = 9 for EVERY root candidate
+    // -- the tenpai discard (3p) included (the Codex-corrected
+    // horizon rule). Feeding effT back into evaluateHand under
+    // the reflected inputs reproduces each entry.
+    {
+        Counts h14 = hand({"2p", "3p", "3p", "4p", "5p", "6p", "7p",
+                           "3s", "4s", "5s", "6s", "7s", "9s", "9s"});
+        EvParams pOn = neutralParams(); // tiers on, caps 9 / 6
+        std::array<int, kTileTypes> eff{};
+        eff.fill(777);
+        auto evs = evaluateDiscardsEv(h14, zero, ctx(false), pOn, 12,
+                                      nullptr, &eff);
+        check("effTurns: back-aligned tenpai discard reports cmpTurns",
+              eff[tileIndex("3p")] == 9,
+              std::to_string(eff[tileIndex("3p")]));
+        check("effTurns: back candidate reports cmpTurns",
+              eff[tileIndex("9s")] == 9,
+              std::to_string(eff[tileIndex("9s")]));
+        check("effTurns: type not in hand reports -1",
+              eff[tileIndex("1m")] == -1,
+              std::to_string(eff[tileIndex("1m")]));
+        bool repro = true;
+        std::string mismatch;
+        for (int d = 0; d < kTileTypes; ++d) {
+            if (h14[d] == 0) continue;
+            const DiscardEv* e = findEv(evs, d);
+            if (!e || eff[d] < 0) {
+                repro = false;
+                mismatch = "missing entry/metadata";
+                break;
+            }
+            Counts h13 = h14;
+            h13[d]--;
+            Counts visAfter = zero;
+            visAfter[d]++;
+            EvContext ctxAfter = ctx(false);
+            ctxAfter.ownDiscards[d]++;
+            EvResult ref =
+                evaluateHand(h13, visAfter, ctxAfter, pOn, eff[d]);
+            if (!near(e->ev, ref.ev, 1e-9) ||
+                !near(e->winProb, ref.winProb, 1e-9)) {
+                repro = false;
+                mismatch = "tile " + std::to_string(d) + " effT " +
+                           std::to_string(eff[d]) + ": got " +
+                           std::to_string(e->ev) + " want " +
+                           std::to_string(ref.ev);
+                break;
+            }
+        }
+        check("effTurns: evaluateHand at effT reproduces every entry",
+              repro, mismatch);
+        // Without the metadata request the values are unchanged
+        // (same call as the cmpTurns fixture above).
+        auto evsPlain = evaluateDiscardsEv(h14, zero, ctx(false), pOn, 12);
+        bool same = evsPlain.size() == evs.size();
+        for (size_t i = 0; same && i < evs.size(); ++i)
+            same = evsPlain[i].tile == evs[i].tile &&
+                   evsPlain[i].ev == evs[i].ev &&
+                   evsPlain[i].winProb == evs[i].winProb;
+        check("effTurns: returned values unchanged when requested", same);
+        // Tiers off + back off: every candidate at the full horizon.
+        EvParams pOff = neutralParams();
+        pOff.tierCapsEnabled = false;
+        pOff.enableShantenBack = false;
+        std::array<int, kTileTypes> effOff{};
+        evaluateDiscardsEv(h14, zero, ctx(false), pOff, 7, nullptr,
+                           &effOff);
+        bool allFull = true;
+        for (int d = 0; d < kTileTypes; ++d)
+            if (h14[d] > 0 && effOff[d] != 7) allFull = false;
+        check("effTurns: caps/back off reports the full horizon",
+              allFull);
+    }
+
     // ---- turns clamp at the entry points ---------------------------
     // The flat-cache key packs turns in 5 bits; evaluateHand /
     // evaluateDiscardsEv clamp turns to 31 (audit 2026-12-06,

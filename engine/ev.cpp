@@ -1390,8 +1390,11 @@ std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,
                                           const Counts& visible,
                                           const EvContext& ctx,
                                           const EvParams& params,
-                                          int turns, EvStats* stats) {
+                                          int turns, EvStats* stats,
+                                          std::array<int, kTileTypes>*
+                                              effTurns) {
     turns = std::min(turns, 31); // see evaluateHand
+    if (effTurns) effTurns->fill(-1);
     // Shanten of every resulting hand and the minimum over discards.
     int sh13[kTileTypes];
     int minSh = kTileTypes;
@@ -1469,7 +1472,9 @@ std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,
         EvContext ctxAfter = ctx;
         ctxAfter.ownDiscards[d]++;
         Evaluator evD(visAfter, ctxAfter, params);
-        EvPair r = evD.valueRoot(h13, tierTurns(sh13[d], baseTurns, params));
+        const int effT = tierTurns(sh13[d], baseTurns, params);
+        EvPair r = evD.valueRoot(h13, effT);
+        if (effTurns) (*effTurns)[d] = effT;
         out.push_back({d, r.ev, r.wp, r.wpT, r.wpR});
         if (stats) {
             EvStats one;
