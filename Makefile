@@ -81,6 +81,15 @@ build/defense_oracle: engine/shanten.cpp engine/defense.cpp engine/shanten.h eng
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -Iengine -Ithird_party engine/shanten.cpp engine/defense.cpp tools/defense_oracle.cpp -o $@
 
+# Defense D1 phase 2: all-seats replay, teacher-data generation
+# and legality audit over the real logs; not built by default.
+# Run: ./build/defense_labels ../gokujan/logs \
+#        ../gokujan/corpus-index.csv ../defense-labels-out \
+#      > tools/defense-labels-audit.md
+build/defense_labels: engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/defense.cpp engine/shanten.h engine/score.h engine/ev.h engine/defense.h tools/defense_labels.cpp third_party/nlohmann/json.hpp
+	mkdir -p build
+	$(CXX) $(CXXFLAGS) -Iengine -Ithird_party engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/defense.cpp tools/defense_labels.cpp -o $@
+
 # Phase 3 simulator; not built by default.
 # Run: ./build/sim_fuzz --kyoku 1000 / ./build/sim_run --games 30 ...
 SIM_SRCS := engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/defense.cpp sim/engine.cpp sim/players.cpp
