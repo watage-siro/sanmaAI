@@ -18,10 +18,12 @@
 //     eligible riichi seat lets go by is NOT a recorded pass
 //     (the conservative subset must never over-claim safety).
 
+#include <cmath>
 #include <cstdio>
 #include <string>
 
 #include "defense.h"
+#include "defense_model_fixtures.h"
 
 using namespace sanma;
 
@@ -274,11 +276,140 @@ static void testKakanExclusion() {
           exactlySafeAgainst(tr.info().seats[0], 18));
 }
 
+// ---- phase 3: fitted danger / payment model --------------------
+
+static void testModelStructural() {
+    SeatPublicInfo opp;
+    Counts pub{}, own{};
+    // Riichi accepted -> tenpai probability exactly 1.
+    opp.riichi = true;
+    check("model: riichi tenpaiProb == 1", tenpaiProb(opp, 30, 9) == 1.0);
+    opp.riichi = false;
+    // Genbutsu -> deal-in probability exactly 0.
+    opp.discardCounts[13] = 2;
+    check("model: genbutsu dealInProb == 0",
+          dealInProb(opp, pub, own, 30, 9, 13) == 0.0);
+    // Passed after riichi -> exactly 0 as well.
+    SeatPublicInfo opp2;
+    opp2.riichi = true;
+    opp2.passedAfterRiichi[18] = true;
+    check("model: passed tile dealInProb == 0",
+          dealInProb(opp2, pub, own, 30, 9, 18) == 0.0);
+    // A non-safe tile has a strictly positive probability.
+    check("model: non-safe tile dealInProb > 0",
+          dealInProb(opp2, pub, own, 30, 9, 13) > 0.0);
+    // More melds / fewer remaining draws raise the tenpai prior.
+    SeatPublicInfo a, b;
+    b.meldCount = 2;
+    check("model: melds raise tenpaiProb",
+          tenpaiProb(b, 30, 9) > tenpaiProb(a, 30, 9));
+    check("model: fewer draws left raises tenpaiProb",
+          tenpaiProb(a, 10, 9) > tenpaiProb(a, 45, 9));
+}
+
+static void testModelMonotonicity() {
+    // r must be non-decreasing in the unseen copy count when
+    // every other feature is held fixed (structure requirement).
+    TileDangerFeatures f;
+    f.tileClass = 3; // middle
+    f.sujiClass = 0;
+    f.kabeClass = 0;
+    double prev = -1.0;
+    bool mono = true;
+    for (int u = 0; u <= 4; ++u) {
+        f.unseen = u;
+        const double r = ronProbGivenTenpai(f);
+        if (r < prev - 1e-12) mono = false;
+        prev = r;
+    }
+    check("model: r non-decreasing in unseen (middle/open)", mono);
+    // Same through the full feature path: hold pub/own fixed and
+    // move copies of the candidate between the wall and public.
+    SeatPublicInfo opp;
+    Counts pub{}, own{};
+    own[13] = 1; // we hold one 5p; unseen = 3 - pub[13]
+    prev = -1.0;
+    mono = true;
+    for (int pubCopies = 3; pubCopies >= 0; --pubCopies) {
+        pub[13] = pubCopies; // unseen rises 0 -> 3
+        const TileDangerFeatures g = dangerFeatures(pub, own, opp, 13);
+        const double r = ronProbGivenTenpai(g);
+        if (r < prev - 1e-12) mono = false;
+        prev = r;
+    }
+    check("model: r non-decreasing in unseen (end-to-end)", mono);
+    // Suji full is never more dangerous than suji none, and a
+    // blocked shape never more dangerous than an open one.
+    TileDangerFeatures s0, s2 = s0, k0, k2;
+    s0.tileClass = 3; s2 = s0; k0 = s0; k2 = s0;
+    s2.sujiClass = 2;
+    k2.kabeClass = 2;
+    check("model: suji full <= suji none",
+          ronProbGivenTenpai(s2) <= ronProbGivenTenpai(s0) + 1e-12);
+    check("model: kabe blocked <= kabe open",
+          ronProbGivenTenpai(k2) <= ronProbGivenTenpai(k0) + 1e-12);
+}
+
+static void testPayment() {
+    // Table + honba charge (200 per honba), kyotaku excluded.
+    const double base = kDefensePaymentBase[1][2][2];
+    check("payment: honba adds 200 each",
+          std::fabs(expectedRonPayment(true, 2, 2, 3)
+                    - (base + 600.0)) < 1e-9);
+    check("payment: band clamps to 2+",
+          expectedRonPayment(false, 0, 9, 0)
+              == expectedRonPayment(false, 0, 2, 0));
+    check("payment: dealer riichi exceeds child dama",
+          expectedRonPayment(true, 2, 2, 0)
+              > expectedRonPayment(false, 0, 2, 0));
+    // Public dora: indicator W (29) makes North (30) dora; two
+    // nukied Norths are public AND each is also a flat nukidora:
+    // 2 (dora copies) + 2 (flat) = 4.
+    Counts pub{};
+    pub[30] = 2;
+    check("payment: nukied North stacks under W indicator",
+          publicDoraCount(pub, {29}, 2) == 4);
+    check("payment: no indicator, nukidora flat only",
+          publicDoraCount(pub, {}, 2) == 2);
+    pub[13] = 3; // 5p is not dora under a W indicator
+    check("payment: non-dora public tiles ignored",
+          publicDoraCount(pub, {29}, 2) == 4);
+}
+
+static void testModelFixtures() {
+    int bad = 0;
+    for (const auto& fx : kDefenseFixtures) {
+        SeatPublicInfo opp;
+        opp.discardCounts = fx.oppRiver;
+        opp.riichi = fx.oppRiichi;
+        opp.meldCount = fx.oppMelds;
+        for (int t = 0; t < kTileTypes; ++t)
+            if (fx.oppPassed[t]) opp.passedAfterRiichi[t] = true;
+        Counts pub = fx.pub, own = fx.own;
+        const double pi = tenpaiProb(opp, fx.remainingDraws,
+                                     fx.oppDraws);
+        const TileDangerFeatures f =
+            dangerFeatures(pub, own, opp, fx.tile);
+        const double r = ronProbGivenTenpai(f);
+        const double p = dealInProb(opp, pub, own, fx.remainingDraws,
+                                    fx.oppDraws, fx.tile);
+        if (std::fabs(pi - fx.pi) > 1e-6
+            || std::fabs(r - fx.r) > 1e-6
+            || std::fabs(p - fx.p) > 1e-6)
+            ++bad;
+    }
+    check("model: C++ matches Python on generated fixtures", bad == 0);
+}
+
 int main() {
     testExactSafety();
     testTrackerBasics();
     testPassRecording();
     testKakanExclusion();
+    testModelStructural();
+    testModelMonotonicity();
+    testPayment();
+    testModelFixtures();
     std::printf("test_defense: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

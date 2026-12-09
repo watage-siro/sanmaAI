@@ -268,6 +268,7 @@ struct Replay {
     Stats* stats = nullptr;
     std::vector<Anomaly>* anomalies = nullptr;
     std::ofstream* rowsOut = nullptr;
+    std::ofstream* featsOut = nullptr;
     long nextDecisionId = 0;
     int kyokuIndex = -1;
     bool scoresInit = false;
@@ -276,6 +277,12 @@ struct Replay {
     // the next decision point).
     std::vector<std::string> rowBuffer;
     long bufferedDecision = -1;
+    // Phase-3 sidecar: the pubCounts snapshot of the buffered
+    // decision, formatted as one features.jsonl line and written
+    // when the rows flush (the snapshot is taken at exactly the
+    // program point where the rows are built, so the two outputs
+    // cannot disagree). labels.jsonl itself is untouched by this.
+    std::string bufferedFeat;
 
     void anomaly(int eventIndex, const std::string& kind,
                  const std::string& detail) {
@@ -634,6 +641,9 @@ struct Replay {
         }
         rowBuffer.clear();
         bufferedDecision = -1;
+        if (featsOut && !bufferedFeat.empty())
+            (*featsOut) << bufferedFeat << "\n";
+        bufferedFeat.clear();
     }
 
     // ---------- window handling ----------
@@ -866,6 +876,25 @@ struct Replay {
             anomaly(eventIndex, "row_buffer_not_flushed",
                     "previous decision rows still buffered");
         bufferedDecision = decisionId;
+        {
+            std::ostringstream f;
+            f << "{\"review_id\":\"" << review
+              << "\",\"decision_id\":" << decisionId << ",\"nuki\":["
+              << tracker.info().seats[0].nukiCount << ","
+              << tracker.info().seats[1].nukiCount << ","
+              << tracker.info().seats[2].nukiCount << "],\"pub\":[";
+            for (int t = 0; t < kTileTypes; ++t) {
+                if (t) f << ",";
+                f << k.pubCounts[t];
+            }
+            f << "],\"self\":[";
+            for (int t = 0; t < kTileTypes; ++t) {
+                if (t) f << ",";
+                f << selfCounts[t];
+            }
+            f << "]}";
+            bufferedFeat = f.str();
+        }
         for (int ci = 0; ci < (int)cands.size(); ++ci) {
             const PTile& c = cands[ci];
             std::ostringstream row;
@@ -1371,7 +1400,7 @@ struct FileOutcome {
 FileOutcome runFile(const std::string& path,
                     const std::string& reviewFallback, int honbaRate,
                     Stats& stats, std::vector<Anomaly>& anomalies,
-                    std::ofstream& rowsOut) {
+                    std::ofstream& rowsOut, std::ofstream& featsOut) {
     FileOutcome fo;
     fo.review = reviewFallback;
     std::ifstream in(path);
@@ -1414,6 +1443,7 @@ FileOutcome runFile(const std::string& path,
     rp.stats = &stats;
     rp.anomalies = &anomalies;
     rp.rowsOut = &rowsOut;
+    rp.featsOut = &featsOut;
     const Stats before = stats;
     for (int i = 0; i < (int)events.size();) {
         const int extra = rp.onEvent(events, i);
@@ -1512,6 +1542,8 @@ int main(int argc, char** argv) {
     if (std::system(mkdirCmd.c_str()) != 0) return 2;
     std::ofstream rowsOut(outDir + "/labels.jsonl");
     if (!rowsOut) return 2;
+    std::ofstream featsOut(outDir + "/features.jsonl");
+    if (!featsOut) return 2;
 
     Stats stats;
     std::vector<Anomaly> anomalies;
@@ -1529,7 +1561,7 @@ int main(int argc, char** argv) {
                 ? 1000
                 : 200;
         outcomes.push_back(runFile(path, stem, honbaRate, stats,
-                                   anomalies, rowsOut));
+                                   anomalies, rowsOut, featsOut));
     }
     rowsOut.close();
 

@@ -42,7 +42,9 @@
 // are riichi-furiten on it for the rest of the kyoku).
 
 #include <array>
+#include <vector>
 
+#include "defense_params.h"
 #include "shanten.h"
 
 namespace sanma {
@@ -94,6 +96,84 @@ inline bool exactlySafeAgainstAll(const PublicInfo& info, int self,
     }
     return true;
 }
+
+// ----------------------------------------------------------------
+// Defense D1, phase 3 (plan section 4 phase 3; spec sections 3-4):
+// the fitted danger / payment model. NOT wired into any decision
+// yet (phase 4 does V = A - L); this is the shared evaluation
+// implementation the bot, the simulator and the tools all call.
+//
+//   p_i(t) = pi_i * r_i(t)          (deal-in probability)
+//   L(t)   = sum_i p_i(t) * C_i     (expected loss; phase 4 sums)
+//
+// pi is the opponent's tenpai probability (exactly 1 once their
+// riichi is accepted -- structural). r is the legal-ron
+// probability given tenpai. Pairs that are exactly safe (above)
+// are structural zeros: dealInProb returns 0 before any model
+// call, and the fitted r never sees them. Feature definitions
+// mirror tools/fit_defense.py exactly; the generated fixtures in
+// tests/defense_model_fixtures.h pin the agreement.
+//
+// Inputs the caller supplies (all public information):
+//   pub      -- count of every publicly known tile by type:
+//               all seats' discard histories (called-away tiles
+//               included), all meld tiles, dora indicators, and
+//               nukied Norths. Same definition as the phase-2
+//               labeler's pubCounts.
+//   ownHand  -- the discarder's closed-hand counts by type.
+//   unseen(t) = 4 - pub[t] - ownHand[t] under this definition.
+// ----------------------------------------------------------------
+
+struct TileDangerFeatures {
+    int tileClass = 0;   // 0 honor, 1 terminal, 2 near, 3 middle
+    int sujiCovered = 0; // suji partners of t in the opp's river
+    int sujiPartners = 0;
+    int sujiClass = 0;   // 0 none, 1 partial, 2 full
+    int kabeClass = 0;   // 0 open, 1 one-chance, 2 no-chance/none
+    int unseen = 0;      // unseen copies of the candidate type
+};
+
+// Suji / kabe / unseen features of discarding `tileType` against
+// one opponent, from public information.
+TileDangerFeatures dangerFeatures(const Counts& pub,
+                                  const Counts& ownHand,
+                                  const SeatPublicInfo& opp,
+                                  int tileType);
+
+// Opponent tenpai probability. opp.riichi (accepted) -> exactly
+// 1. Under DefenseModelKind::BaselineA this returns 1 and
+// ronProbGivenTenpai returns the baseline constant, so the
+// product form still yields the baseline's flat rate.
+double tenpaiProb(const SeatPublicInfo& opp, int remainingDraws,
+                  int oppDraws);
+
+// Legal-ron probability given the opponent is tenpai, for a tile
+// with the given features. The caller must not use this for
+// exactly-safe tiles (dealInProb handles the structural zero).
+double ronProbGivenTenpai(const TileDangerFeatures& f);
+
+// Full deal-in probability of discarding `tileType` against one
+// opponent: 0 when exactly safe, else tenpaiProb * r.
+double dealInProb(const SeatPublicInfo& opp, const Counts& pub,
+                  const Counts& ownHand, int remainingDraws,
+                  int oppDraws, int tileType);
+
+// Public dora count for the payment buckets: copies of dora
+// types among public tiles (indicators define the dora types),
+// plus one per nukied North across all seats (a nukied North
+// under a North-pointing indicator therefore counts twice,
+// matching the scoring rule). Band at use: 0 / 1 / 2+.
+int publicDoraCount(const Counts& pub,
+                    const std::vector<int>& indicators,
+                    int totalNuki);
+
+// Expected payment when the opponent legally rons: bucket mean
+// (dealer/child x riichi/open/dama x dora band) plus the honba
+// charge of 200 per honba (spec section 4: kyotaku excluded,
+// honba included). oppState: 0 dama (closed, no riichi),
+// 1 open (melds, no riichi), 2 riichi.
+double expectedRonPayment(bool oppIsDealer, int oppState,
+                          int publicDoraBand, int honba);
 
 // Event-driven tracker over a public mjai-style event stream.
 // Both the bot (live batches) and offline tools feed the same
