@@ -1,0 +1,315 @@
+// Defense D1 phase 1 oracle: cross-checks the shared
+// PublicTracker (engine/defense.h) against an INDEPENDENT
+// recomputation of the public-information state over real mjai
+// logs (the Gokujan corpus in ../gokujan/logs).
+//
+// The two implementations share only the PublicInfo data shape:
+//   * the tracker is incremental and closes a dahai ron window
+//     when the next decisive event arrives;
+//   * the oracle below works per kyoku with LOOKAHEAD: when it
+//     steps over a dahai it scans forward for the event that
+//     resolves the window (skipping the transparent reach_accepted
+//     / dora / reach events), decides ron-vs-pass there, and
+//     credits passes using event-index arithmetic (a seat is
+//     eligible iff its reach_accepted index precedes the dahai
+//     index).
+// States are compared at EVERY event prefix of every kyoku, which
+// is also the batch-boundary property: a consumer that receives
+// the stream in arbitrary chunks (the bot) can never observe a
+// pass committed early, because at no prefix does the pass exist
+// before its resolving event.
+//
+// Run: ./build/defense_oracle ../gokujan/logs/*.jsonl
+// Exit status is nonzero on any mismatch or stream anomaly.
+
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "defense.h"
+
+using nlohmann::json;
+using namespace sanma;
+
+namespace {
+
+// Feeds one event to the tracker; mirrors the bot's trackEvent.
+void feedTracker(PublicTracker& tr, const json& e) {
+    const std::string t = e.value("type", "");
+    const int actor = e.value("actor", -1);
+    if (t == "start_kyoku") tr.resetKyoku();
+    else if (t == "tsumo") tr.onTsumo(actor);
+    else if (t == "dahai") tr.onDahai(actor, tileIndex(e.value("pai", "")));
+    else if (t == "reach") tr.onReach(actor);
+    else if (t == "reach_accepted") tr.onReachAccepted(actor);
+    else if (t == "nukidora") tr.onNukidora(actor);
+    else if (t == "pon" || t == "chi" || t == "daiminkan" ||
+             t == "ankan")
+        tr.onCall(actor, true);
+    else if (t == "kakan") tr.onCall(actor, false);
+    else if (t == "hora") tr.onHora(actor, e.value("target", -1));
+    else if (t == "ryukyoku" || t == "end_kyoku") tr.onKyokuEnd();
+}
+
+bool isTransparent(const std::string& t) {
+    return t == "reach" || t == "reach_accepted" || t == "dora" ||
+           t == "start_game" || t == "end_game";
+}
+
+// Independent per-kyoku recomputation with lookahead resolution.
+struct Oracle {
+    PublicInfo info;
+    bool reachPending[3] = {};
+    int acceptedIdx[3] = {-1, -1, -1};
+    // Open window (at most one dahai window can be open).
+    bool wOpen = false;
+    int wSeat = -1, wTile = -1, wDahaiIdx = -1, wDecisiveIdx = -1;
+    bool wRonned = false;
+    int anomalies = 0;
+
+    void reset() {
+        info.resetKyoku();
+        for (int p = 0; p < 3; ++p) {
+            reachPending[p] = false;
+            acceptedIdx[p] = -1;
+        }
+        wOpen = false;
+    }
+
+    // Credit the open window's pass if it resolved as passed.
+    void resolveWindow() {
+        if (!wOpen) return;
+        if (!wRonned)
+            for (int q = 0; q < 3; ++q)
+                if (q != wSeat && acceptedIdx[q] >= 0 &&
+                    acceptedIdx[q] < wDahaiIdx)
+                    info.seats[q].passedAfterRiichi[wTile] = true;
+        wOpen = false;
+    }
+
+    // Step over event i of the kyoku (kev is the kyoku's full
+    // event list, needed for the window lookahead).
+    void step(const std::vector<json>& kev, int i, bool& doubleRon) {
+        const json& e = kev[i];
+        const std::string t = e.value("type", "");
+        const int actor = e.value("actor", -1);
+        // A window whose resolving event is THIS event closes
+        // before the event itself is processed.
+        if (wOpen && i == wDecisiveIdx) resolveWindow();
+        if (actor < 0 || actor >= 3) {
+            if (t == "dahai" || t == "reach" || t == "hora" ||
+                t == "nukidora")
+                ++anomalies; // sanma streams never act from seat 3+
+            return;
+        }
+        if (t == "dahai") {
+            if (wOpen) ++anomalies; // previous window never resolved
+            const int tile = tileIndex(e.value("pai", ""));
+            SeatPublicInfo& s = info.seats[actor];
+            s.discardCounts[tile]++;
+            s.dahaiCount++;
+            if (reachPending[actor]) {
+                reachPending[actor] = false;
+                s.riichiDeclared = true;
+                s.riichiDeclTile = tile;
+                s.riichiDeclOrdinal = s.dahaiCount;
+            }
+            // Lookahead: find the resolving event.
+            wOpen = true;
+            wSeat = actor;
+            wTile = tile;
+            wDahaiIdx = i;
+            wRonned = false;
+            wDecisiveIdx = static_cast<int>(kev.size()); // kyoku end
+            for (int j = i + 1; j < static_cast<int>(kev.size()); ++j) {
+                const std::string tj = kev[j].value("type", "");
+                if (isTransparent(tj)) continue;
+                if (tj == "hora") {
+                    const int target = kev[j].value("target", -1);
+                    const int hactor = kev[j].value("actor", -1);
+                    if (target == actor) {
+                        wRonned = true;
+                        wDecisiveIdx = j;
+                        // A second hora on the same discard right
+                        // after is a double ron.
+                        if (j + 1 < static_cast<int>(kev.size()) &&
+                            kev[j + 1].value("type", "") == "hora" &&
+                            kev[j + 1].value("target", -1) == actor)
+                            doubleRon = true;
+                    } else if (hactor != target) {
+                        ++anomalies; // ron on a third party mid-window
+                    }
+                    // A tsumo hora (actor == target != discarder)
+                    // cannot resolve this window; keep scanning is
+                    // wrong though -- it ends the kyoku, and the
+                    // discard before it already resolved earlier.
+                    // Treat any hora as decisive-passed fallback:
+                    if (!wRonned && wDecisiveIdx ==
+                                         static_cast<int>(kev.size()))
+                        wDecisiveIdx = j;
+                    break;
+                }
+                wDecisiveIdx = j; // any other decisive event: passed
+                break;
+            }
+        } else if (t == "reach") {
+            reachPending[actor] = true;
+        } else if (t == "reach_accepted") {
+            info.seats[actor].riichi = true;
+            acceptedIdx[actor] = i;
+        } else if (t == "nukidora") {
+            info.seats[actor].nukiCount++;
+        } else if (t == "pon" || t == "chi" || t == "daiminkan" ||
+                   t == "ankan") {
+            info.seats[actor].meldCount++;
+        }
+        // kakan: converts a pon, meld count unchanged. All other
+        // event types carry no public-info change.
+    }
+
+    // After the kyoku's last event: a still-open window resolved
+    // as passed at kyoku end (its decisive index is kev.size()).
+    void finish() { resolveWindow(); }
+};
+
+std::string diffInfo(const PublicInfo& a, const PublicInfo& b) {
+    for (int p = 0; p < 3; ++p) {
+        const auto& x = a.seats[p];
+        const auto& y = b.seats[p];
+        std::string who = "seat " + std::to_string(p) + " ";
+        if (x.discardCounts != y.discardCounts) return who + "discardCounts";
+        if (x.dahaiCount != y.dahaiCount) return who + "dahaiCount";
+        if (x.riichi != y.riichi) return who + "riichi";
+        if (x.riichiDeclared != y.riichiDeclared)
+            return who + "riichiDeclared";
+        if (x.riichiDeclTile != y.riichiDeclTile)
+            return who + "riichiDeclTile";
+        if (x.riichiDeclOrdinal != y.riichiDeclOrdinal)
+            return who + "riichiDeclOrdinal";
+        if (x.passedAfterRiichi != y.passedAfterRiichi)
+            return who + "passedAfterRiichi";
+        if (x.nukiCount != y.nukiCount) return who + "nukiCount";
+        if (x.meldCount != y.meldCount) return who + "meldCount";
+    }
+    return "unknown";
+}
+
+struct FileResult {
+    long kyokus = 0;
+    long prefixes = 0;
+    long windows = 0;
+    long mismatches = 0;
+    long anomalies = 0;
+    bool doubleRon = false;
+};
+
+FileResult runFile(const std::string& path, bool verbose) {
+    FileResult fr;
+    std::ifstream in(path);
+    if (!in) {
+        std::printf("%s: cannot open\n", path.c_str());
+        fr.mismatches++;
+        return fr;
+    }
+    std::vector<json> events;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.empty()) continue;
+        try {
+            json e = json::parse(line);
+            if (e.value("type", "") == "review_meta") continue;
+            events.push_back(e);
+        } catch (const std::exception&) {
+            fr.anomalies++;
+        }
+    }
+    // Split into kyokus: start_kyoku .. end_kyoku inclusive.
+    PublicTracker tr;
+    size_t i = 0;
+    while (i < events.size()) {
+        if (events[i].value("type", "") != "start_kyoku") {
+            feedTracker(tr, events[i]);
+            ++i;
+            continue;
+        }
+        size_t j = i;
+        std::vector<json> kev;
+        while (j < events.size()) {
+            kev.push_back(events[j]);
+            ++j;
+            if (kev.back().value("type", "") == "end_kyoku") break;
+            if (kev.size() > 1 &&
+                kev.back().value("type", "") == "start_kyoku") {
+                kev.pop_back(); // previous kyoku lacked end_kyoku
+                --j;
+                break;
+            }
+        }
+        ++fr.kyokus;
+        Oracle oracle;
+        oracle.reset();
+        tr.resetKyoku();
+        bool dr = false;
+        for (int k = 0; k < static_cast<int>(kev.size()); ++k) {
+            feedTracker(tr, kev[k]);
+            oracle.step(kev, k, dr);
+            ++fr.prefixes;
+            if (oracle.wOpen && oracle.wDecisiveIdx == k + 1)
+                ++fr.windows; // informational only
+            if (tr.info() != oracle.info) {
+                if (fr.mismatches < 5 || verbose)
+                    std::printf(
+                        "%s kyoku %ld event %d (%s): mismatch %s\n",
+                        path.c_str(), fr.kyokus, k,
+                        kev[k].value("type", "").c_str(),
+                        diffInfo(tr.info(), oracle.info).c_str());
+                fr.mismatches++;
+            }
+        }
+        oracle.finish();
+        tr.onKyokuEnd();
+        if (tr.info() != oracle.info) {
+            std::printf("%s kyoku %ld end: mismatch %s\n", path.c_str(),
+                        fr.kyokus, diffInfo(tr.info(), oracle.info).c_str());
+            fr.mismatches++;
+        }
+        if (dr) fr.doubleRon = true;
+        fr.anomalies += oracle.anomalies;
+        i = j;
+    }
+    return fr;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    long kyokus = 0, prefixes = 0, mismatches = 0, anomalies = 0;
+    int files = 0, filesOk = 0, doubleRonFiles = 0;
+    for (int a = 1; a < argc; ++a) {
+        FileResult fr = runFile(argv[a], false);
+        ++files;
+        kyokus += fr.kyokus;
+        prefixes += fr.prefixes;
+        mismatches += fr.mismatches;
+        anomalies += fr.anomalies;
+        if (fr.doubleRon) {
+            ++doubleRonFiles;
+            std::printf("%s: contains a double-ron window\n", argv[a]);
+        }
+        if (fr.mismatches == 0 && fr.anomalies == 0) ++filesOk;
+        else
+            std::printf("%s: mismatches=%ld anomalies=%ld\n", argv[a],
+                        fr.mismatches, fr.anomalies);
+    }
+    std::printf("defense_oracle: %d/%d files clean, %ld kyokus, "
+                "%ld prefixes compared, %ld mismatches, %ld anomalies, "
+                "%d files with double ron\n",
+                filesOk, files, kyokus, prefixes, mismatches, anomalies,
+                doubleRonFiles);
+    return (mismatches == 0 && anomalies == 0) ? 0 : 1;
+}

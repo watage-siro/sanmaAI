@@ -60,6 +60,18 @@
 //      prohibited -- rules-notes); a wait-changing kan is
 //      rejected. The kan dora flip still waits for the player's
 //      next discard.
+//   X. Defense D1 phase 1 parity: the engine's per-seat public
+//      information (discard history, riichi declaration tile +
+//      ordinal, passed-after-riichi sets, as published in View)
+//      agrees at every decision point with the shared
+//      event-driven PublicTracker (engine/defense.h) fed the
+//      game's own mjai log prefix up to that point. The
+//      simulator's event order is part of the fixture (Codex
+//      audit D): reach_accepted is logged BEFORE the ron
+//      resolution on the declaration discard, so at an onDiscard
+//      callback for a declaration discard the tracker prefix
+//      already holds the acceptance, and the sim's riichi flag
+//      (set at declaration) reads as accepted in publicInfoOf.
 
 #include <algorithm>
 #include <cstdio>
@@ -3616,6 +3628,175 @@ static void testKokushiScreenAndKyushu() {
     }
 }
 
+// ------------------------------------------------------------------
+// X. Defense D1 phase 1: public-information parity (see header)
+// ------------------------------------------------------------------
+
+// Log sink that also counts complete event lines, so a snapshot
+// taken inside a player callback knows the exact mjai prefix the
+// callback observes.
+struct CountingLog : std::ostream, std::streambuf {
+    CountingLog() : std::ostream(this) {}
+    std::string text;
+    long lines = 0;
+    int overflow(int c) override {
+        if (c != EOF) {
+            text.push_back(static_cast<char>(c));
+            if (c == '\n') ++lines;
+        }
+        return c;
+    }
+};
+
+// Feeds one mjai event to the shared tracker; mirrors the bot's
+// trackEvent forwarding exactly.
+static void feedTrackerEvent(sanma::PublicTracker& tr, const json& e) {
+    const std::string t = e.value("type", "");
+    const int actor = e.value("actor", -1);
+    if (t == "start_kyoku") tr.resetKyoku();
+    else if (t == "tsumo") tr.onTsumo(actor);
+    else if (t == "dahai")
+        tr.onDahai(actor, sanma::tileIndex(e.value("pai", "")));
+    else if (t == "reach") tr.onReach(actor);
+    else if (t == "reach_accepted") tr.onReachAccepted(actor);
+    else if (t == "nukidora") tr.onNukidora(actor);
+    else if (t == "pon" || t == "daiminkan" || t == "ankan")
+        tr.onCall(actor, true);
+    else if (t == "kakan") tr.onCall(actor, false);
+    else if (t == "hora") tr.onHora(actor, e.value("target", -1));
+    else if (t == "ryukyoku" || t == "end_kyoku") tr.onKyokuEnd();
+}
+
+class ParityRecorder : public Player {
+public:
+    ParityRecorder(Player* inner, const CountingLog* log)
+        : inner_(inner), log_(log) {}
+    const char* name() const override { return "parity-recorder"; }
+    struct Snap {
+        long events = 0;
+        sanma::PublicInfo info;
+    };
+    std::vector<Snap> snaps;
+    Action onDraw(const View& v) override {
+        snap(v);
+        return inner_->onDraw(v);
+    }
+    Action onDiscard(const View& v, int d, PhysTile t, bool r) override {
+        snap(v);
+        return inner_->onDiscard(v, d, t, r);
+    }
+    Action onKan(const View& v, int a, KanWindow k, int t) override {
+        snap(v);
+        return inner_->onKan(v, a, k, t);
+    }
+    Action onNuki(const View& v, int a) override {
+        snap(v);
+        return inner_->onNuki(v, a);
+    }
+
+private:
+    void snap(const View& v) {
+        snaps.push_back({log_->lines, publicInfoOf(v)});
+    }
+    Player* inner_;
+    const CountingLog* log_;
+};
+
+static std::string parityDiff(const sanma::PublicInfo& a,
+                              const sanma::PublicInfo& b) {
+    for (int p = 0; p < 3; ++p) {
+        const auto& x = a.seats[p];
+        const auto& y = b.seats[p];
+        std::string who = "seat " + std::to_string(p) + " ";
+        if (x.discardCounts != y.discardCounts) return who + "discardCounts";
+        if (x.dahaiCount != y.dahaiCount) return who + "dahaiCount";
+        if (x.riichi != y.riichi) return who + "riichi";
+        if (x.riichiDeclared != y.riichiDeclared)
+            return who + "riichiDeclared";
+        if (x.riichiDeclTile != y.riichiDeclTile)
+            return who + "riichiDeclTile";
+        if (x.riichiDeclOrdinal != y.riichiDeclOrdinal)
+            return who + "riichiDeclOrdinal";
+        if (x.passedAfterRiichi != y.passedAfterRiichi)
+            return who + "passedAfterRiichi";
+        if (x.nukiCount != y.nukiCount) return who + "nukiCount";
+        if (x.meldCount != y.meldCount) return who + "meldCount";
+    }
+    return "unknown field";
+}
+
+static void testPublicInfoParity() {
+    CountingLog log;
+    HeuristicPlayer h0, h1, h2;
+    ParityRecorder r0(&h0, &log), r1(&h1, &log), r2(&h2, &log);
+    std::array<Player*, 3> lineup{&r0, &r1, &r2};
+    EngineOptions opt;
+    opt.validate = true;
+    opt.log = &log;
+    bool ok = true;
+    std::string failDetail;
+    long snapsChecked = 0;
+    bool sawRiichi = false, sawPass = false, sawNuki = false;
+    for (uint64_t seed = 1; seed <= 4 && ok; ++seed) {
+        log.text.clear();
+        log.lines = 0;
+        r0.snaps.clear();
+        r1.snaps.clear();
+        r2.snaps.clear();
+        HanchanResult res = playHanchan(lineup, seed * 7919 + 13, opt);
+        if (res.violations != 0) {
+            ok = false;
+            failDetail = "engine violations during parity game";
+            break;
+        }
+        const std::vector<json> events = parseLog(log.text);
+        std::vector<ParityRecorder::Snap> all;
+        for (const ParityRecorder* r : {&r0, &r1, &r2})
+            for (const auto& s : r->snaps) all.push_back(s);
+        std::sort(all.begin(), all.end(),
+                  [](const ParityRecorder::Snap& a,
+                     const ParityRecorder::Snap& b) {
+                      return a.events < b.events;
+                  });
+        sanma::PublicTracker tr;
+        size_t fed = 0;
+        for (const auto& s : all) {
+            while (fed < events.size() &&
+                   static_cast<long>(fed) < s.events) {
+                feedTrackerEvent(tr, events[fed]);
+                ++fed;
+            }
+            if (static_cast<long>(fed) != s.events) {
+                ok = false;
+                failDetail = "snapshot past end of log";
+                break;
+            }
+            if (tr.info() != s.info) {
+                ok = false;
+                failDetail = "mismatch at event " +
+                             std::to_string(s.events) + ": " +
+                             parityDiff(tr.info(), s.info);
+                break;
+            }
+            ++snapsChecked;
+            for (int p = 0; p < 3; ++p) {
+                if (s.info.seats[p].riichi) sawRiichi = true;
+                if (s.info.seats[p].nukiCount > 0) sawNuki = true;
+                for (int t = 0; t < sanma::kTileTypes; ++t)
+                    if (s.info.seats[p].passedAfterRiichi[t])
+                        sawPass = true;
+            }
+        }
+    }
+    check("X sim View public info matches PublicTracker on log prefixes",
+          ok, failDetail);
+    check("X parity exercised riichi", sawRiichi);
+    check("X parity exercised passed tiles", sawPass);
+    check("X parity exercised nukidora", sawNuki);
+    check("X parity snapshot volume", snapsChecked > 400,
+          std::to_string(snapsChecked));
+}
+
 static void testPassFuritenYakuless() {
     g_replayTrackFuriten = true;
     ShanponProbe probe;
@@ -4925,6 +5106,7 @@ int main() {
     }
     if (want("V")) testSituationalRon();
     if (want("W")) testKokushiScreenAndKyushu();
+    if (want("X")) testPublicInfoParity();
     std::printf("test_sim_engine: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

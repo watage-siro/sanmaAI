@@ -1,7 +1,7 @@
 CXX ?= g++
 CXXFLAGS ?= -std=c++17 -O2 -Wall
 
-all: build/test_shanten build/test_score build/test_ev build/sanma_bot
+all: build/test_shanten build/test_score build/test_ev build/test_defense build/sanma_bot
 
 build/test_shanten: engine/shanten.cpp engine/shanten.h tests/test_shanten.cpp
 	mkdir -p build
@@ -15,9 +15,13 @@ build/test_ev: engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/shanten.
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -Iengine engine/shanten.cpp engine/score.cpp engine/ev.cpp tests/test_ev.cpp -o $@
 
-build/sanma_bot: engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/shanten.h engine/score.h engine/ev.h bot/main.cpp third_party/nlohmann/json.hpp
+build/test_defense: engine/shanten.cpp engine/defense.cpp engine/shanten.h engine/defense.h tests/test_defense.cpp
 	mkdir -p build
-	$(CXX) $(CXXFLAGS) -Iengine -Ithird_party engine/shanten.cpp engine/score.cpp engine/ev.cpp bot/main.cpp -o $@
+	$(CXX) $(CXXFLAGS) -Iengine engine/shanten.cpp engine/defense.cpp tests/test_defense.cpp -o $@
+
+build/sanma_bot: engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/defense.cpp engine/shanten.h engine/score.h engine/ev.h engine/defense.h bot/main.cpp third_party/nlohmann/json.hpp
+	mkdir -p build
+	$(CXX) $(CXXFLAGS) -Iengine -Ithird_party engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/defense.cpp bot/main.cpp -o $@
 
 build/bench_bestdiscard: engine/shanten.cpp engine/shanten.h bench/bench_bestdiscard.cpp
 	mkdir -p build
@@ -66,9 +70,16 @@ build/evcorpus: engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/shanten
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -Iengine -Ithird_party engine/shanten.cpp engine/score.cpp engine/ev.cpp tools/evcorpus.cpp -o $@
 
+# Defense D1 phase 1 oracle: PublicTracker vs an independent
+# recomputation over the real mjai logs; not built by default.
+# Run: ./build/defense_oracle ../gokujan/logs/*.jsonl
+build/defense_oracle: engine/shanten.cpp engine/defense.cpp engine/shanten.h engine/defense.h tools/defense_oracle.cpp third_party/nlohmann/json.hpp
+	mkdir -p build
+	$(CXX) $(CXXFLAGS) -Iengine -Ithird_party engine/shanten.cpp engine/defense.cpp tools/defense_oracle.cpp -o $@
+
 # Phase 3 simulator; not built by default.
 # Run: ./build/sim_fuzz --kyoku 1000 / ./build/sim_run --games 30 ...
-SIM_SRCS := engine/shanten.cpp engine/score.cpp engine/ev.cpp sim/engine.cpp sim/players.cpp
+SIM_SRCS := engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/defense.cpp sim/engine.cpp sim/players.cpp
 build/sim_fuzz: $(SIM_SRCS) engine/shanten.h engine/score.h engine/ev.h sim/sim_types.h sim/engine.h sim/players.h third_party/nlohmann/json.hpp sim/fuzz_main.cpp
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -Iengine -Isim -Ithird_party $(SIM_SRCS) sim/fuzz_main.cpp -o $@
@@ -84,10 +95,11 @@ build/test_sim: $(SIM_SRCS) engine/shanten.h engine/score.h engine/ev.h sim/sim_
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -Iengine -Isim -Ithird_party $(SIM_SRCS) tests/test_sim_engine.cpp -o $@
 
-test: build/test_shanten build/test_score build/test_ev build/test_sim
+test: build/test_shanten build/test_score build/test_ev build/test_defense build/test_sim
 	./build/test_shanten
 	./build/test_score
 	./build/test_ev
+	./build/test_defense
 	./build/test_sim
 
 smoke: build/sanma_bot

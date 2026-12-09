@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "defense.h"
 #include "ev.h" // shantenFast: verified identical to shanten()
 #include "score.h"
 #include "shanten.h"
@@ -173,6 +174,15 @@ struct View {
     std::array<int, 3> nuki{}; // nukidora count per player
     std::array<bool, 3> riichi{};
     std::array<bool, 3> dblRiichi{};
+    // Defense D1 phase 1 public information (engine/defense.h):
+    // the riichi declaration discard per player (tile type and the
+    // player's own discard ordinal of that discard, -1 when not in
+    // riichi) and the tile types each player has passed since
+    // their riichi acceptance. Recorded by the engine; players do
+    // not consult it yet.
+    std::array<int, 3> riichiDeclTile{-1, -1, -1};
+    std::array<int, 3> riichiDeclOrdinal{-1, -1, -1};
+    std::array<std::array<bool, sanma::kTileTypes>, 3> passedAfterRiichi{};
     std::vector<int> doraIndicators; // tile types, in reveal order
 
     int drawable = 0; // live-wall tiles remaining (after this draw)
@@ -216,6 +226,26 @@ inline Counts visibleCounts(const View& v) {
     }
     for (int ind : v.doraIndicators) c[ind]++;
     return c;
+}
+
+// The view's public information in the shared defense-module
+// shape (engine/defense.h), for parity checks against the
+// event-driven PublicTracker fed the same game's mjai stream.
+inline sanma::PublicInfo publicInfoOf(const View& v) {
+    sanma::PublicInfo info;
+    for (int p = 0; p < 3; ++p) {
+        sanma::SeatPublicInfo& s = info.seats[p];
+        s.discardCounts = v.discardCounts[p];
+        for (int t = 0; t < sanma::kTileTypes; ++t)
+            s.dahaiCount += v.discardCounts[p][t];
+        s.riichiDeclared = s.riichi = v.riichi[p];
+        s.riichiDeclTile = v.riichiDeclTile[p];
+        s.riichiDeclOrdinal = v.riichiDeclOrdinal[p];
+        s.passedAfterRiichi = v.passedAfterRiichi[p];
+        s.nukiCount = v.nuki[p];
+        s.meldCount = static_cast<int>(v.melds[p].size());
+    }
+    return info;
 }
 
 // Own-discard furiten (shape waits vs own discard history).

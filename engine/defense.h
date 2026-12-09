@@ -1,0 +1,192 @@
+#pragma once
+
+// Defense D1, phase 1 (docs/defense-v0-plan-2026-12-08.md, spec
+// V0.1): shared public-information state and exact-safety
+// determination. This module is NOT consulted by any decision yet;
+// it exists so the simulator, the bot and offline tools all track
+// the same public facts in the same shape (spec section 6), and so
+// later phases can price discard risk on top of it.
+//
+// Tracked per seat, all of it public information:
+//   * the full discard history by tile type, INCLUDING tiles that
+//     were later called away (pon / daiminkan remove a tile from
+//     the river, never from the history), and the discard count;
+//   * riichi state: the declaration discard (tile type and the
+//     seat's own discard ordinal of that discard, 1-based) and
+//     whether the riichi has been ACCEPTED. Declaration metadata
+//     and acceptance are tracked separately on purpose (Codex
+//     audit D): the simulator logs reach_accepted BEFORE resolving
+//     ron on the declaration discard, while a stream consumer only
+//     learns acceptance at the reach_accepted event itself. Pass
+//     eligibility keys on acceptance, never on declaration alone.
+//   * the set of tile types that PASSED this seat after its riichi
+//     acceptance: discards by other seats that resolved with no
+//     ron while this seat's riichi was already accepted (Codex
+//     audit B1). Recorded for every eligible seat at every
+//     resolved no-ron dahai window -- including tiles the seat
+//     could never have ronned -- because the public fact "this
+//     seat let the tile go by after riichi" holds regardless.
+//     Kan and nukidora ron windows are NOT recorded in phase 1
+//     (known approximation, plan section 4 phase 1); only dahai
+//     windows feed the set.
+//   * nukidora count and meld count. A nukied North is exposed
+//     information but is NOT a discard: it never enters the
+//     discard history and never creates safety (developer ruling
+//     2026-12-08: nuking North does not cause furiten).
+//
+// Exact safety (the part of defense that is rules, not estimates):
+// a tile type is exactly safe against an opponent when it is in
+// that opponent's own discard history (their furiten covers every
+// wait), or when the opponent is in accepted riichi and the type
+// is in their passed-after-riichi set (they let it go by, so they
+// are riichi-furiten on it for the rest of the kyoku).
+
+#include <array>
+
+#include "shanten.h"
+
+namespace sanma {
+
+struct SeatPublicInfo {
+    Counts discardCounts{}; // full history, called-away tiles included
+    int dahaiCount = 0;
+    bool riichiDeclared = false; // reach seen, paired with its dahai
+    bool riichi = false;         // riichi accepted
+    int riichiDeclTile = -1;     // tile type of the declaration discard
+    int riichiDeclOrdinal = -1;  // own discard ordinal of that discard
+    std::array<bool, kTileTypes> passedAfterRiichi{};
+    int nukiCount = 0;
+    int meldCount = 0;
+
+    bool operator==(const SeatPublicInfo& o) const {
+        return discardCounts == o.discardCounts &&
+               dahaiCount == o.dahaiCount &&
+               riichiDeclared == o.riichiDeclared && riichi == o.riichi &&
+               riichiDeclTile == o.riichiDeclTile &&
+               riichiDeclOrdinal == o.riichiDeclOrdinal &&
+               passedAfterRiichi == o.passedAfterRiichi &&
+               nukiCount == o.nukiCount && meldCount == o.meldCount;
+    }
+    bool operator!=(const SeatPublicInfo& o) const { return !(*this == o); }
+};
+
+struct PublicInfo {
+    std::array<SeatPublicInfo, 3> seats{};
+
+    void resetKyoku() { *this = PublicInfo{}; }
+    bool operator==(const PublicInfo& o) const { return seats == o.seats; }
+    bool operator!=(const PublicInfo& o) const { return !(*this == o); }
+};
+
+// Exact safety of discarding `tileType` against one opponent.
+inline bool exactlySafeAgainst(const SeatPublicInfo& opp, int tileType) {
+    if (tileType < 0 || tileType >= kTileTypes) return false;
+    if (opp.discardCounts[tileType] > 0) return true; // own-river genbutsu
+    return opp.riichi && opp.passedAfterRiichi[tileType];
+}
+
+// Exact safety against every opponent of `self`.
+inline bool exactlySafeAgainstAll(const PublicInfo& info, int self,
+                                  int tileType) {
+    for (int p = 0; p < 3; ++p) {
+        if (p == self) continue;
+        if (!exactlySafeAgainst(info.seats[p], tileType)) return false;
+    }
+    return true;
+}
+
+// Event-driven tracker over a public mjai-style event stream.
+// Both the bot (live batches) and offline tools feed the same
+// event sequence through this class, so the tracked state cannot
+// drift between implementations. The simulator keeps its own
+// authoritative state instead (it knows outcomes directly); the
+// parity fixtures cross-check the two.
+//
+// Window discipline (Codex audit B1/B2): a dahai opens a ron
+// window. The pass is published only when the window RESOLVES:
+//   * a hora whose target is the discarder closes it as ronned
+//     (nothing is published -- in particular, never between the
+//     two hora records of a double ron);
+//   * reach_accepted and dora events are transparent: they can
+//     precede the ron in the stream and must not close the window;
+//   * any other following event (next tsumo, a call, the next
+//     dahai, a kyoku-end event via onKyokuEnd) closes it as
+//     passed, crediting the tile type to every seat whose riichi
+//     was already accepted when the discard opened.
+// A batch boundary is not an event: feeding the same stream in
+// any number of chunks yields the same state.
+class PublicTracker {
+public:
+    void resetKyoku() {
+        info_.resetKyoku();
+        pendingSeat_ = -1;
+        pendingTile_ = -1;
+        pendingEligible_.fill(false);
+        reachPending_.fill(false);
+    }
+
+    // reach: pairs with this seat's NEXT dahai (its declaration
+    // discard). Acceptance is a separate event (onReachAccepted).
+    void onReach(int seat) {
+        if (seat < 0 || seat >= 3) return;
+        reachPending_[seat] = true;
+    }
+    void onReachAccepted(int seat) {
+        if (seat < 0 || seat >= 3) return;
+        info_.seats[seat].riichi = true;
+    }
+
+    void onDahai(int seat, int tileType);
+    void onTsumo(int seat) {
+        (void)seat;
+        closeWindow(false);
+    }
+    // pon / daiminkan / ankan / kakan by `seat`: the call confirms
+    // the pending discard passed. `opensMeld` is false for kakan
+    // (it converts an existing pon, adding no meld).
+    void onCall(int seat, bool opensMeld) {
+        closeWindow(false);
+        if (opensMeld && seat >= 0 && seat < 3)
+            info_.seats[seat].meldCount++;
+    }
+    // A nukied North can be ronned, but that window is deferred in
+    // phase 1: no window is opened for it. The nuki itself is a
+    // continuation of the actor's turn, so it also confirms any
+    // pending dahai window as passed (in practice that window was
+    // already closed by the actor's tsumo).
+    void onNukidora(int seat) {
+        closeWindow(false);
+        if (seat >= 0 && seat < 3) info_.seats[seat].nukiCount++;
+    }
+    void onHora(int actor, int target) {
+        (void)actor;
+        if (pendingSeat_ >= 0 && target == pendingSeat_)
+            closeWindow(true);
+    }
+    // ryukyoku / end_kyoku: a still-open window means the final
+    // discard passed (no ron was recorded against it).
+    void onKyokuEnd() { closeWindow(false); }
+
+    const PublicInfo& info() const { return info_; }
+    bool windowOpen() const { return pendingSeat_ >= 0; }
+
+private:
+    void closeWindow(bool ronned) {
+        if (pendingSeat_ < 0) return;
+        if (!ronned)
+            for (int q = 0; q < 3; ++q)
+                if (pendingEligible_[q])
+                    info_.seats[q].passedAfterRiichi[pendingTile_] = true;
+        pendingSeat_ = -1;
+        pendingTile_ = -1;
+        pendingEligible_.fill(false);
+    }
+
+    PublicInfo info_;
+    int pendingSeat_ = -1; // discarder of the open dahai window
+    int pendingTile_ = -1;
+    std::array<bool, 3> pendingEligible_{};
+    std::array<bool, 3> reachPending_{};
+};
+
+} // namespace sanma

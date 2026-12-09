@@ -50,6 +50,14 @@ struct PState {
     int ponCalledType = -1;
     bool tempFuriten = false;
     bool riichiFuriten = false;
+    // Defense D1 phase 1 public information (engine/defense.h):
+    // the declaration discard (tile type + own discard ordinal,
+    // -1 until riichi) and the tile types this player has passed
+    // since their riichi acceptance (recorded at dahai windows
+    // only; kan / nuki windows are deferred, plan phase 1).
+    int riichiDeclTile = -1;
+    int riichiDeclOrdinal = -1;
+    std::array<bool, kTileTypes> passedAfterRiichi{};
     int liveDraws = 0;
     int allDraws = 0;
     int dahaiCount = 0;
@@ -238,6 +246,9 @@ struct Game {
             v.nuki[p] = st[p].nuki();
             v.riichi[p] = st[p].riichi;
             v.dblRiichi[p] = st[p].dblRiichi;
+            v.riichiDeclTile[p] = st[p].riichiDeclTile;
+            v.riichiDeclOrdinal[p] = st[p].riichiDeclOrdinal;
+            v.passedAfterRiichi[p] = st[p].passedAfterRiichi;
         }
         v.doraIndicators = indicatorTypes();
         v.drawable = drawable();
@@ -1017,6 +1028,22 @@ Game::Flow Game::handleResponses(int discarder, PhysTile disc,
         resolveRon(winners, discarder, disc, sit);
         return {true, -1};
     }
+    // Defense D1 phase 1, public pass record (Codex audit B1):
+    // this dahai resolved with no ron, so every other seat whose
+    // riichi was already accepted when the discard opened has
+    // publicly passed this tile type -- it is exactly safe against
+    // that seat for the rest of the kyoku. Recorded for ALL such
+    // seats (even when the tile could never have been ronned),
+    // outside notePassFuriten's legalRon condition below, which
+    // tracks the private furiten consequence instead. Event-order
+    // note (Codex D): a seat's riichi flag here is set at its
+    // declaration and reach_accepted was logged before this
+    // resolution, so for q != discarder st[q].riichi is exactly
+    // "accepted before this window opened".
+    for (int k = 1; k <= 2; ++k) {
+        const int q = (discarder + k) % 3;
+        if (st[q].riichi) st[q].passedAfterRiichi[disc.type] = true;
+    }
     notePassFuriten(discarder, disc, sit);
     // A pending suukaikan abort fires right after this discard;
     // calls on it are not processed (ron above took precedence).
@@ -1153,6 +1180,13 @@ Game::Flow Game::runActorTurn(int actor, bool hasDrawn, PhysTile drawn,
                 st[actor].river.push_back(disc);
                 st[actor].discardCounts[disc.type]++;
                 st[actor].dahaiCount++;
+                if (decl) {
+                    // Pair the reach with this dahai (Codex B2):
+                    // the declaration discard, with its ordinal
+                    // including the discard itself.
+                    st[actor].riichiDeclTile = disc.type;
+                    st[actor].riichiDeclOrdinal = st[actor].dahaiCount;
+                }
                 logEvent({{"type", "dahai"},
                           {"actor", actor},
                           {"pai", mjaiName(disc)},

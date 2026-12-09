@@ -39,6 +39,7 @@
 // draw right after a kan/nukidora event is always that player's
 // rinshan draw).
 
+#include "defense.h"
 #include "ev.h"
 #include "score.h"
 #include "shanten.h"
@@ -97,6 +98,11 @@ struct Bot {
     std::vector<int> doraIndicators;   // tile indices, grows on kan dora
     Counts visible{};                  // face-up tiles (ponds, melds, nuki, indicators)
     Counts ownDiscards{};              // our discarded tile types
+    // Defense D1 phase 1: per-seat public information (discard
+    // histories, riichi declaration + acceptance, passed tiles),
+    // tracked from the same event stream via the shared tracker
+    // (engine/defense.h). NOT consulted by any decision yet.
+    PublicTracker pub;
     int wallLeft = 55;                 // estimated drawable tiles left
     bool pendingRinshan = false;       // next tsumo is a dead-wall draw
     bool lastDrawRinshan = false;      // our latest draw was a rinshan draw
@@ -716,6 +722,44 @@ struct Bot {
         }
     }
 
+    // Forward one event to the phase-1 public-information tracker.
+    // Runs after apply() has consumed the event for the bot's own
+    // state; the tracker is a pure observer in this phase. Note
+    // the event-order asymmetry vs the simulator (Codex audit D):
+    // the sim logs reach_accepted BEFORE resolving ron on the
+    // declaration discard, but as a stream consumer the bot only
+    // learns acceptance here, at the reach_accepted event -- the
+    // tracker therefore never closes a dahai window on
+    // reach_accepted, so a ron recorded later in the stream still
+    // suppresses the pass. `dora` events are transparent to the
+    // tracker and are not forwarded.
+    void trackEvent(const json& ev) {
+        const std::string type = ev.value("type", "");
+        const int actor = ev.value("actor", -1);
+        if (type == "start_kyoku") {
+            pub.resetKyoku();
+        } else if (type == "tsumo") {
+            pub.onTsumo(actor);
+        } else if (type == "dahai") {
+            pub.onDahai(actor, tileIndex(ev.value("pai", "")));
+        } else if (type == "reach") {
+            pub.onReach(actor);
+        } else if (type == "reach_accepted") {
+            pub.onReachAccepted(actor);
+        } else if (type == "nukidora") {
+            pub.onNukidora(actor);
+        } else if (type == "pon" || type == "chi" ||
+                   type == "daiminkan" || type == "ankan") {
+            pub.onCall(actor, true);
+        } else if (type == "kakan") {
+            pub.onCall(actor, false);
+        } else if (type == "hora") {
+            pub.onHora(actor, ev.value("target", -1));
+        } else if (type == "ryukyoku" || type == "end_kyoku") {
+            pub.onKyokuEnd();
+        }
+    }
+
     // Decide the response for a batch, based on its last event.
     json respond(const json& events) {
         if (!events.is_array() || events.empty()) return {{"type", "none"}};
@@ -749,7 +793,10 @@ int main(int argc, char** argv) {
             continue;
         }
         if (events.is_array()) {
-            for (const auto& ev : events) bot.apply(ev);
+            for (const auto& ev : events) {
+                bot.apply(ev);
+                bot.trackEvent(ev);
+            }
         }
         std::cout << bot.respond(events).dump() << std::endl;
     }
