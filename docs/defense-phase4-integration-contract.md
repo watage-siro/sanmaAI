@@ -116,7 +116,10 @@ noted.
 - Shanten-back fair horizon: when a qualifying minSh+1 discard
   exists (minSh ≤ 1), both groups are compared at `cmpTurns`
   (the deeper group's tier cap) instead of their unequal caps
-  (ev.cpp:1411-1447). So per-candidate horizons are *not* all
+  (ev.cpp:1411-1447). Mechanically this is not confined to the
+  two groups: `baseTurns = anyBack ? cmpTurns : turns`
+  (ev.cpp:1447) feeds the `tierTurns` call of *every* root
+  candidate (ev.cpp:1472), tenpai discards included. So per-candidate horizons are *not* all
   equal, but the inequality is a documented fairness device,
   not an accident: candidates are compared at the tier cap of
   their own resulting shanten, with the 0-vs-1 and 1-vs-2 root
@@ -130,18 +133,26 @@ noted.
   (players.cpp:434; the evaluateHand calls at
   players.cpp:478-484; bot main.cpp:327) to `evaluateHand` for
   both dama and ri — symmetric within that comparison, but not
-  tier-capped. For the tenpai candidate itself this coincides
-  with evaluateDiscardsEv's internal horizon (resulting
-  shanten 0 = uncapped closed form), so ri.ev / dama.ev and
-  e.ev for that tile are same-horizon. The divergence is
-  confined to the audit 8-2 guard: bestReachEv (raw turns) vs
-  front.ev (tier-capped whenever front's resulting shanten
-  ≥ 1). Phase 4 rule: the selector consumes A exactly as
-  returned by evaluateDiscardsEv; the riichi comparison keeps
-  raw turns on both of its sides; the guard becomes V-based
-  per U2 but horizons are **not** unified. Re-tiering or
-  horizon unification would change A0 behavior and is a
-  separate spec amendment, out of Phase 4 scope.
+  tier-capped. Inside `evaluateDiscardsEv`, a tenpai discard
+  is *not* exempt from the shanten-back alignment:
+  `tierTurns(0, baseTurns)` returns `baseTurns` unchanged
+  (ev.cpp:492-499), so when a back candidate qualifies, the
+  tenpai discard's closed form runs over `cmpTurns` rounds,
+  which is strictly less than raw `turns` whenever
+  `turns > tierCapShanten1` (minSh = 0; analogously
+  tierCapShanten2 at minSh = 1). The same-tile horizons
+  therefore coincide **only when the alignment leaves raw
+  `turns` unchanged** — no qualifying back candidate, or
+  `cmpTurns == turns`. Otherwise the horizon mismatch can
+  occur for the very tile the riichi comparison is about, not
+  only inside the audit 8-2 guard (bestReachEv at raw turns vs
+  front.ev, whose horizon is tier-capped or cmpTurns-aligned
+  per the above). Phase 4 rule: the selector consumes A
+  exactly as returned by evaluateDiscardsEv; the riichi
+  comparison keeps raw turns on both of its sides; the guard
+  becomes V-based per U2b but horizons are **not** unified.
+  Re-tiering or horizon unification would change A0 behavior
+  and is a separate spec amendment, out of Phase 4 scope.
 
 ### 2.4 Gamma / alpha (survival and ron models)
 
@@ -257,7 +268,7 @@ placements, never inside the evaluator.
 |---|---|---|---|---|
 | 1 | Current discard t being ronned | No — outside the one-player model (§2.1) | Yes — this is L's entire content | **No overlap.** Clean addition. |
 | 2 | Opponent ends the kyoku on *later* turns (their tsumo / ron on each other / ron on our *future* discards) | Only as gamma survival shrinkage of win value (§2.4); future deal-in *payments* are never subtracted | No — L prices only the current discard | **Known V0 approximation** (spec §5: 既存生存補正との二重計上の可能性を既知の近似として記録). Strict accounting would be V = (1 − p_any)·A − L; the spec mandates A − L and GPT plan §5.3 forbids unauthorized change. The error term p_any·A is second-order for ordinary discards but material for very dangerous ones (p_any up to ~0.3 into a riichi). Recorded, not fixed. |
-| 3 | Honba on win payments | No (paymentsFor honba = 0) | Yes (+200 × honba inside C, spec §4) | Asymmetry, spec-mandated on the L side and pre-existing on the A side. C matches the *actual* payment definition (sim `resolveRon`, engine.cpp:621: paymentsFor ron + 200 × honba per winner). Honba is identical across candidates at one decision, so it does not distort the root ranking; it slightly undervalues A in honba-heavy states for the riichi-vs-dama comparison as well (same honba both sides). |
+| 3 | Honba on win payments | No (paymentsFor honba = 0) | Yes (+200 × honba inside C, spec §4) | Asymmetry, spec-mandated on the L side and pre-existing on the A side. C matches the *actual* payment definition (sim `resolveRon`, engine.cpp:621: paymentsFor ron + 200 × honba per winner). The +200 × honba inside C is the same number for every candidate, but it reaches the ranking only through L(t) = Σ_i p_i(t) · C_i(t) (spec §4): weighted by each candidate's own deal-in probabilities, its contribution differs across candidates and **can** affect the root ranking — higher honba widens the L gap between dangerous and safe discards. It also leaves A slightly undervalued relative to L in honba-heavy states. |
 | 4 | Kyotaku (existing pool) | No (never collected in A) | No (spec §4: 既存供託を除外) | Consistent exclusion both sides. |
 | 5 | New riichi deposit (1000) | No (§3) | No — priced only by the separate D_riichi term (spec §5, GPT plan §6) | No double count **provided** D_riichi is added exactly once, in the riichi comparison only. |
 | 6 | Our future discards' deal-in payments | No (DP discards are attack-optimal; §2.4) | No (current discard only) | Scope exclusion of V0 (spec §2), not an overlap. |
@@ -541,7 +552,7 @@ contradicts the code or a higher-priority document (see §9).
 | Attack tie-break: existing policy order | OK | evaluateDiscardsEv sort (ev/winProb/tile) is the existing order the re-ranking must remain stable against |
 | Record A0's best separately; mawashi = attack pick changed by L | OK as spec | Repo plan §1.3/§1.6: selection-reason recording is new (MISSING mechanism, §6.4 of this doc / plan §1.6 of repo plan) |
 | Re-evaluate every turn; no sticky fold mode; no shanten-threshold auto-fold | OK | Selector is stateless per decision; note the SIM high-shanten *bypass* is an attack-side heuristic fallback, not a fold mode, and stays Phase 5 |
-| §5.3 structural limit (fold can never strictly win when U = T, A ≥ 0) | OK (confirmed in code) | A = expected points *won* ≥ 0 always (EvPair accumulates non-negative score × probability mass). So on the normal path "betaori" is realized as the V-argmax landing on a safe tile, not as a bestFold upset — measurement items in plan §5.3 remain valid and should be reported in 4.5 |
+| §5.3 structural limit (fold can never strictly win when U = T, A ≥ 0) | OK (confirmed in code); definition PENDING | A = expected points *won* ≥ 0 always (EvPair accumulates non-negative score × probability mass), so no bestFold upset is possible on the normal path. What "betaori" *means* under this structure is **explicitly pending the U9 developer ruling** (§10): the V-argmax landing on a safe tile is an observable outcome, not a definition adopted here, and no section of this contract treats it as one. The measurement items in plan §5.3 remain valid and should be reported in 4.5 without presuming the classification |
 
 ### §6 (Riichi declaration)
 
@@ -578,7 +589,7 @@ satisfied by construction (§2.2); T19's bot/sim parity
 substrate exists (Phase 1 oracle fixtures); T20 holds because
 all selector inputs are public (§5.2); T21 is the OFF
 regression (evcorpus + fixed-seed games, §11); T12 is §5.3's
-confirmed structural property. T16 depends on U2's ruling.
+confirmed structural property. T16 depends on U2's decision.
 
 ### §9 (Smoke experiments)
 
@@ -682,24 +693,41 @@ change policy or spec formulas and need the developer.
   when V differs, and is fixture-pinnable. Note "remaining
   common safe tiles" must be counted on the post-discard
   snapshot (both opponents, exactly-safe types still in hand).
-- **U2 [developer] — D_riichi's q_win_given_pass (from C4).**
-  (a) Use the riichi hand's `EvResult::winProb` from the
-  existing step-1 evaluation as q (documented approximation:
-  post-discard-world probability, horizon-truncated and
-  gamma-weighted — biases (1−q) upward, i.e. the deposit term
-  is conservative). (b) Derive a pass-conditioned estimate
-  from the winProbTsumo/winProbRon decomposition. (c) Defer
-  the riichi connection (4.3) and ship 4.1/4.2 first.
-  *Recommendation: (a) for 4.3*, with the approximation and its
-  bias direction recorded in the detailed spec and pinned by
-  T16-style fixtures using injected values (selector math
-  tested independently of the proxy choice). (b) has no
-  validated basis; (c) splits a small term across phases for
-  little gain. Also to fix in the same ruling: D_riichi applies
-  to the riichi candidate's V only, and the 8-2 guard
-  comparison becomes V-based on both sides (front's V vs
-  riichi candidate's V_riichi) — the current guard compares
-  raw ev.
+- **U2 [implementer] — D_riichi's q_win_given_pass
+  approximation (from C4).** Repo plan §5(b)-1 delegates
+  exactly this choice to the implementer ("供託期待損失の
+  第3項の近似 … フェーズ4で近似式を固定しテストで固定
+  する"; §5(b) preamble: no developer ruling needed) — it is
+  **not** a developer ruling. (a) Use the riichi hand's
+  `EvResult::winProb` from the existing step-1 evaluation as
+  q (documented approximation: post-discard-world
+  probability, horizon-truncated and gamma-weighted).
+  *Assumed* bias direction — an assumption, not an
+  established fact: truncation and gamma weighting push
+  winProb below the full-kyoku win probability, which would
+  bias (1−q) upward and make the deposit term conservative;
+  the pass-conditioning itself pushes the other way, and the
+  net direction has not been measured. (b) Derive a
+  pass-conditioned estimate from the
+  winProbTsumo/winProbRon decomposition. (c) Defer the
+  riichi connection (4.3) and ship 4.1/4.2 first.
+  *Recommendation: (a) for 4.3*, with the approximation and
+  the assumed bias direction recorded in the detailed spec
+  and pinned by T16-style fixtures using injected values
+  (selector math tested independently of the proxy choice).
+  (b) has no validated basis; (c) splits a small term across
+  phases for little gain. Also recorded with this choice:
+  D_riichi applies to the riichi candidate's V only.
+- **U2b [developer] — 8-2 guard policy (split out of U2).**
+  Making the audit 8-2 guard comparison V-based on both
+  sides (front's V vs the riichi candidate's V_riichi; the
+  current guard compares raw ev, §2.3/§3) changes declaration
+  policy, not just an approximation, so it is a separate
+  developer ruling and is not bundled into the implementer's
+  U2 decision. *Recommendation: adopt it with 4.3* — once the
+  riichi side carries L and D_riichi, a raw-ev guard would
+  compare unlike quantities — but it takes effect only when
+  the developer rules it.
 - **U3 [implementer] — pub construction.** Fix one
   construction for both sides (§5.2): sim `visibleCounts()`
   and bot `visible` already agree in totals; the selector
@@ -709,8 +737,11 @@ change policy or spec formulas and need the developer.
   streams.
 - **U4 [implementer] — oppDraws / honba supply (§5.3).**
   Add per-seat draws to View (from PState.allDraws) and a
-  draw counter to PublicTracker; add bot honba tracking from
-  start_kyoku + renchan outcomes. *Recommendation: do these
+  draw counter to PublicTracker; read bot honba from the
+  start_kyoku event (every kyoku opens with one carrying the
+  current honba, so the per-kyoku reset is automatic — no
+  outcome-derived tracking; consistent with §5.3-2 and §12
+  item 5). *Recommendation: do these
   as the first 4.1 sub-step*, state-recording only, gated on
   the existing parity/oracle fixtures staying green and
   decisions remaining bit-identical with defense OFF (they are
@@ -754,10 +785,19 @@ change policy or spec formulas and need the developer.
   coefficient at 1 and provides no knobs), and eligibility
   must be defined against the kokushi screen as well.
   (b) *Fold-margin proxy* — fold wins iff max(−L) >
-  max(A−L) + δ. Since A ≥ 0 pointwise, this is exactly "fold
-  iff the V-argmax's A < δ": the same new parameter as (a),
-  applied to one candidate — narrower, but no less a spec
-  amendment. (c) *Classification-only* (repo plan §1.3 shape)
+  max(A−L) + δ. **Dropped, with the reason recorded:** for
+  δ ≥ 0 this condition is impossible under U = T and A ≥ 0 —
+  at the L-minimizing tile t*, A(t*) − L(t*) ≥ −L(t*) =
+  max(−L), so max(A−L) ≥ max(−L) always and the strict
+  inequality can never hold. For δ < 0 the condition is not
+  an "attack value too small" test either: it fires on the
+  *gap between the two maxima*, max(A−L) − max(−L), which is
+  governed by A at the safest tile (the L-argmin), not by A
+  at the V-argmax — the two argmaxes are generally different
+  candidates, so the margin does not test the quantity its
+  motivation names. A margin therefore cannot manufacture a
+  fold branch under the current candidate structure.
+  (c) *Classification-only* (repo plan §1.3 shape)
   — single V ranking; betaori / mawashi are outcome labels
   (e.g. betaori := the V-argmax is exactly-safe against all
   threat seats, or A(argmax) = 0), and the spec §5 fold
@@ -766,10 +806,11 @@ change policy or spec formulas and need the developer.
   4.5 "fold rate" is a derived statistic, and Phase 4 never
   takes a decision that a pure −L ranking would take against
   a positive-A V-argmax. *Recommendation: (c) for Phase 4* —
-  the only option inside the approved spec. Raise (a)/(b)
-  only as a spec amendment backed by the 4.5 structural
+  the only option inside the approved spec. Raise (a) only
+  as a spec amendment backed by the 4.5 structural
   measurements (GPT plan §5.3) if the fold classification
-  proves never to fire.
+  proves never to fire; (b) is not raisable, being void as
+  shown above.
   **Kokushi screen composition (same ruling).**
   `kokushiScreenPick` (ev.cpp:1538-1549) returns the first
   evals entry, in A order, whose discard does not trip
@@ -830,14 +871,16 @@ Source: `docs/consult-gpt-phase4-plan-review-2026-12-10.md`
 plan, produced independently of this investigation). Each of
 its 7 items is marked AGREE / DISAGREE / ALREADY-COVERED with
 the evidence from this investigation's own reading. **No item
-is DISAGREE**; one item carries a refinement (item 2).
+is DISAGREE**. (Item 2 originally carried a refinement of
+this investigation's own; the Codex verification showed it
+was wrong, and the row now records the correction.)
 
 | # | GPT item | Verdict | Evidence / where it lands in this contract |
 |---|---|---|---|
 | 1 | oppDraws plumbing gap (SeatPublicInfo tracks discards, not draws; sim View and Bot expose only own draws; all-seat counts incl. rinshan must match labeler `SeatSt::draws`) | **AGREE + ALREADY-COVERED** | §5.3-1. Verified: SeatPublicInfo (defense.h:52-68) has discardCounts / dahaiCount / nuki / meld counts and no draw count; PState.allDraws exists per seat (engine.cpp:62) but View exposes only ownDraws (engine.cpp:258); labeler SeatSt::draws (defense_labels.cpp:194, incremented per tsumo event at :1101, rinshan included). The exact 4.1 changes (SeatPublicInfo field, View + publicInfoOf, PublicTracker::onTsumo, parity fixtures) are now recorded in §5.3-1. |
-| 2 | EV comparison horizon not uniform (per-candidate tier caps; riichi comparisons call evaluateHand with the original turns) | **AGREE, with a refinement** | §2.3 already recorded tier caps + the cmpTurns fair-horizon device; the riichi raw-turns point is now stated as the explicit comparison-horizon rule in §2.3. Refinement: for the tenpai candidate itself the horizons coincide (resulting shanten 0 is uncapped in evaluateDiscardsEv), so the divergence GPT flags is confined to the audit 8-2 guard when front is a non-tenpai discard (bestReachEv at raw turns, players.cpp:478-484 with turns from :434, vs front.ev tier-capped). Bot mirrors this (main.cpp:327). Phase 4 does not unify horizons. |
-| 3 | Betaori structure (U = T and A ≥ 0 ⇒ strict fold win impossible; kokushi screen interaction must be specified) | **AGREE + ALREADY-COVERED in substance, sharpened** | The structural fact was already recorded (§8 §5 row; §9-C1) and the pointwise inequality is now quoted in §9-C1. The ruling GPT asks for is sharpened as **U9**: options (a) attack-eligibility definition, (b) fold-margin proxy (shown equivalent to an A-threshold on the argmax), (c) classification-only — recommendation (c) — plus the kokushi screen composition: kokushiScreenPick (ev.cpp:1538-1549) is a veto over the A ranking, and the recommendation is filter-then-rank (screen = eligibility, selector ranks within it). No silent choice was made. |
-| 4 | Riichi (deposit-loss direction endorsed; winProb as q_win_given_pass undecided; pin deposit non-recovery / non-establishment on deal-in) | **AGREE; the open part was already open by design** | §3 + U2. Deposit facts now pinned explicitly in §3: ronned declaration ⇒ riichi not established, no deposit paid (the (1 − p_any) factor); established + we win ⇒ deposit recovered (the (1 − q) factor); the term is applied exactly once. Whether winProb may serve as q remains the developer ruling U2 — GPT leaves it undecided, this contract recommends (a) with the bias recorded. GPT's cited ranges (players.cpp:459-501, main.cpp:345-405) match the blocks recorded in §3/§6. |
+| 2 | EV comparison horizon not uniform (per-candidate tier caps; riichi comparisons call evaluateHand with the original turns) | **AGREE** (an earlier refinement in this row was wrong; corrected after the Codex verification, 2026-12-10) | §2.3 already recorded tier caps + the cmpTurns fair-horizon device; the riichi raw-turns point is now stated as the explicit comparison-horizon rule in §2.3. Correction: the tenpai candidate is *not* exempt from the alignment — when a shanten-back candidate qualifies, `baseTurns = cmpTurns` feeds every root candidate's `tierTurns` call (ev.cpp:1447, 1472) and `tierTurns(0, ·)` is the identity (ev.cpp:492-499), so a tenpai discard's internal horizon can be `cmpTurns` < raw `turns`. The same-tile horizons coincide only when the alignment leaves raw `turns` unchanged, and the divergence is not confined to the audit 8-2 guard. Bot mirrors the caller side (main.cpp:327). Phase 4 does not unify horizons. |
+| 3 | Betaori structure (U = T and A ≥ 0 ⇒ strict fold win impossible; kokushi screen interaction must be specified) | **AGREE + ALREADY-COVERED in substance, sharpened** | The structural fact was already recorded (§8 §5 row; §9-C1) and the pointwise inequality is now quoted in §9-C1. The ruling GPT asks for is sharpened as **U9**: options (a) attack-eligibility definition, (b) fold-margin proxy (shown void in U9: impossible for δ ≥ 0 under U = T, A ≥ 0, and for δ < 0 it tests the gap between the two maxima rather than A at the V-argmax — dropped), (c) classification-only — recommendation (c) — plus the kokushi screen composition: kokushiScreenPick (ev.cpp:1538-1549) is a veto over the A ranking, and the recommendation is filter-then-rank (screen = eligibility, selector ranks within it). No silent choice was made, and the betaori definition itself remains pending the U9 ruling (§8 §5 row). |
+| 4 | Riichi (deposit-loss direction endorsed; winProb as q_win_given_pass undecided; pin deposit non-recovery / non-establishment on deal-in) | **AGREE; the open part was already open by design** | §3 + U2. Deposit facts now pinned explicitly in §3: ronned declaration ⇒ riichi not established, no deposit paid (the (1 − p_any) factor); established + we win ⇒ deposit recovered (the (1 − q) factor); the term is applied exactly once. Whether winProb may serve as q is the implementer decision U2 (repo plan §5(b)-1 delegates the approximation to the implementer; §9-C4 already recorded this) — GPT leaves it undecided, this contract recommends (a) with the bias direction recorded as an assumption, not a fact. The guard-policy change once bundled into U2 was split out as the developer item U2b. GPT's cited ranges (players.cpp:459-501, main.cpp:345-405) match the blocks recorded in §3/§6. |
 | 5 | Bot honba (Bot keeps no honba state; add from start_kyoku; do not double-add — expectedRonPayment already adds honba) | **AGREE + ALREADY-COVERED** | §5.3-2. Verified: no `honba` token exists in bot/main.cpp; the start_kyoku handler (main.cpp:617-645) reads oya / bakaze / scores / dora_marker / tehai only; View.honba is at sim_types.h:163 (GPT's citation); expectedRonPayment adds +200 × honba at defense.cpp:173. Refined in §5.3-2: reading start_kyoku each kyoku makes the reset automatic — no outcome-derived tracking is needed. |
 | 6 | Terminology (repo glossary L0 / L1 / L2; Phase 4's formal gate is the L0 67-set screening; an L1 experiment needs the lineup extension + budget, which is Phase 6 scope) | **AGREE + ALREADY-COVERED** | §9-C2 / §9-C3 say exactly this: the GPT plan's "L1/L2" are the glossary's L0/L1, the binding Phase 4 gate is the L0 67-set screening, and the mirror lineup extension is repo-plan Phase 6 work. GPT's independent reading of run_main.cpp (EV seat + heuristic seats only) matches §8-§9. |
 | 7 | OFF regression (evcorpus alone is insufficient; add fixed-seed full action-log comparison and bot response batch comparison) | **AGREE; was partially covered, now explicit** | §8-T21 mentioned evcorpus + fixed-seed games; §11 now fixes the four-part OFF gate set (evcorpus bitwise, fixed-seed full action-log comparison, bot response batch comparison, all unit tests + fuzz). Precedent verified: the Phase 1 Codex consult (docs/consult-codex-d1phase1-2026-12-09.md) made the same recommendation — evcorpus feeds stored inputs directly and cannot detect bot/sim input-construction drift — and Phase 1 in fact recorded byte-identical fixed-seed action logs and bot replies (docs/consult-codex-d1verify-2026-12-09.md; docs/status-2026-12-07.md). |
