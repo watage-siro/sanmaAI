@@ -20,11 +20,14 @@
 
 #include <cmath>
 #include <cstdio>
+#include <initializer_list>
+#include <limits>
 #include <string>
 
 #include "defense.h"
 #include "defense_model_fixtures.h"
 #include "defense_payment_fixtures.h"
+#include "defense_select.h"
 
 using namespace sanma;
 
@@ -546,6 +549,144 @@ static void testPaymentFixtures() {
           bad == 0);
 }
 
+// ----------------------------------------------------------------
+// Phase 4.1b: the common expected-loss evaluator
+// (engine/defense_select.h). The evaluator must agree with the
+// frozen primitives it aggregates, zero exactly-safe pairs per
+// opponent only, add honba inside C exactly once, and flag
+// invalid inputs instead of silently zeroing them.
+// ----------------------------------------------------------------
+
+static Counts handOf(std::initializer_list<const char*> names) {
+    Counts c{};
+    c.fill(0);
+    for (const char* n : names) c[tileIndex(n)]++;
+    return c;
+}
+
+static LossContext lossCtx(const PublicInfo& info, const Counts& pub,
+                           const Counts& own) {
+    LossContext ctx;
+    ctx.info = &info;
+    ctx.self = 0;
+    ctx.dealer = 1;
+    ctx.pub = pub;
+    ctx.ownHand = own;
+    ctx.remainingDraws = 40;
+    ctx.honba = 0;
+    ctx.doraBand = 0;
+    return ctx;
+}
+
+static void testLossEvaluator() {
+    const Counts own = handOf({"3p", "4p", "5p", "6p", "7p", "8p", "2s",
+                               "3s", "4s", "6s", "7s", "8s", "9s", "9s"});
+    PublicInfo info;
+    info.seats[1].riichi = true; // dealer, riichi accepted
+    info.seats[1].draws = 9;
+    info.seats[2].draws = 11;
+    Counts pub{};
+    pub.fill(0);
+    LossContext ctx = lossCtx(info, pub, own);
+    ctx.honba = 2;
+    ctx.doraBand = 1;
+    const int t = tileIndex("5p");
+    const DiscardRisk r = evaluateDiscardRisk(ctx, t);
+    check("loss: valid on a plain snapshot", r.valid);
+    const double p1 = dealInProb(info.seats[1], pub, own, 40, 9, t);
+    const double p2 = dealInProb(info.seats[2], pub, own, 40, 11, t);
+    const double c1 = expectedRonPayment(true, 2, 1, 2);
+    const double c2 = expectedRonPayment(false, 0, 1, 2);
+    check("loss: per-opponent p matches dealInProb",
+          r.opp[1].p == p1 && r.opp[2].p == p2);
+    check("loss: per-opponent C matches expectedRonPayment",
+          r.opp[1].C == c1 && r.opp[2].C == c2);
+    check("loss: L is the double-ron sum",
+          std::fabs(r.L - (p1 * c1 + p2 * c2)) < 1e-9);
+    check("loss: pAny is the independence approximation",
+          std::fabs(r.pAny - (1.0 - (1.0 - p1) * (1.0 - p2))) < 1e-12);
+    check("loss: states recorded",
+          r.opp[1].state == 2 && r.opp[2].state == 0);
+    check("loss: riichi opponent is dangerous", r.L > 0.0);
+    LossContext ctx0 = ctx;
+    ctx0.honba = 0;
+    const DiscardRisk r0 = evaluateDiscardRisk(ctx0, t);
+    check("loss: honba adds 200 each inside C",
+          std::fabs((r.opp[1].C - r0.opp[1].C) - 400.0) < 1e-9);
+
+    // One-sided genbutsu: seat 1 discarded the tile.
+    PublicInfo infoG = info;
+    infoG.seats[1].discardCounts[t] = 1;
+    Counts pubG = pub;
+    pubG[t] = 1;
+    LossContext ctxG = lossCtx(infoG, pubG, own);
+    ctxG.honba = 2;
+    ctxG.doraBand = 1;
+    const DiscardRisk rg = evaluateDiscardRisk(ctxG, t);
+    check("loss: genbutsu zeroes only that opponent",
+          rg.valid && rg.opp[1].p == 0.0 && rg.opp[1].L == 0.0 &&
+              rg.opp[1].exactlySafe);
+    check("loss: other side stands after genbutsu",
+          rg.opp[2].L > 0.0 && std::fabs(rg.L - rg.opp[2].L) < 1e-9);
+    check("loss: pAny collapses to the live side",
+          std::fabs(rg.pAny - rg.opp[2].p) < 1e-12);
+    // Both sides genbutsu.
+    infoG.seats[2].discardCounts[t] = 1;
+    pubG[t] = 2;
+    LossContext ctxG2 = lossCtx(infoG, pubG, own);
+    ctxG2.honba = 2;
+    ctxG2.doraBand = 1;
+    const DiscardRisk rg2 = evaluateDiscardRisk(ctxG2, t);
+    check("loss: both-side genbutsu is zero",
+          rg2.valid && rg2.L == 0.0 && rg2.pAny == 0.0);
+
+    // Payment states through the evaluator: ankan-only is dama,
+    // a pon is open.
+    PublicInfo infoS;
+    infoS.seats[1].meldCount = 1; // ankan only
+    infoS.seats[2].meldCount = 1;
+    infoS.seats[2].openMeldCount = 1; // pon
+    const LossContext ctxS = lossCtx(infoS, pub, own);
+    const DiscardRisk rs = evaluateDiscardRisk(ctxS, t);
+    check("loss: ankan-only opponent priced as dama",
+          rs.opp[1].state == 0 &&
+              rs.opp[1].C == expectedRonPayment(true, 0, 0, 0));
+    check("loss: pon opponent priced as open",
+          rs.opp[2].state == 1 &&
+              rs.opp[2].C == expectedRonPayment(false, 1, 0, 0));
+
+    // Validation: invalid inputs are flagged, never zeroed.
+    LossContext bad = ctx;
+    bad.info = nullptr;
+    check("loss: missing info invalid", !evaluateDiscardRisk(bad, t).valid);
+    check("loss: tile out of range invalid",
+          !evaluateDiscardRisk(ctx, -1).valid &&
+              !evaluateDiscardRisk(ctx, kTileTypes).valid);
+    LossContext badRd = ctx;
+    badRd.remainingDraws = -1;
+    check("loss: negative remainingDraws invalid",
+          !evaluateDiscardRisk(badRd, t).valid);
+    Counts pubOver = pub;
+    pubOver[t] = 4; // unseen would go negative (own hand holds 1)
+    const LossContext badU = lossCtx(info, pubOver, own);
+    check("loss: negative unseen invalid",
+          !evaluateDiscardRisk(badU, t).valid);
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+    check("loss: value gate rejects NaN/inf/range",
+          !defenseRiskValueOk(nan, 100.0) &&
+              !defenseRiskValueOk(0.5, inf) &&
+              !defenseRiskValueOk(1.5, 100.0) &&
+              !defenseRiskValueOk(0.5, -1.0) &&
+              defenseRiskValueOk(0.0, 0.0) &&
+              defenseRiskValueOk(1.0, 8000.0));
+    Counts pubD{};
+    pubD.fill(0);
+    check("loss: dora band clamps to 2+",
+          publicDoraBand(pubD, {tileIndex("W")}, 5) == 2 &&
+              publicDoraBand(pubD, {}, 0) == 0);
+}
+
 int main() {
     testExactSafety();
     testTrackerBasics();
@@ -559,6 +700,7 @@ int main() {
     testNukiNotInPi();
     testModelFixtures();
     testPaymentFixtures();
+    testLossEvaluator();
     std::printf("test_defense: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }
