@@ -429,7 +429,13 @@ struct Bot {
             defCounters.addSelection(sel);
             RiichiScanResult scan;
             bool scanRan = false;
-            if (!sel.fallback && myScore() >= 1000) {
+            // The wall gate (wallLeft >= 3) applies BEFORE the
+            // scan, exactly as in the sim (must-fix 3): with
+            // fewer draws left the scan must not run at all --
+            // otherwise candidates are evaluated and counted
+            // (and a shadow mode change traced) for a declaration
+            // the emission-side gate would then refuse.
+            if (!sel.fallback && myScore() >= 1000 && wallLeft >= 3) {
                 std::vector<RiichiCandidateEval> rc;
                 for (size_t i = 0; i < evals.size(); ++i) {
                     Counts after = c;
