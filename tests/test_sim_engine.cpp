@@ -4497,6 +4497,113 @@ static void testRiichiDepositDoubleRonVoided() {
     check("AA decl-dblron: violation-free", res.violations == 0);
 }
 
+static void testAllLastDealerTopStop() {
+    auto run = [](uint64_t seed, HanchanResult& res) {
+        HeuristicPlayer h0, h1, h2;
+        std::array<Player*, 3> lu{&h0, &h1, &h2};
+        EngineOptions opt;
+        opt.validate = true;
+        res = playHanchan(lu, seed * 7919 + 13, opt);
+    };
+    const std::string tag = "AA all-last stop: ";
+    auto chk = [&tag](const std::string& name, bool ok) {
+        check((tag + name).c_str(), ok);
+    };
+    // (1) Dealer WIN at South 3 while top (seed 137): the
+    // hanchan ends at 8 kyoku; pre-fix it renchanned to 9.
+    {
+        HanchanResult res;
+        run(137, res);
+        chk("win fixture meets renchan condition",
+              res.kyoku.size() >= 8 && res.kyoku[7].dealerRepeat);
+        chk("dealer win at top ends the hanchan",
+              res.kyoku.size() == 8);
+        chk("win-case final scores",
+              res.finalScores == std::array<int, 3>{46900, 11100, 47000});
+        chk("win case violation-free", res.violations == 0);
+    }
+    // (2) Dealer TENPAI at an exhaustive draw at South 3 while
+    // top (seed 9): ends at 6 kyoku; the 4 pooled sticks (1
+    // carried + 3 declared in the kyoku) go to the top dealer.
+    {
+        HanchanResult res;
+        run(9, res);
+        chk("tenpai fixture is a dealer-tenpai draw",
+              res.kyoku.size() >= 6 && res.kyoku[5].ryukyoku &&
+                  res.kyoku[5].tenpai[2]);
+        chk("dealer tenpai at top ends the hanchan",
+              res.kyoku.size() == 6);
+        chk("tenpai-case final scores (leftover pool to "
+                  "top)",
+              res.finalScores == std::array<int, 3>{28200, 24900, 51900});
+        chk("tenpai case violation-free", res.violations == 0);
+    }
+    // (3) Renchan condition met at South 3 but the dealer is
+    // NOT top (seed 23: dealer 41500 < seat 0's 44200): the
+    // hanchan continues into the repeat kyoku.
+    {
+        HanchanResult res;
+        run(23, res);
+        chk("not-top fixture meets renchan condition",
+              res.kyoku.size() >= 10 && res.kyoku[9].dealerRepeat);
+        chk("not-top dealer renchans at South 3",
+              res.kyoku.size() == 11);
+        chk("not-top final scores",
+              res.finalScores == std::array<int, 3>{44200, 27500, 33300});
+        chk("not-top case violation-free", res.violations == 0);
+    }
+    // (4) Dealer tied on points at South 3 but seat-order 2nd
+    // (seed 82126): the dealer (seat 2) wins S3 and ends level
+    // with seat 1 at 44500; ties rank by seat order from the
+    // first dealer, so the dealer is NOT top and renchans (the
+    // hanchan runs to 8 kyoku). A naive "tied for top = top"
+    // reading would have stopped it at 7.
+    {
+        std::ostringstream log;
+        HeuristicPlayer h0, h1, h2;
+        std::array<Player*, 3> lu{&h0, &h1, &h2};
+        EngineOptions opt;
+        opt.log = &log;
+        opt.validate = true;
+        const HanchanResult res =
+            playHanchan(lu, 82126ULL * 7919 + 13, opt);
+        chk("tie fixture meets renchan condition",
+            res.kyoku.size() >= 7 && res.kyoku[6].dealerRepeat &&
+                res.kyoku[6].wins[2] > 0);
+        chk("tied seat-order-2nd dealer renchans at South 3",
+            res.kyoku.size() == 8);
+        chk("tie-case final scores",
+            res.finalScores == std::array<int, 3>{22100, 42400, 40500});
+        chk("tie case violation-free", res.violations == 0);
+        std::vector<json> sks;
+        for (const auto& e : parseLog(log.str()))
+            if (e.value("type", "") == "start_kyoku") sks.push_back(e);
+        chk("tie repeat kyoku keeps dealer, honba and tied scores",
+            sks.size() == 8 && sks[7].value("oya", -1) == 2 &&
+                sks[7].value("honba", -1) == 1 &&
+                scoresOf(sks[7]) ==
+                    std::array<int, 3>{16000, 44500, 44500});
+    }
+    // (5) Dealer top + renchan condition at a NON-final kyoku
+    // (seed 1, East 2): the stop does not apply, the dealer
+    // renchans (same oya, honba 1 in the next start_kyoku).
+    {
+        std::ostringstream log;
+        HeuristicPlayer h0, h1, h2;
+        std::array<Player*, 3> lu{&h0, &h1, &h2};
+        EngineOptions opt;
+        opt.log = &log;
+        playHanchan(lu, 1ULL * 7919 + 13, opt);
+        std::vector<json> sks;
+        for (const auto& e : parseLog(log.str()))
+            if (e.value("type", "") == "start_kyoku") sks.push_back(e);
+        chk("non-final fixture has the renchan kyoku",
+              sks.size() >= 3 && sks[1].value("oya", -1) == 1 &&
+                  sks[2].value("oya", -1) == 1 &&
+                  sks[2].value("honba", -1) == 1);
+    }
+}
+
 static void testPassFuritenYakuless() {
     g_replayTrackFuriten = true;
     ShanponProbe probe;
@@ -6059,6 +6166,7 @@ int main() {
         testRiichiDepositRonVoided();
         testRiichiDepositAcceptedOnPass();
         testRiichiDepositDoubleRonVoided();
+        testAllLastDealerTopStop();
     }
     std::printf("test_sim_engine: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
