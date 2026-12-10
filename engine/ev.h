@@ -241,6 +241,17 @@ EvResult evaluateHand(const Counts& hand, const Counts& visible,
 // function already computes; the returned vector, its order
 // and every numeric field are unchanged, and callers that pass
 // nullptr observe no difference.
+//
+// `rootInvalid` (delta re-verification of must-fix 2) is the
+// opt-in failure channel for the addendum 6.4 boundary: when
+// non-null, entries with a non-finite ev / winProb are dropped
+// BEFORE the sort (a NaN would violate the comparator's strict
+// weak ordering) and *rootInvalid reports whether any were
+// dropped, so the caller can route the whole decision to the
+// recorded A0 fallback -- a single invalid candidate is a
+// global failure, never a silent per-candidate erase. When
+// null (every OFF / legacy caller), the historical behavior is
+// preserved exactly: entries flow into the sort untouched.
 std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,
                                           const Counts& visible,
                                           const EvContext& ctx,
@@ -248,7 +259,8 @@ std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,
                                           int turns,
                                           EvStats* stats = nullptr,
                                           std::array<int, kTileTypes>*
-                                              effTurns = nullptr);
+                                              effTurns = nullptr,
+                                          bool* rootInvalid = nullptr);
 
 // ---- Root-level hand-building policies (post-redesign batch C1) ----
 //

@@ -229,6 +229,20 @@ bool defenseChainBefore(const SelectorCandidate& x,
 //      (section 6.2/6.3) and the shadow pick (section 5).
 SelectionResult selectDiscard(const SelectorInput& in);
 
+// Whole-decision fallback result for an invalid input the
+// CALLER detected before selectDiscard could run (addendum
+// 6.4; delta re-verification of must-fix 2: a non-finite root
+// candidate reported by evaluateDiscardsEv). Same shape as
+// selectDiscard's own fallback -- the recorded A0 pick, a
+// reason naming the invalid quantity, no classification --
+// so both callers record and trace it identically. With an
+// empty candidate list and a0Tile == -1 (every root candidate
+// invalid), selectedTile stays -1 here; the caller overwrites
+// it with the legacy action actually taken before tracing,
+// exactly as on the selectDiscard fallback path.
+SelectionResult defenseInvalidInputFallback(const SelectorInput& in,
+                                            const std::string& why);
+
 // ----------------------------------------------------------------
 // 4.3: riichi V scan math (addendum section 4)
 // ----------------------------------------------------------------

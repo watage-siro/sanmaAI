@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -937,6 +938,100 @@ int main() {
             if (h14[d] > 0 && effOff[d] != 7) allFull = false;
         check("effTurns: caps/back off reports the full horizon",
               allFull);
+    }
+
+    // ---- Root non-finite propagation (defense phase 4, addendum
+    // 6.4; delta re-verification of must-fix 2) -------------------
+    // evaluateDiscardsEv's rootInvalid channel is opt-in: with
+    // the flag, non-finite root candidates are dropped before
+    // the sort and reported (a single invalid candidate is a
+    // global failure for the ON callers); without it, the
+    // historical behavior is preserved exactly -- nothing is
+    // erased. A NaN survival discount poisons every
+    // gamma-discounted value, which manufactures the invalid
+    // candidates: on the kokushi fixture below at T=2 the
+    // 1-shanten discards (the suited junk 3p / 4p, which leave
+    // 11 yaochu types + the F pair on the kokushi route) go
+    // through the discounted DP and come back non-finite,
+    // while the 2-shanten discards (the pair tile, any yaochu
+    // single) hit the evaluator's exact cutoff (turns <=
+    // shanten -> exactly zero) and stay finite.
+    {
+        Counts hK = hand({"1m", "9m", "1p", "9p", "1s", "9s", "E",
+                          "S", "W", "N", "F", "F", "3p", "4p"});
+        EvParams bad = EvParams{};
+        bad.gamma = bad.gammaPressure = bad.gammaLate =
+            bad.gammaPressureLate =
+                std::numeric_limits<double>::quiet_NaN();
+        bad.tierCapsEnabled = false;
+        const int tJunk = tileIndex("3p");
+        // No flag (OFF / legacy): nothing is erased, and the
+        // fixture really is mixed (finite + non-finite).
+        auto all = evaluateDiscardsEv(hK, zero, ctx(false), bad, 2);
+        int nTypes = 0;
+        for (int t = 0; t < kTileTypes; ++t)
+            if (hK[t] > 0) ++nTypes;
+        bool anyFinite = false, anyNonFinite = false;
+        for (const auto& e : all) {
+            if (std::isfinite(e.ev) && std::isfinite(e.winProb))
+                anyFinite = true;
+            else
+                anyNonFinite = true;
+        }
+        check("rootInvalid: OFF call erases nothing",
+              static_cast<int>(all.size()) == nTypes);
+        check("rootInvalid: fixture premise is mixed",
+              anyFinite && anyNonFinite);
+        // Flag (ON): the invalid candidates are dropped and
+        // reported; the survivors are exactly the finite subset
+        // of the unflagged result, values untouched.
+        bool flag = false;
+        auto surv = evaluateDiscardsEv(hK, zero, ctx(false), bad, 2,
+                                       nullptr, nullptr, &flag);
+        bool survOk = flag && !surv.empty() && surv.size() < all.size();
+        for (const auto& e : surv) {
+            survOk = survOk && std::isfinite(e.ev) &&
+                     std::isfinite(e.winProb);
+            const DiscardEv* src = findEv(all, e.tile);
+            survOk = survOk && src && src->ev == e.ev &&
+                     src->winProb == e.winProb;
+        }
+        check("rootInvalid: mixed case drops and reports", survOk);
+        const DiscardEv* junk = findEv(all, tJunk);
+        check("rootInvalid: the 1-shanten discard is the invalid one",
+              junk && findEv(surv, tJunk) == nullptr &&
+                  (!std::isfinite(junk->ev) ||
+                   !std::isfinite(junk->winProb)));
+        // All-invalid: at T=10 even the 2-shanten discards go
+        // through the discounted DP; the flagged call returns
+        // nothing and reports.
+        auto allBad = evaluateDiscardsEv(hK, zero, ctx(false), bad, 10);
+        bool noneFinite = !allBad.empty();
+        for (const auto& e : allBad)
+            noneFinite = noneFinite && !std::isfinite(e.ev) &&
+                         !std::isfinite(e.winProb);
+        check("rootInvalid: all-invalid premise at T=10", noneFinite);
+        bool flagAll = false;
+        auto none = evaluateDiscardsEv(hK, zero, ctx(false), bad, 10,
+                                       nullptr, nullptr, &flagAll);
+        check("rootInvalid: all-invalid returns empty + flag",
+              flagAll && none.empty());
+        // Finite control: the flag stays down and the flagged
+        // call is identical to the plain one.
+        EvParams sane = EvParams{};
+        sane.tierCapsEnabled = false;
+        bool flagOk = true;
+        auto withFlag = evaluateDiscardsEv(hK, zero, ctx(false), sane,
+                                           2, nullptr, nullptr,
+                                           &flagOk);
+        auto plain = evaluateDiscardsEv(hK, zero, ctx(false), sane, 2);
+        bool identical = !flagOk && withFlag.size() == plain.size();
+        for (size_t i = 0; identical && i < plain.size(); ++i)
+            identical = withFlag[i].tile == plain[i].tile &&
+                        withFlag[i].ev == plain[i].ev &&
+                        withFlag[i].winProb == plain[i].winProb;
+        check("rootInvalid: finite input leaves the flag down",
+              identical);
     }
 
     // ---- turns clamp at the entry points ---------------------------

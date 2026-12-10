@@ -1392,7 +1392,8 @@ std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,
                                           const EvParams& params,
                                           int turns, EvStats* stats,
                                           std::array<int, kTileTypes>*
-                                              effTurns) {
+                                              effTurns,
+                                          bool* rootInvalid) {
     turns = std::min(turns, 31); // see evaluateHand
     if (effTurns) effTurns->fill(-1);
     // Shanten of every resulting hand and the minimum over discards.
@@ -1494,20 +1495,33 @@ std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,
         }
     }
     if (stats && haveStats) *stats = accStats;
-    // Reject non-finite root values BEFORE the sort (Codex
-    // phase-4 verification, must-fix 2): a NaN ev / winProb in
-    // the vector would violate the comparator's strict weak
-    // ordering, and downstream validation (the defense
-    // selector's) runs only on the sorted output. Dropping the
-    // entry treats it as an evaluation failure for that
-    // discard; when every entry is finite -- the normal case --
-    // this changes nothing.
-    out.erase(std::remove_if(out.begin(), out.end(),
-                             [](const DiscardEv& e) {
-                                 return !std::isfinite(e.ev) ||
-                                        !std::isfinite(e.winProb);
-                             }),
-              out.end());
+    // Non-finite root values (Codex phase-4 verification,
+    // must-fix 2; delta re-verification): a NaN ev / winProb
+    // in the vector would violate the comparator's strict
+    // weak ordering, and addendum 6.4 makes ANY invalid shared
+    // candidate input a whole-decision fallback -- so the
+    // failure must reach the defense-ON callers, not be
+    // silently erased here. The drop is OPT-IN via rootInvalid
+    // (see ev.h): a caller that passes it gets the finite
+    // survivors, sorted, plus the failure flag; a caller that
+    // passes nullptr (every OFF / legacy path) observes the
+    // exact historical behavior, entries flowing into the
+    // sort untouched.
+    if (rootInvalid) {
+        *rootInvalid = false;
+        for (const auto& e : out)
+            if (!std::isfinite(e.ev) || !std::isfinite(e.winProb)) {
+                *rootInvalid = true;
+                break;
+            }
+        if (*rootInvalid)
+            out.erase(std::remove_if(out.begin(), out.end(),
+                                     [](const DiscardEv& e) {
+                                         return !std::isfinite(e.ev) ||
+                                                !std::isfinite(e.winProb);
+                                     }),
+                      out.end());
+    }
     std::sort(out.begin(), out.end(),
               [](const DiscardEv& a, const DiscardEv& b) {
                   if (a.ev != b.ev) return a.ev > b.ev;

@@ -230,6 +230,23 @@ int argmaxEligible(const std::vector<SelectorCandidate>& cands, bool shadow,
 
 } // namespace
 
+SelectionResult defenseInvalidInputFallback(const SelectorInput& in,
+                                            const std::string& why) {
+    SelectionResult res;
+    res.a0Tile = in.a0Tile;
+    res.cands = in.cands;
+    res.fallback = true;
+    res.fallbackReason = why;
+    res.selectedTile = in.a0Tile;
+    for (int i = 0; i < static_cast<int>(res.cands.size()); ++i)
+        if (res.cands[i].tile == in.a0Tile) {
+            res.selectedIndex = i;
+            res.rawAttackBestIndex = i;
+            res.rawAttackBestTile = in.a0Tile;
+        }
+    return res;
+}
+
 SelectionResult selectDiscard(const SelectorInput& in) {
     SelectionResult res;
     res.a0Tile = in.a0Tile;

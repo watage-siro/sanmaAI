@@ -83,6 +83,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -3505,6 +3506,44 @@ static void testDefenseWiring() {
         check("Z ON tenpai fixture: legal action",
               (a.type == ActType::Discard || a.type == ActType::Riichi) &&
                   a.tileType >= 0 && c[a.tileType] > 0);
+    }
+    {
+        // Delta re-verification of must-fix 2 (addendum 6.4):
+        // a NaN survival discount makes the root candidates
+        // non-finite; the ON path must record a whole-decision
+        // fallback (counters + FALLBACK trace naming the
+        // reason) and still act with the legacy decision --
+        // never run the selector on the survivors, and never
+        // take the plain evaluator-fallback exit.
+        View v = drawViewOf(tiles, 19);
+        EvProfile prof = evSimProfile();
+        prof.defense = true;
+        prof.params.gamma = prof.params.gammaPressure =
+            prof.params.gammaLate = prof.params.gammaPressureLate =
+                std::numeric_limits<double>::quiet_NaN();
+        std::ostringstream trace;
+        prof.defenseTrace = true;
+        prof.defenseTraceOut = &trace;
+        EvPlayer on(prof);
+        const Action a = on.onDraw(v);
+        const Counts c = countsOf(v.hand);
+        check("Z ON root-invalid: recorded whole-decision fallback",
+              on.defenseCounters().decisions == 1 &&
+                  on.defenseCounters().fallbacks == 1 &&
+                  on.defenseCounters().evFallbacks == 0);
+        check("Z ON root-invalid: legacy discard of a held tile",
+              a.type == ActType::Discard && a.tileType >= 0 &&
+                  c[a.tileType] > 0);
+        check("Z ON root-invalid: FALLBACK trace with reason",
+              trace.str().find("\"fallback\":true") !=
+                      std::string::npos &&
+                  trace.str().find("\"fallback_reason\":\"root "
+                                   "candidate non-finite\"") !=
+                      std::string::npos &&
+                  trace.str().find("\"label\":\"FALLBACK\"") !=
+                      std::string::npos &&
+                  trace.str().find("\"fallback_action\":\"dahai\"") !=
+                      std::string::npos);
     }
 }
 

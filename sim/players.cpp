@@ -449,13 +449,48 @@ Action EvPlayer::onDraw(const View& v) {
     std::vector<DiscardEv> evals;
     std::array<int, kTileTypes> effTurns;
     effTurns.fill(-1);
+    // Addendum 6.4 failure channel (delta re-verification of
+    // must-fix 2): only the defense-ON path opts in, so the
+    // OFF path keeps the evaluator's historical behavior
+    // unconditionally.
+    bool rootInvalid = false;
     try {
         evals = evaluateDiscardsEv(c, visible, ectx, params, turns,
-                                   nullptr, defOn ? &effTurns : nullptr);
+                                   nullptr, defOn ? &effTurns : nullptr,
+                                   defOn ? &rootInvalid : nullptr);
     } catch (const std::exception&) {
         evals.clear();
     }
     if (evals.empty()) {
+        if (defOn && rootInvalid) {
+            // Every root candidate was invalid: no A0 pick
+            // exists, so the legacy heuristic exit IS the
+            // action -- recorded as a whole-decision fallback
+            // (counters + FALLBACK trace, addendum 6.4), not
+            // as a plain evaluator fallback.
+            const Action a = evHeuristicDiscard(v);
+            SelectorInput sin;
+            sin.a0Tile = -1;
+            const SelectionResult fb = defenseInvalidInputFallback(
+                sin, "root candidate non-finite");
+            defCounters_.addSelection(fb);
+            if (profile_.defenseTrace && profile_.defenseTraceOut) {
+                SelectionResult tr = fb;
+                tr.selectedTile = a.tileType;
+                DefenseTraceContext tc;
+                tc.source = "sim";
+                tc.decisionIndex = defDecisionIndex_;
+                tc.seat = v.self;
+                tc.dealer = v.dealer;
+                tc.honba = v.honba;
+                tc.remainingDraws = v.drawable;
+                *profile_.defenseTraceOut
+                    << selectionTraceJson(tc, tr, nullptr, "dahai")
+                    << "\n";
+            }
+            ++defDecisionIndex_;
+            return a;
+        }
         if (defOn) ++defCounters_.evFallbacks; // counted only (phase 5)
         return evHeuristicDiscard(v);
     }
@@ -508,7 +543,15 @@ Action EvPlayer::onDraw(const View& v) {
             sc.actionId = static_cast<int>(i);
             sin.cands.push_back(sc);
         }
-        const SelectionResult sel = selectDiscard(sin);
+        // A non-finite root candidate is a global failure
+        // (addendum 6.4): the selector never runs on the
+        // survivors -- the whole decision takes the recorded
+        // fallback below, exactly as a selectDiscard fallback
+        // does.
+        const SelectionResult sel =
+            rootInvalid ? defenseInvalidInputFallback(
+                              sin, "root candidate non-finite")
+                        : selectDiscard(sin);
         defCounters_.addSelection(sel);
         RiichiScanResult scan;
         bool scanRan = false;
