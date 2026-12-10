@@ -18,12 +18,16 @@
 //     tie). Expected outputs are computed with the CURRENT
 //     EvParams::cachePow2 default and stored as binary64 bit
 //     patterns (hex).
-//   check: re-evaluate every position and compare every stored
+//   check: re-evaluate selected positions and compare every stored
 //     double bitwise. --pow2 N overrides EvParams::cachePow2 for
 //     the whole run (the cache-size sweep). Aggregated EvStats
 //     (DP memo probes / hits / misses / inserts / evictions /
 //     entries used) and process rusage are printed for the sweep
 //     report. Exit code is nonzero iff any value differs.
+//   dump: re-evaluate selected positions and write capture-format
+//     blocks to stdout, without the capture header.
+//   Both modes accept --shard I/N to select zero-based positions
+//   whose index modulo N is I (0 <= I < N).
 //
 // Stored per position: the full discard vector of
 // evaluateDiscardsEv in returned order (tile, ev, winProb and
@@ -36,9 +40,11 @@
 // Usage:
 //   evcorpus capture <out.corpus> [--sim-max N] [--live-max N]
 //                    <log.jsonl> [more logs...]
-//   evcorpus check <in.corpus> [--pow2 N] [--repeat K]
+//   evcorpus check <in.corpus> [--pow2 N] [--repeat K] [--shard I/N]
+//   evcorpus dump <in.corpus> [--pow2 N] [--shard I/N]
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -109,9 +115,8 @@ EvParams paramsFor(const std::string& tag, int pow2Override) {
     return p;
 }
 
-// Evaluate one position; append its corpus block to `os` when
-// capturing (expected != nullptr), or compare against the stored
-// block when checking. Returns the number of mismatched doubles.
+// Evaluate one position and either write its corpus block to captureOut
+// or compare against expectLines and record mismatches in oc.
 // Stats accumulate across every evaluator call.
 struct EvalOutcome {
     long mismatches = 0;
@@ -651,6 +656,18 @@ void printRusage(const char* label) {
               << ", major faults " << ru.ru_majflt << "\n";
 }
 
+bool parseShard(const std::string& arg, size_t& index, size_t& count) {
+    const auto slash = arg.find('/');
+    if (slash == std::string::npos) return false;
+    const char* begin = arg.data();
+    const char* separator = begin + slash;
+    const char* end = begin + arg.size();
+    const auto i = std::from_chars(begin, separator, index);
+    const auto n = std::from_chars(separator + 1, end, count);
+    return i.ec == std::errc{} && i.ptr == separator &&
+           n.ec == std::errc{} && n.ptr == end && count > 0 && index < count;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -659,7 +676,8 @@ int main(int argc, char** argv) {
                      "[--live-max N] [--mid-max N] [--wide-max N]\n"
                      "                    <log.jsonl> [more logs...]\n"
                      "       evcorpus check <in> [--pow2 N] "
-                     "[--repeat K]\n";
+                     "[--repeat K] [--shard I/N]\n"
+                     "       evcorpus dump <in> [--pow2 N] [--shard I/N]\n";
         return 1;
     }
     const std::string mode = argv[1];
@@ -755,15 +773,27 @@ int main(int argc, char** argv) {
         printRusage("capture rusage");
         return 0;
     }
-    if (mode == "check") {
+    if (mode == "check" || mode == "dump") {
+        const bool dump = mode == "dump";
         const std::string inPath = argv[2];
         int pow2 = -1, repeat = 1;
+        size_t shardIndex = 0, shardCount = 1;
         for (int i = 3; i < argc; ++i) {
             std::string a = argv[i];
             if (a == "--pow2" && i + 1 < argc)
                 pow2 = std::stoi(argv[++i]);
-            else if (a == "--repeat" && i + 1 < argc)
+            else if (!dump && a == "--repeat" && i + 1 < argc)
                 repeat = std::stoi(argv[++i]);
+            else if (a == "--shard") {
+                if (i + 1 == argc ||
+                    !parseShard(argv[++i], shardIndex, shardCount)) {
+                    std::cerr << mode << ": expected --shard I/N with 0 <= I < N\n";
+                    return 1;
+                }
+            } else if (dump) {
+                std::cerr << "dump: unexpected argument " << a << "\n";
+                return 1;
+            }
         }
         // Parse the corpus into position blocks.
         struct Stored {
@@ -778,6 +808,7 @@ int main(int argc, char** argv) {
                 return 1;
             }
             std::string line;
+            size_t posIndex = 0;
             long curIdx = -1; // index into stored (pointers would
                               // dangle on vector growth)
             while (std::getline(in, line)) {
@@ -786,6 +817,10 @@ int main(int argc, char** argv) {
                 std::string kind;
                 is >> kind;
                 if (kind == "POS") {
+                    if (posIndex++ % shardCount != shardIndex) {
+                        curIdx = -1;
+                        continue;
+                    }
                     stored.push_back(Stored{});
                     curIdx = (long)stored.size() - 1;
                     is >> stored[curIdx].pos.id >> stored[curIdx].pos.tag >>
@@ -823,6 +858,22 @@ int main(int argc, char** argv) {
                     curIdx = -1;
                 }
             }
+        }
+        if (dump) {
+            EvStats agg;
+            bool aggInit = false;
+            for (const auto& s : stored) {
+                std::ostringstream block;
+                EvalOutcome oc;
+                evalPosition(s.pos, pow2, agg, aggInit, &block, nullptr, oc);
+                std::cout << block.str();
+            }
+            std::cout.flush();
+            if (!std::cout) {
+                std::cerr << "dump: cannot write to stdout\n";
+                return 1;
+            }
+            return 0;
         }
         std::cout << "check: " << stored.size() << " positions, pow2 "
                   << (pow2 >= 0 ? std::to_string(pow2)
