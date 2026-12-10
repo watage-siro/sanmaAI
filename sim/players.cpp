@@ -463,11 +463,12 @@ Action EvPlayer::onDraw(const View& v) {
     }
     if (evals.empty()) {
         if (defOn && rootInvalid) {
-            // Every root candidate was invalid: no A0 pick
-            // exists, so the legacy heuristic exit IS the
-            // action -- recorded as a whole-decision fallback
-            // (counters + FALLBACK trace, addendum 6.4), not
-            // as a plain evaluator fallback.
+            // Every root candidate was invalid: no usable
+            // A0 exists (addendum section 10), so the legacy
+            // heuristic exit IS the action -- recorded as a
+            // whole-decision fallback (counters + FALLBACK
+            // trace, addendum 6.4), not as a plain evaluator
+            // fallback.
             const Action a = evHeuristicDiscard(v);
             SelectorInput sin;
             sin.a0Tile = -1;
@@ -544,10 +545,14 @@ Action EvPlayer::onDraw(const View& v) {
             sin.cands.push_back(sc);
         }
         // A non-finite root candidate is a global failure
-        // (addendum 6.4): the selector never runs on the
-        // survivors -- the whole decision takes the recorded
-        // fallback below, exactly as a selectDiscard fallback
-        // does.
+        // (addendum 6.4): the selector never runs -- the
+        // whole decision takes the recorded fallback below,
+        // exactly as a selectDiscard fallback does. The
+        // fallback action is A0' as defined in addendum
+        // section 10: `front` above and the legacy riichi
+        // decision below both operate on this same filtered
+        // vector, i.e. the legacy pipeline run over the
+        // finite survivors only.
         const SelectionResult sel =
             rootInvalid ? defenseInvalidInputFallback(
                               sin, "root candidate non-finite")

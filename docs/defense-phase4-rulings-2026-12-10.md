@@ -512,3 +512,44 @@ implementation in agreement:
   are unchanged on the gated workloads. This ruling-driven
   change is an intended exception to any broader reading
   of OFF parity, not a parity violation.
+
+## 10. Ruling: the A0 reference when a non-finite root candidate exists (2026-12-10, delta re-verification round 3)
+
+§6.4 makes any non-finite root candidate a whole-decision
+fallback to "the recorded A0 pick", but does not say what
+the A0 pick *is* when the candidate vector itself contains
+a non-finite value: the legacy comparator
+(`evaluateDiscardsEv`'s sort) does not satisfy strict weak
+ordering over a set containing NaN, so "the original A0"
+is not well-defined for the unfiltered vector. Ruled:
+
+- **A0' definition.** When the root evaluation reports a
+  non-finite candidate on the ON path, the A0 reference
+  for that decision — A0' — is the result of running the
+  legacy pipeline (the `evaluateDiscardsEv` sort, the
+  caller's kokushi screen pick, and the legacy riichi
+  decision) over the **finite survivors only**. Both ON
+  callers (bot, sim) derive the reference this way, and
+  the fallback returns exactly the A0' action — tile and
+  mode — recorded with the fallback counter and the
+  FALLBACK trace (§6.4). The recorded `a0_tile` on this
+  fallback is the A0' screen pick.
+- **No usable A0.** If no finite survivor exists, there
+  is no A0 to fall back to: the legacy heuristic exit is
+  the action, recorded with `a0_tile = -1`. (This ratifies
+  the behavior the implementation already had for the
+  all-invalid case.)
+- **Scope.** This ruling defines the reference for the
+  §6.4 root non-finite failure class only. The OFF path
+  is untouched: it never opts into the failure channel
+  and keeps the evaluator's historical behavior
+  unconditionally, and non-finite input to the legacy
+  sort is outside the contract (the comparator's
+  precondition is finite values), so no fixture may
+  exercise the unflagged path on poisoned input.
+
+Rationale: the finite-subset definition is the unique
+well-defined choice — it is the A0 the legacy pipeline
+itself computes once the values that break its ordering
+are removed, and it keeps the fallback action identical
+to what the same code produces on any finite input.

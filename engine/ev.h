@@ -249,7 +249,9 @@ EvResult evaluateHand(const Counts& hand, const Counts& visible,
 // weak ordering) and *rootInvalid reports whether any were
 // dropped, so the caller can route the whole decision to the
 // recorded A0 fallback -- a single invalid candidate is a
-// global failure, never a silent per-candidate erase. When
+// global failure, never a silent per-candidate erase. The
+// fallback's A0 reference is A0' (addendum section 10): the
+// legacy pipeline over the returned finite survivors. When
 // null (every OFF / legacy caller), the historical behavior is
 // preserved exactly: entries flow into the sort untouched.
 std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,

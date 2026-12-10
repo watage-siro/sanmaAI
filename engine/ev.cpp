@@ -1506,7 +1506,12 @@ std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,
     // survivors, sorted, plus the failure flag; a caller that
     // passes nullptr (every OFF / legacy path) observes the
     // exact historical behavior, entries flowing into the
-    // sort untouched.
+    // sort untouched. The survivors are not a partial result
+    // to select from: per addendum section 10 they are the
+    // set the callers' A0 reference (A0') is DEFINED over --
+    // the legacy pipeline run on the finite subset is the
+    // only well-defined A0 once a non-finite value has
+    // broken the comparator's strict weak ordering.
     if (rootInvalid) {
         *rootInvalid = false;
         for (const auto& e : out)
