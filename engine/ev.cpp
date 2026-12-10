@@ -1494,6 +1494,20 @@ std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,
         }
     }
     if (stats && haveStats) *stats = accStats;
+    // Reject non-finite root values BEFORE the sort (Codex
+    // phase-4 verification, must-fix 2): a NaN ev / winProb in
+    // the vector would violate the comparator's strict weak
+    // ordering, and downstream validation (the defense
+    // selector's) runs only on the sorted output. Dropping the
+    // entry treats it as an evaluation failure for that
+    // discard; when every entry is finite -- the normal case --
+    // this changes nothing.
+    out.erase(std::remove_if(out.begin(), out.end(),
+                             [](const DiscardEv& e) {
+                                 return !std::isfinite(e.ev) ||
+                                        !std::isfinite(e.winProb);
+                             }),
+              out.end());
     std::sort(out.begin(), out.end(),
               [](const DiscardEv& a, const DiscardEv& b) {
                   if (a.ev != b.ev) return a.ev > b.ev;

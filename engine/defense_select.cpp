@@ -571,7 +571,8 @@ const char* tieKeyName(TieKey k) {
 
 std::string selectionTraceJson(const DefenseTraceContext& tc,
                                const SelectionResult& sel,
-                               const RiichiScanResult* riichi) {
+                               const RiichiScanResult* riichi,
+                               const char* fallbackAction) {
     std::string s;
     s += "{\"type\":\"defense_decision\",\"source\":\"";
     s += tc.source;
@@ -587,6 +588,14 @@ std::string selectionTraceJson(const DefenseTraceContext& tc,
         s += "\"";
         for (char ch : sel.fallbackReason)
             if (ch != '"' && ch != '\\') s += ch;
+        s += "\"";
+    } else {
+        s += "null";
+    }
+    s += ",\"fallback_action\":";
+    if (sel.fallback && fallbackAction != nullptr) {
+        s += "\"";
+        s += fallbackAction;
         s += "\"";
     } else {
         s += "null";

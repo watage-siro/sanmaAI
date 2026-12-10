@@ -388,6 +388,13 @@ struct Bot {
         // decision selector fallback falls through to the OFF
         // selection below on the same evals (the recorded A0
         // decision, 8-2 guard included).
+        // Must-fix 2 (Codex phase-4 verification): on a fallback
+        // the trace must record the legacy action ACTUALLY taken
+        // -- the legacy riichi decision below can declare on a
+        // different tile than the recorded A0 pick -- so the
+        // fallback trace is owed until that action is known.
+        bool defFallbackTraceOwed = false;
+        SelectionResult defFallbackSel;
         if (defense) {
             const PublicInfo& info = pub.info();
             int totalNuki = 0;
@@ -464,20 +471,20 @@ struct Bot {
                 defCounters.addRiichiScan(scan);
                 scanRan = true;
             }
-            if (defenseTrace) {
-                DefenseTraceContext tc;
-                tc.source = "bot";
-                tc.decisionIndex = defDecisionIndex;
-                tc.seat = id;
-                tc.dealer = oya;
-                tc.honba = honba;
-                tc.remainingDraws = wallLeft;
-                std::cerr << selectionTraceJson(
-                                 tc, sel, scanRan ? &scan : nullptr)
-                          << "\n";
-            }
-            ++defDecisionIndex;
             if (!sel.fallback) {
+                if (defenseTrace) {
+                    DefenseTraceContext tc;
+                    tc.source = "bot";
+                    tc.decisionIndex = defDecisionIndex;
+                    tc.seat = id;
+                    tc.dealer = oya;
+                    tc.honba = honba;
+                    tc.remainingDraws = wallLeft;
+                    std::cerr << selectionTraceJson(
+                                     tc, sel, scanRan ? &scan : nullptr)
+                              << "\n";
+                }
+                ++defDecisionIndex;
                 if (scanRan && scan.declare && wallLeft >= 3) {
                     reachDiscard = pickTileString(scan.tile);
                     reachDiscardTsumogiri = (reachDiscard == drawn);
@@ -488,11 +495,21 @@ struct Bot {
                 }
                 return dahaiJson(sel.selectedTile);
             }
-            // Selector fallback: fall through to the OFF selection.
+            // Selector fallback: the OFF selection below IS the
+            // action; its trace is emitted once it is known.
+            defFallbackSel = sel;
+            defFallbackTraceOwed = true;
         }
 
         // Riichi decision: for discards that leave a tenpai hand,
         // compare the hand's EV locked in riichi vs staying dama.
+        // The action is composed into legacyAction (rather than
+        // returned inline) so a selector-fallback trace owed from
+        // the defense block above can record the actual tile and
+        // mode before the single return (must-fix 2).
+        json legacyAction;
+        int legacyTile = front.tile;
+        bool legacyReach = false;
         if (myScore() >= 1000) {
             int bestReachTile = -1;
             double bestReachEv = 0.0;
@@ -549,10 +566,31 @@ struct Bot {
                 pendingReach = true;
                 riichiDeclared = true;
                 daburi = firstTurnClean && ownDahaiCount == 0;
-                return {{"type", "reach"}, {"actor", id}};
+                legacyAction = {{"type", "reach"}, {"actor", id}};
+                legacyTile = bestReachTile;
+                legacyReach = true;
             }
         }
-        return dahaiJson(front.tile);
+        if (legacyAction.is_null()) legacyAction = dahaiJson(front.tile);
+        if (defFallbackTraceOwed) {
+            if (defenseTrace) {
+                SelectionResult tr = defFallbackSel;
+                tr.selectedTile = legacyTile;
+                DefenseTraceContext tc;
+                tc.source = "bot";
+                tc.decisionIndex = defDecisionIndex;
+                tc.seat = id;
+                tc.dealer = oya;
+                tc.honba = honba;
+                tc.remainingDraws = wallLeft;
+                std::cerr << selectionTraceJson(
+                                 tc, tr, nullptr,
+                                 legacyReach ? "reach" : "dahai")
+                          << "\n";
+            }
+            ++defDecisionIndex;
+        }
+        return legacyAction;
     }
 
     json actOnTsumoHeuristic() {

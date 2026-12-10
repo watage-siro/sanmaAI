@@ -329,8 +329,14 @@ struct DefenseTraceContext {
     int remainingDraws = 0;
 };
 
+// fallbackAction (must-fix 2): on a whole-decision fallback
+// the callers emit the trace only after the legacy decision is
+// known, passing the adjusted SelectionResult (selectedTile =
+// the actual legacy discard) plus the legacy action's mode,
+// "dahai" or "reach"; nullptr on the normal path.
 std::string selectionTraceJson(const DefenseTraceContext& tc,
                                const SelectionResult& sel,
-                               const RiichiScanResult* riichi);
+                               const RiichiScanResult* riichi,
+                               const char* fallbackAction = nullptr);
 
 } // namespace sanma

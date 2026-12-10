@@ -475,6 +475,13 @@ Action EvPlayer::onDraw(const View& v) {
     // A whole-decision selector fallback falls through to the
     // existing OFF selection below on the same evals (that IS
     // the recorded A0 decision, riichi guard included).
+    // Must-fix 2 (Codex phase-4 verification): on a fallback the
+    // trace must record the legacy action ACTUALLY taken (the
+    // legacy riichi decision below can declare on a different
+    // tile than the recorded A0 pick), so the fallback trace is
+    // owed until that action is known.
+    bool defFallbackTraceOwed = false;
+    SelectionResult defFallbackSel;
     if (defOn) {
         const PublicInfo info = publicInfoOf(v);
         int totalNuki = 0;
@@ -548,20 +555,21 @@ Action EvPlayer::onDraw(const View& v) {
             defCounters_.addRiichiScan(scan);
             scanRan = true;
         }
-        if (profile_.defenseTrace && profile_.defenseTraceOut) {
-            DefenseTraceContext tc;
-            tc.source = "sim";
-            tc.decisionIndex = defDecisionIndex_;
-            tc.seat = v.self;
-            tc.dealer = v.dealer;
-            tc.honba = v.honba;
-            tc.remainingDraws = v.drawable;
-            *profile_.defenseTraceOut
-                << selectionTraceJson(tc, sel, scanRan ? &scan : nullptr)
-                << "\n";
-        }
-        ++defDecisionIndex_;
         if (!sel.fallback) {
+            if (profile_.defenseTrace && profile_.defenseTraceOut) {
+                DefenseTraceContext tc;
+                tc.source = "sim";
+                tc.decisionIndex = defDecisionIndex_;
+                tc.seat = v.self;
+                tc.dealer = v.dealer;
+                tc.honba = v.honba;
+                tc.remainingDraws = v.drawable;
+                *profile_.defenseTraceOut
+                    << selectionTraceJson(tc, sel,
+                                          scanRan ? &scan : nullptr)
+                    << "\n";
+            }
+            ++defDecisionIndex_;
             if (scanRan && scan.declare) {
                 Action a;
                 a.type = ActType::Riichi;
@@ -570,7 +578,10 @@ Action EvPlayer::onDraw(const View& v) {
             }
             return discardAction(sel.selectedTile, false);
         }
-        // Selector fallback: fall through to the OFF selection.
+        // Selector fallback: the OFF selection below IS the
+        // action; its trace is emitted once it is known.
+        defFallbackSel = sel;
+        defFallbackTraceOwed = true;
     }
 
     // Riichi decision, mirroring the mjai bot (incl. the audit 8-2
@@ -578,6 +589,13 @@ Action EvPlayer::onDraw(const View& v) {
     // discard outcome). Nukidora preserves menzen (ankan-
     // equivalent) and this player never opens otherwise, so
     // menzen is implied and no nuki gate is needed.
+    // The action is composed into `legacy` (rather than returned
+    // inline) so a selector-fallback trace owed from the defense
+    // block above can record the actual tile and mode before the
+    // single return (must-fix 2).
+    Action legacy = discardAction(front.tile, false);
+    int legacyTile = front.tile;
+    bool legacyReach = false;
     if (v.scores[v.self] >= 1000 && v.drawable >= 3) {
         int bestReachTile = -1;
         double bestReachEv = 0.0;
@@ -615,13 +633,31 @@ Action EvPlayer::onDraw(const View& v) {
         if (bestReachTile >= 0 &&
             (front.tile == bestReachTile ||
              bestReachEv > front.ev)) {
-            Action a;
-            a.type = ActType::Riichi;
-            a.tileType = bestReachTile;
-            return a;
+            legacy.type = ActType::Riichi;
+            legacy.tileType = bestReachTile;
+            legacyTile = bestReachTile;
+            legacyReach = true;
         }
     }
-    return discardAction(front.tile, false);
+    if (defFallbackTraceOwed) {
+        if (profile_.defenseTrace && profile_.defenseTraceOut) {
+            SelectionResult tr = defFallbackSel;
+            tr.selectedTile = legacyTile;
+            DefenseTraceContext tc;
+            tc.source = "sim";
+            tc.decisionIndex = defDecisionIndex_;
+            tc.seat = v.self;
+            tc.dealer = v.dealer;
+            tc.honba = v.honba;
+            tc.remainingDraws = v.drawable;
+            *profile_.defenseTraceOut
+                << selectionTraceJson(tc, tr, nullptr,
+                                      legacyReach ? "reach" : "dahai")
+                << "\n";
+        }
+        ++defDecisionIndex_;
+    }
+    return legacy;
 }
 
 Action EvPlayer::onDiscard(const View& v, int, PhysTile tile, bool) {
