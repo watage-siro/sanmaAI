@@ -80,8 +80,14 @@ bool lossContextOk(const LossContext& ctx, std::string& why) {
     // counts of the candidate's neighbours (the kabe shapes
     // span t-2..t+2), so an over-counted neighbour distorts the
     // model exactly as an over-counted candidate does.
+    // Overflow-safe form (Codex delta re-verification): both
+    // counts are known non-negative at this point (checked
+    // above), so comparing pub[t] against 4 - ownHand[t]
+    // decides the same limit without ever adding two untrusted
+    // ints -- a malformed INT_MAX-scale count would wrap the
+    // sum negative and slip past an additive check.
     for (int t = 0; t < kTileTypes; ++t)
-        if (ctx.pub[t] + ctx.ownHand[t] > 4) {
+        if (ctx.pub[t] > 4 - ctx.ownHand[t]) {
             why = "public + hand count exceeds four copies";
             return false;
         }

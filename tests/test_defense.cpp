@@ -996,6 +996,34 @@ static void testSelector() {
         const SelectionResult r = selectDiscard(in);
         check("selector fallback: neighbour over-count", r.fallback);
     }
+    {
+        // Delta re-verification (Codex): the four-copy check
+        // must be overflow-safe -- an INT_MAX-scale malformed
+        // count must be rejected as invalid, not wrapped around
+        // into a pass by a signed addition inside the validator.
+        const int huge = std::numeric_limits<int>::max();
+        Counts pubHuge{};
+        pubHuge.fill(0);
+        pubHuge[tileIndex("3p")] = huge;
+        SelectorInput in;
+        in.loss = lossCtx(info, pubHuge, own);
+        in.cands = {cand(tDanger, 100.0, 0.3, 0)};
+        in.a0Tile = tDanger;
+        const SelectionResult r = selectDiscard(in);
+        check("selector fallback: huge public count rejected",
+              r.fallback &&
+                  !evaluateDiscardRisk(in.loss, tDanger).valid);
+        Counts ownHuge = own;
+        ownHuge[tileIndex("3p")] = huge;
+        SelectorInput in2;
+        in2.loss = lossCtx(info, pub, ownHuge);
+        in2.cands = {cand(tDanger, 100.0, 0.3, 0)};
+        in2.a0Tile = tDanger;
+        const SelectionResult r2 = selectDiscard(in2);
+        check("selector fallback: huge hand count rejected",
+              r2.fallback &&
+                  !evaluateDiscardRisk(in2.loss, tDanger).valid);
+    }
 
     // Kokushi screen as eligibility (filter-then-rank): fixture
     // A of the C1 screen tests -- discarding 2p leaves a
