@@ -165,14 +165,12 @@ const char* defenseLabelName(DefenseLabel label) {
     return "UNKNOWN";
 }
 
-namespace {
-
 // The addendum section-3 within-mode chain, exact comparisons
 // only (no epsilon anywhere): V desc, L asc, pAny asc,
 // remaining common-safe physical count desc, winProb desc, tile
 // asc, actionId asc. With shadow=true the first key is V1.
-bool chainBefore(const SelectorCandidate& x, const SelectorCandidate& y,
-                 bool shadow) {
+bool defenseChainBefore(const SelectorCandidate& x,
+                        const SelectorCandidate& y, bool shadow) {
     const double vx = shadow ? x.V1 : x.V;
     const double vy = shadow ? y.V1 : y.V;
     if (vx != vy) return vx > vy;
@@ -183,6 +181,8 @@ bool chainBefore(const SelectorCandidate& x, const SelectorCandidate& y,
     if (x.tile != y.tile) return x.tile < y.tile;
     return x.actionId < y.actionId;
 }
+
+namespace {
 
 // The existing attack order (evaluateDiscardsEv's sort): A desc,
 // winProb desc, tile asc, actionId asc.
@@ -215,7 +215,8 @@ int argmaxEligible(const std::vector<SelectorCandidate>& cands, bool shadow,
         }
         const bool before = attackOrder
                                 ? attackBefore(cands[i], cands[best])
-                                : chainBefore(cands[i], cands[best], shadow);
+                                : defenseChainBefore(cands[i],
+                                                     cands[best], shadow);
         if (before) best = i;
     }
     return best;

@@ -1067,6 +1067,75 @@ static void testSelector() {
 }
 
 // ----------------------------------------------------------------
+// Must-fix 6 (Codex phase-4 verification): the prescribed
+// decisive pAny and safe-count tie cases. Through the fitted
+// model these keys cannot be constructed end to end: an exact
+// L tie with differing pAny would need an exact algebraic
+// coincidence among sigmoid outputs, and the safe-count key
+// provably cannot decide after L/pAny (a both-safe candidate
+// has L = pAny = 0, so any candidate tying it on both keys is
+// both-safe itself and leaves the same remaining safe count).
+// The chain is therefore pinned directly on the production
+// comparator with synthetic candidates here, and end to end
+// through scanRiichi's injected-value fixtures in
+// testRiichiScan.
+// ----------------------------------------------------------------
+
+static SelectorCandidate chainCand(int tile, double V, double L,
+                                   double pAny, int safeCount,
+                                   double wp, int id) {
+    SelectorCandidate c;
+    c.tile = tile;
+    c.V = V;
+    c.V1 = V;
+    c.risk.L = L;
+    c.risk.pAny = pAny;
+    c.safeCount = safeCount;
+    c.winProb = wp;
+    c.actionId = id;
+    return c;
+}
+
+static void testTieChain() {
+    const int tA = tileIndex("5p");
+    const int tB = tileIndex("9s");
+    // Decisive pAny: V and L exactly tied; the lower-pAny
+    // candidate wins even though it is worse on BOTH later
+    // keys (safe count and winProb) -- pinning pAny's position.
+    {
+        const SelectorCandidate lo =
+            chainCand(tA, 1000.0, 300.0, 0.10, 0, 0.10, 0);
+        const SelectorCandidate hi =
+            chainCand(tB, 1000.0, 300.0, 0.25, 9, 0.90, 1);
+        check("tie chain: pAny decides after an exact V/L tie",
+              defenseChainBefore(lo, hi, false) &&
+                  !defenseChainBefore(hi, lo, false));
+    }
+    // Decisive safe count: V, L and pAny exactly tied; the
+    // higher remaining safe count wins even with the lower
+    // winProb -- pinning the safe-count key before winProb.
+    {
+        const SelectorCandidate more =
+            chainCand(tA, 1000.0, 300.0, 0.10, 4, 0.10, 0);
+        const SelectorCandidate fewer =
+            chainCand(tB, 1000.0, 300.0, 0.10, 1, 0.90, 1);
+        check("tie chain: safe count decides after V/L/pAny tie",
+              defenseChainBefore(more, fewer, false) &&
+                  !defenseChainBefore(fewer, more, false));
+    }
+    // The shadow chain keys on V1, not V.
+    {
+        SelectorCandidate a = chainCand(tA, 0.0, 0.0, 0.0, 0, 0.0, 0);
+        SelectorCandidate b = chainCand(tB, 100.0, 0.0, 0.0, 0, 0.0, 1);
+        a.V1 = 500.0;
+        b.V1 = 400.0;
+        check("tie chain: shadow keys on V1",
+              defenseChainBefore(a, b, true) &&
+                  defenseChainBefore(b, a, false));
+    }
+}
+
+// ----------------------------------------------------------------
 // Phase 4.3: the riichi V scan math (addendum section 4) -- pure
 // injected-value fixtures, independent of the model.
 // ----------------------------------------------------------------
@@ -1122,6 +1191,33 @@ static void testRiichiScan() {
                             5000.0, 5000.0, tileIndex("1m"),
                             tileIndex("1m"));
         check("riichi: safer alternative tile chosen",
+              r.declare && r.tile == t2);
+    }
+    // Must-fix 6: decisive pAny in the scan chain. q = 1 makes
+    // D = 0 for both candidates, so V_reach ties exactly and L
+    // ties; the lower-pAny candidate is chosen.
+    {
+        const int t2 = tileIndex("9s");
+        auto r = scanRiichi({rc(t, 6000.0, 1.0, 4000.0, 500.0, 0.30, 0),
+                             rc(t2, 6000.0, 1.0, 4000.0, 500.0, 0.10, 1)},
+                            5000.0, 5000.0, tileIndex("1m"),
+                            tileIndex("1m"));
+        check("riichi tie: pAny breaks the V/L tie",
+              r.declare && r.tile == t2);
+    }
+    // Must-fix 6: decisive safe count in the scan chain (V, L,
+    // pAny and q all tied; only the safe count differs).
+    {
+        const int t2 = tileIndex("9s");
+        RiichiCandidateEval a =
+            rc(t, 6000.0, 1.0, 4000.0, 500.0, 0.10, 0);
+        RiichiCandidateEval b =
+            rc(t2, 6000.0, 1.0, 4000.0, 500.0, 0.10, 1);
+        a.safeCount = 1;
+        b.safeCount = 5;
+        auto r = scanRiichi({a, b}, 5000.0, 5000.0, tileIndex("1m"),
+                            tileIndex("1m"));
+        check("riichi tie: safe count breaks the tie",
               r.declare && r.tile == t2);
     }
     // Ties go to dama at both stages (strict wins only).
@@ -1245,6 +1341,7 @@ int main() {
     testPaymentFixtures();
     testLossEvaluator();
     testSelector();
+    testTieChain();
     testRiichiScan();
     std::printf("test_defense: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

@@ -42,12 +42,20 @@ Scenarios:
      nukied in either mode -- the sim engine rejects that action
 """
 import json
+import os
 import subprocess
 import sys
 
 BOT = "./build/sanma_bot"
 PASS = 0
 FAIL = 0
+# Raw bot replies, in scenario order (must-fix 6: the printed
+# PASS/FAIL report alone does not establish raw response parity
+# between trees). When BOT_TEST_RAW_OUT is set, every raw reply
+# line is written to that path at the end of the run so the
+# OFF gate can byte-compare the replies themselves against a
+# baseline tree's.
+RAW_LINES = []
 
 
 def check(name, ok, detail=""):
@@ -68,6 +76,7 @@ def run_bot(lines, args=()):
         raise RuntimeError(f"bot exited {proc.returncode}: {proc.stderr}")
     replies = []
     for line in proc.stdout.splitlines():
+        RAW_LINES.append(line)
         replies.append(json.loads(line))  # raises if not valid JSON
     assert len(replies) == len(lines), (len(replies), len(lines))
     return replies
@@ -750,4 +759,8 @@ if __name__ == "__main__":
     scenario_riichi_wall_guard()
     scenario_kyushu_kyuhai()
     print(f"bot_test: {PASS} passed, {FAIL} failed")
+    raw_out = os.environ.get("BOT_TEST_RAW_OUT")
+    if raw_out:
+        with open(raw_out, "w") as f:
+            f.write("\n".join(RAW_LINES) + "\n")
     sys.exit(1 if FAIL else 0)

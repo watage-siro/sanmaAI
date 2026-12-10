@@ -204,6 +204,14 @@ struct SelectorInput {
     int a0Tile = -1; // the caller's A0 (screen) pick tile
 };
 
+// The addendum section-3 within-mode chain as a standalone
+// comparison (exposed for the tie fixtures, must-fix 6): exact
+// comparisons only -- V (V1 when shadow) desc, L asc, pAny asc,
+// remaining common-safe physical count desc, winProb desc,
+// tile asc, actionId asc.
+bool defenseChainBefore(const SelectorCandidate& x,
+                        const SelectorCandidate& y, bool shadow);
+
 // The shared normal-discard selection. Pure: same inputs -> same
 // result on both callers. Steps (addendum sections 2/3/5/6):
 //   1. validate the shared inputs; on any invalid value, return
