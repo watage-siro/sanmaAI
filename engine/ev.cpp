@@ -534,17 +534,25 @@ int tierTurns(int rootShanten, int turns, const EvParams& params) {
     return turns; // tenpai / complete: closed form is cheap
 }
 
+struct ScoreCaches {
+    std::unordered_map<HandKey, double, KeyHash> tsumo;
+    std::unordered_map<HandKey, double, KeyHash> ron;
+};
+
 class Evaluator {
 public:
     Evaluator(const Counts& visible, const EvContext& ctx,
-              const EvParams& params, FlatEvCache* sharedMemo = nullptr)
+              const EvParams& params, FlatEvCache* sharedMemo = nullptr,
+              ScoreCaches* sharedScores = nullptr)
         : visible_(visible), ctx_(ctx), params_(params),
           junme_(ctx.junme),
           turnDependent_(params.gammaLate != params.gamma ||
                          params.gammaPressureLate != params.gammaPressure),
           ownedMemo_(sharedMemo ? nullptr
                                 : std::make_unique<FlatEvCache>(params.cachePow2)),
-          memo_(sharedMemo ? *sharedMemo : *ownedMemo_) {
+          memo_(sharedMemo ? *sharedMemo : *ownedMemo_),
+          ownedScores_(sharedScores ? nullptr : std::make_unique<ScoreCaches>()),
+          scores_(sharedScores ? *sharedScores : *ownedScores_) {
         if (sharedMemo) memo_.resetForReuse();
         dealer_ = (ctx.seatWind == 27);
     }
@@ -707,10 +715,10 @@ private:
     // approximation; yakuman hands are left unchanged).
     double winScore(const Counts& hand13, int winTile) {
         const HandKey key = packHand(hand13) * 64 + winTile;
-        auto it = winCache_.find(key);
-        if (it != winCache_.end()) return it->second;
+        auto it = scores_.tsumo.find(key);
+        if (it != scores_.tsumo.end()) return it->second;
         double s = computeWinScore(hand13, winTile);
-        winCache_.emplace(key, s);
+        scores_.tsumo.emplace(key, s);
         return s;
     }
 
@@ -745,10 +753,10 @@ private:
     // NOT included: ScoreContext has no honba field (see README).
     double winScoreRon(const Counts& hand13, int winTile) {
         const HandKey key = packHand(hand13) * 64 + winTile;
-        auto it = winRonCache_.find(key);
-        if (it != winRonCache_.end()) return it->second;
+        auto it = scores_.ron.find(key);
+        if (it != scores_.ron.end()) return it->second;
         double s = computeWinScoreRon(hand13, winTile);
-        winRonCache_.emplace(key, s);
+        scores_.ron.emplace(key, s);
         return s;
     }
 
@@ -1337,8 +1345,8 @@ private:
     bool turnDependent_ = false; // gamma varies with absolute turn
     std::unique_ptr<FlatEvCache> ownedMemo_;
     FlatEvCache& memo_;
-    std::unordered_map<HandKey, double, KeyHash> winCache_;
-    std::unordered_map<HandKey, double, KeyHash> winRonCache_;
+    std::unique_ptr<ScoreCaches> ownedScores_;
+    ScoreCaches& scores_;
     std::unordered_map<HandRiverKey, AggParts, HandRiverKeyHash>
         winAggCache_;
     std::unordered_map<HandRiverKey, std::vector<SwapOption>,
@@ -1493,6 +1501,7 @@ std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,
     EvStats accStats;
     bool haveStats = false;
     std::optional<FlatEvCache> workspace;
+    ScoreCaches scoreWorkspace;
     for (int d = 0; d < kTileTypes; ++d) {
         if (hand[d] == 0) continue;
         Counts h13 = hand;
@@ -1505,18 +1514,23 @@ std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,
         // river-furiten, and the tile's remaining copies drop by
         // one. This mirrors the per-candidate visAfter correction
         // the riichi path in sim/players.cpp already applied to
-        // evaluateHand. The Evaluator's caches are keyed by hand
-        // only (sound because visible/ctx are fixed for an
-        // Evaluator's lifetime), so each candidate needs its own
-        // Evaluator built from the reflected inputs. DP storage is
-        // reused but cleared by generation for each candidate. All
-        // other Evaluator caches remain per-candidate.
+        // evaluateHand. Each candidate gets an Evaluator built from
+        // the reflected inputs. DP values are cleared by generation,
+        // and winAggCache_ and swapCache_ remain per-candidate.
+        // The score caches are shared within this call because
+        // computeWinScore and computeWinScoreRon are independent of
+        // the reflected visible counts and own discards. Their other
+        // inputs are fixed across candidates: ctx.seatWind,
+        // ctx.roundWind, ctx.riichi, ctx.doraIndicators, ctx.nukidora,
+        // ctx.redFives, params.ippatsuProb, params.uraDoraExpected, and
+        // dealer_ derived from seatWind. Each (hand13, winTile) score
+        // is therefore bit-identical across sibling candidates.
         Counts visAfter = visible;
         visAfter[d]++;
         EvContext ctxAfter = ctx;
         ctxAfter.ownDiscards[d]++;
         if (!workspace) workspace.emplace(params.cachePow2);
-        Evaluator evD(visAfter, ctxAfter, params, &*workspace);
+        Evaluator evD(visAfter, ctxAfter, params, &*workspace, &scoreWorkspace);
         const int effT = tierTurns(sh13[d], baseTurns, params);
         EvPair r = evD.valueRoot(h13, effT);
         if (effTurns) (*effTurns)[d] = effT;
