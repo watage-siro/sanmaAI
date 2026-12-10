@@ -143,3 +143,9 @@ clean:
 build/equiv: engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/shanten.h engine/score.h engine/ev.h tools/equiv.cpp third_party/nlohmann/json.hpp
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -Iengine -Ithird_party engine/shanten.cpp engine/score.cpp engine/ev.cpp tools/equiv.cpp -o $@
+
+# D01-1 legal-action oracle; engine.cpp is included by the tool for predicate access.
+# Run: ./build/legal_oracle
+build/legal_oracle: $(SIM_SRCS) engine/shanten.h engine/score.h engine/ev.h engine/defense.h engine/defense_select.h sim/sim_types.h sim/engine.h sim/players.h third_party/nlohmann/json.hpp tools/legal_oracle.cpp
+	mkdir -p build
+	$(CXX) $(CXXFLAGS) -Iengine -Isim -Ithird_party $(filter-out sim/engine.cpp,$(SIM_SRCS)) tools/legal_oracle.cpp -o $@
