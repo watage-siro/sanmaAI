@@ -1382,21 +1382,26 @@ HanchanResult playHanchan(std::array<Player*, 3> players, uint64_t seedBase,
         if (o.abort || o.dealerRepeat) {
             // All-last dealer-top stop (agari-yame / tenpai-yame;
             // user-confirmed 2026-12-10, applied here): at the
-            // final scheduled kyoku (South 3 or West 3, repeats
-            // included), a dealer who meets the renchan condition
-            // -- a win, or tenpai at an exhaustive draw (nagashi
-            // mangan with dealer tenpai rides the same
-            // dealerRepeat flag) -- but is TOP does not renchan;
-            // the hanchan ends. Abortive draws are exempt: they
-            // set dealerRepeat mechanically and are not a renchan
-            // "condition" for this rule. Ties are ranked by seat
-            // order from the first dealer (seat 0 first, the same
-            // convention as the leftover-pool award): the dealer
-            // is top only if no seat is strictly above and no
-            // earlier-order seat is level.
-            const bool finalKyoku = (windIdx == 1 && inWind == 3) ||
-                                    (windIdx == 2 && inWind == 3);
-            if (!o.abort && finalKyoku) {
+            // final scheduled kyoku, a dealer who meets the
+            // renchan condition -- a win, or tenpai at an
+            // exhaustive draw (nagashi mangan with dealer tenpai
+            // rides the same dealerRepeat flag) -- but is TOP
+            // does not renchan; the hanchan ends. South 3 counts
+            // as the final kyoku only when the top score has
+            // reached 40000 (user ruling 2026-12-10,
+            // interpretation B): below 40000 West entry is
+            // pending, so the dealer renchans as usual. West 3
+            // is the final kyoku unconditionally. Abortive draws
+            // are exempt: they set dealerRepeat mechanically and
+            // are not a renchan "condition" for this rule. Ties
+            // are ranked by seat order from the first dealer
+            // (seat 0 first, the same convention as the
+            // leftover-pool award): the dealer is top only if no
+            // seat is strictly above and no earlier-order seat
+            // is level.
+            const bool southLast = (windIdx == 1 && inWind == 3);
+            const bool westLast = (windIdx == 2 && inWind == 3);
+            if (!o.abort && (southLast || westLast)) {
                 bool dealerTop = true;
                 for (int p = 0; p < 3; ++p) {
                     if (p == dealer) continue;
@@ -1404,7 +1409,11 @@ HanchanResult playHanchan(std::array<Player*, 3> players, uint64_t seedBase,
                         (g.scores[p] == g.scores[dealer] && p < dealer))
                         dealerTop = false;
                 }
-                if (dealerTop) break;
+                // Dealer top implies the dealer's score IS the
+                // top score, so the 40000 line is checked on it.
+                if (dealerTop &&
+                    (westLast || g.scores[dealer] >= 40000))
+                    break;
             }
             g.honba++;
             continue;

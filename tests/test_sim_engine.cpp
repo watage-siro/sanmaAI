@@ -515,8 +515,15 @@ static void testWestSuddenDeath() {
     int westStarts = 0, westDeep = 0;
     bool ok = true;
     std::string detail;
+    // Scan cap raised 800 -> 2000 on 2026-12-10: with the
+    // all-last dealer-top stop in place (interpretation B),
+    // fewer hanchans drift into rotated West kyoku -- the
+    // first westDeep is now seed 801 and the loop exits at
+    // seed 832. The assertions are unchanged; only the search
+    // budget grew, and the top<40000 invariant below is
+    // checked over more West starts than before.
     for (uint64_t seed = 1;
-         seed <= 800 && (westStarts < 6 || westDeep < 2); ++seed) {
+         seed <= 2000 && (westStarts < 6 || westDeep < 2); ++seed) {
         std::ostringstream log;
         EngineOptions opt;
         opt.log = &log;
@@ -4601,6 +4608,42 @@ static void testAllLastDealerTopStop() {
               sks.size() >= 3 && sks[1].value("oya", -1) == 1 &&
                   sks[2].value("oya", -1) == 1 &&
                   sks[2].value("honba", -1) == 1);
+    }
+    // (6) Dealer WIN at South 3 while top but BELOW 40000
+    // (seed 11): South 3 is the all-last only once the top
+    // score reaches 40000 (user ruling 2026-12-10,
+    // interpretation B); below that West entry is pending, so
+    // the dealer renchans. Kyoku 9 is S3 honba 1, dealer seat 2
+    // wins to 39300 top; the hanchan continues into S3 honba 2
+    // (13 kyoku total). Under interpretation A (S3 always
+    // all-last) it would have ended at 10 kyoku.
+    {
+        std::ostringstream log;
+        HeuristicPlayer h0, h1, h2;
+        std::array<Player*, 3> lu{&h0, &h1, &h2};
+        EngineOptions opt;
+        opt.log = &log;
+        opt.validate = true;
+        const HanchanResult res =
+            playHanchan(lu, 11ULL * 7919 + 13, opt);
+        chk("below-40000 fixture meets renchan condition",
+            res.kyoku.size() >= 10 && res.kyoku[9].dealerRepeat &&
+                res.kyoku[9].wins[2] > 0);
+        chk("dealer top below 40000 renchans at South 3",
+            res.kyoku.size() == 13);
+        chk("below-40000 final scores",
+            res.finalScores == std::array<int, 3>{51500, 18100, 35400});
+        chk("below-40000 case violation-free", res.violations == 0);
+        std::vector<json> sks;
+        for (const auto& e : parseLog(log.str()))
+            if (e.value("type", "") == "start_kyoku") sks.push_back(e);
+        chk("below-40000 repeat kyoku keeps dealer and honba",
+            sks.size() == 13 && sks[9].value("bakaze", "") == "S" &&
+                sks[9].value("kyoku", 0) == 3 &&
+                sks[10].value("oya", -1) == 2 &&
+                sks[10].value("honba", -1) == 2 &&
+                scoresOf(sks[10]) ==
+                    std::array<int, 3>{32500, 33200, 39300});
     }
 }
 
