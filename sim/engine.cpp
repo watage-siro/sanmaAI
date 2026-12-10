@@ -1137,7 +1137,34 @@ Game::Flow Game::runActorTurn(int actor, bool hasDrawn, PhysTile drawn,
                     resolveRon(winners, actor, north, Sit::None);
                     return {true, -1};
                 }
-                PhysTile nt = takeFromHand(actor, kNorth, false);
+                // Consume the drawn individual when the draw is
+                // the North being nukied: it was appended to the
+                // hand at the draw, and under riichi it is the
+                // ONLY North that may leave (legality above) --
+                // takeFromHand removes the FIRST North in hand
+                // order, i.e. a held one when both are present
+                // (Codex phase-4 verification, must-fix 5). Off
+                // riichi the same drawn-first consumption is the
+                // documented preference (rules-notes).
+                PhysTile nt;
+                if (drawn.type == kNorth) {
+                    auto& h = st[actor].hand;
+                    int idx = -1;
+                    for (int i = static_cast<int>(h.size()) - 1;
+                         i >= 0; --i)
+                        if (h[i].type == kNorth) {
+                            idx = i;
+                            break;
+                        }
+                    if (idx >= 0) {
+                        nt = h[idx];
+                        h.erase(h.begin() + idx);
+                    } else {
+                        nt = takeFromHand(actor, kNorth, false);
+                    }
+                } else {
+                    nt = takeFromHand(actor, kNorth, false);
+                }
                 st[actor].nukiTiles.push_back(nt);
                 st[actor].ponCalledType = -1; // nuki supersedes it too
                 ++callsMade;

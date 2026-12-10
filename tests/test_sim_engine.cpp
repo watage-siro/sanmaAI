@@ -2102,11 +2102,42 @@ public:
     bool ronOnNuki = false;           // ron-attempt nukied Norths
     int nukiAttemptsDrawnNorth = 0;   // post-riichi nuki proposals
     int nukiAttemptsOtherDraw = 0;    //   by drawn tile (group O)
+    bool nukiDrawnProbe = false;      // observe WHICH physical
+                                      // North a post-riichi nuki
+                                      // consumed (must-fix 5)
+    int probeHeldIdx = -1;            // hand index of the held
+                                      // North at proposal time
+    bool probePending = false;
+    bool probeChecked = false;
+    bool probeOk = true;
     const char* name() const override { return "flex"; }
     Action onDraw(const View& v) override {
         const Counts c = countsOf(v.hand);
         if (v.riichi[v.self]) {
             if (v.hasDrawn) {
+                if (nukiDrawnProbe && probePending) {
+                    if (v.drawnFromRinshan) {
+                        // Rinshan follow-up of our nuki: the
+                        // surviving North must be the held one,
+                        // still at its recorded hand index (the
+                        // drawn North was appended at the back;
+                        // removing the held one instead would
+                        // leave the drawn North near the back).
+                        int idx = -1;
+                        for (int i = 0; i < (int)v.hand.size(); ++i)
+                            if (v.hand[i].type == sanma::kNorth) {
+                                idx = i;
+                                break;
+                            }
+                        if (idx >= 0) {
+                            probeChecked = true;
+                            if (idx != probeHeldIdx) probeOk = false;
+                        }
+                        probePending = false;
+                    } else if (v.liveDraws == 1) {
+                        probePending = false; // kyoku ended first
+                    }
+                }
                 if (!v.drawnFromRinshan && nukiPostRiichi &&
                     c[sanma::kNorth] >= nukiPostRiichiMinNorth &&
                     v.drawable > 0) {
@@ -2114,6 +2145,23 @@ public:
                         ++nukiAttemptsDrawnNorth;
                     else
                         ++nukiAttemptsOtherDraw;
+                    if (nukiDrawnProbe &&
+                        v.drawn.type == sanma::kNorth &&
+                        c[sanma::kNorth] >= 2) {
+                        // Held North = first North in hand order
+                        // (the drawn one is at the back). The
+                        // case distinguishes the two removals
+                        // only when the held North is not
+                        // immediately in front of the drawn one.
+                        for (int i = 0; i < (int)v.hand.size(); ++i)
+                            if (v.hand[i].type == sanma::kNorth) {
+                                if (i < (int)v.hand.size() - 2) {
+                                    probeHeldIdx = i;
+                                    probePending = true;
+                                }
+                                break;
+                            }
+                    }
                     Action a;
                     a.type = ActType::Nuki;
                     return a;
@@ -2719,6 +2767,47 @@ static void testRiichiNukiDrawnOnly() {
           foundAccept);
     check("O riichi nuki of a held North on another draw rejected",
           foundReject);
+}
+
+// Must-fix 5 (Codex phase-4 verification): post-riichi nuki
+// EXECUTION must consume the drawn North individual. The
+// legality gate was already drawn-only, but execution removed
+// the first North in hand order -- a held one when the hand
+// held one and drew another. Tile counts are identical either
+// way (which is why the tests above pass regardless), so the
+// prober observes hand ORDER: it riichis holding a single
+// North, draws a second North, nukis, and on the rinshan
+// follow-up checks that the surviving North still sits at the
+// held North's recorded index.
+static void testRiichiNukiDrawnConsumed() {
+    bool foundChecked = false;
+    bool allOk = true;
+    for (uint64_t seed = 1; seed <= 6000 && !foundChecked; ++seed) {
+        FlexPlayer flex;
+        flex.protectNorth = true;
+        flex.riichiHoldSingleNorth = true;
+        flex.nukiPostRiichi = true;
+        flex.nukiPostRiichiMinNorth = 1;
+        flex.nukiDrawnProbe = true;
+        TsumogiriPlayer t1, t2;
+        const int rSeat = static_cast<int>(seed % 3);
+        std::array<Player*, 3> lu{};
+        int ti = 0;
+        for (int s = 0; s < 3; ++s)
+            lu[s] = (s == rSeat) ? static_cast<Player*>(&flex)
+                                 : static_cast<Player*>(ti++ == 0 ? &t1
+                                                                  : &t2);
+        std::ostringstream log;
+        EngineOptions opt;
+        opt.log = &log;
+        playHanchan(lu, seed * 104729 + 41, opt);
+        if (flex.probeChecked) {
+            foundChecked = true;
+            if (!flex.probeOk) allOk = false;
+        }
+    }
+    check("O riichi nuki consumes the drawn North individual",
+          foundChecked && allOk);
 }
 
 // K. Honba transitions (Fix C + GPT contrast pair): a plain
@@ -5627,6 +5716,7 @@ int main() {
         testNukiMenzenTsumo();
         testRiichiNukiWaitPreserved();
         testRiichiNukiDrawnOnly();
+        testRiichiNukiDrawnConsumed();
     }
     if (want("P")) testNukiPolicyGuard();
     if (want("Q")) {
