@@ -5,7 +5,11 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <memory>
 #include <new>
+#include <optional>
 #include <unordered_map>
 
 namespace sanma {
@@ -278,22 +282,42 @@ public:
         mask_ = size_ - 1;
         table_ = static_cast<Entry*>(std::calloc(size_, sizeof(Entry)));
         if (!table_) throw std::bad_alloc();
+        tags_ = static_cast<uint32_t*>(std::calloc(size_, sizeof(uint32_t)));
+        if (!tags_) {
+            std::free(table_);
+            throw std::bad_alloc();
+        }
     }
-    ~FlatEvCache() { std::free(table_); }
+    ~FlatEvCache() {
+        std::free(tags_);
+        std::free(table_);
+    }
     FlatEvCache(const FlatEvCache&) = delete;
     FlatEvCache& operator=(const FlatEvCache&) = delete;
+
+    void resetForReuse() {
+        inserts_ = evictions_ = used_ = probes_ = hits_ = 0;
+        if (generation_ == std::numeric_limits<uint32_t>::max()) {
+            std::memset(tags_, 0, size_ * sizeof(*tags_));
+            generation_ = 1;
+        } else {
+            ++generation_;
+        }
+    }
 
     bool find(HandKey key, HandKey riverKey, EvPair& out) {
         ++probes_;
         const size_t s = slotOf(key, riverKey);
-        if (table_[s].key == key && table_[s].riverKey == riverKey) {
+        if (tags_[s] == generation_ &&
+            table_[s].key == key && table_[s].riverKey == riverKey) {
             ++hits_;
             out = {table_[s].ev, table_[s].wp, table_[s].wpT,
                    table_[s].wpR};
             return true;
         }
         const size_t s2 = s ^ 1;
-        if (table_[s2].key == key && table_[s2].riverKey == riverKey) {
+        if (tags_[s2] == generation_ &&
+            table_[s2].key == key && table_[s2].riverKey == riverKey) {
             ++hits_;
             out = {table_[s2].ev, table_[s2].wp, table_[s2].wpT,
                    table_[s2].wpR};
@@ -305,22 +329,31 @@ public:
     void insert(HandKey key, HandKey riverKey, const EvPair& v) {
         ++inserts_;
         const size_t s = slotOf(key, riverKey);
-        Entry& a = table_[s];
-        Entry& b = table_[s ^ 1];
-        if (a.key == 0) { ++used_; store(a, key, riverKey, v); return; }
-        if (a.key == key && a.riverKey == riverKey) {
-            store(a, key, riverKey, v);
+        const size_t s2 = s ^ 1;
+        const Entry& a = table_[s];
+        const Entry& b = table_[s2];
+        if (tags_[s] != generation_) {
+            ++used_;
+            store(s, key, riverKey, v);
             return;
         }
-        if (b.key == 0) { ++used_; store(b, key, riverKey, v); return; }
+        if (a.key == key && a.riverKey == riverKey) {
+            store(s, key, riverKey, v);
+            return;
+        }
+        if (tags_[s2] != generation_) {
+            ++used_;
+            store(s2, key, riverKey, v);
+            return;
+        }
         if (b.key == key && b.riverKey == riverKey) {
-            store(b, key, riverKey, v);
+            store(s2, key, riverKey, v);
             return;
         }
         // Both occupied by other states: evict the shallower one
         // (smaller turns = low 5 bits of the key).
         ++evictions_;
-        Entry& victim = (turnsOf(a.key) <= turnsOf(b.key)) ? a : b;
+        const size_t victim = (turnsOf(a.key) <= turnsOf(b.key)) ? s : s2;
         store(victim, key, riverKey, v);
     }
 
@@ -348,17 +381,20 @@ private:
                            (hash128(riverKey) * 0x9e3779b97f4a7c15ULL);
         return static_cast<size_t>(h) & mask_ & ~size_t(1);
     }
-    static void store(Entry& e, HandKey key, HandKey riverKey,
-                      const EvPair& v) {
+    void store(size_t slot, HandKey key, HandKey riverKey, const EvPair& v) {
+        Entry& e = table_[slot];
         e.key = key;
         e.riverKey = riverKey;
         e.ev = v.ev;
         e.wp = v.wp;
         e.wpT = v.wpT;
         e.wpR = v.wpR;
+        tags_[slot] = generation_;
     }
 
     Entry* table_ = nullptr;
+    uint32_t* tags_ = nullptr;
+    uint32_t generation_ = 1;
     size_t size_ = 0;
     size_t mask_ = 0;
     size_t inserts_ = 0;
@@ -501,12 +537,15 @@ int tierTurns(int rootShanten, int turns, const EvParams& params) {
 class Evaluator {
 public:
     Evaluator(const Counts& visible, const EvContext& ctx,
-              const EvParams& params)
+              const EvParams& params, FlatEvCache* sharedMemo = nullptr)
         : visible_(visible), ctx_(ctx), params_(params),
           junme_(ctx.junme),
           turnDependent_(params.gammaLate != params.gamma ||
                          params.gammaPressureLate != params.gammaPressure),
-          memo_(params.cachePow2) {
+          ownedMemo_(sharedMemo ? nullptr
+                                : std::make_unique<FlatEvCache>(params.cachePow2)),
+          memo_(sharedMemo ? *sharedMemo : *ownedMemo_) {
+        if (sharedMemo) memo_.resetForReuse();
         dealer_ = (ctx.seatWind == 27);
     }
 
@@ -1296,7 +1335,8 @@ private:
     int rootTurns_ = 0; // horizon of the current valueRoot() call
     int junme_ = 0;     // ctx.junme, cached
     bool turnDependent_ = false; // gamma varies with absolute turn
-    FlatEvCache memo_;
+    std::unique_ptr<FlatEvCache> ownedMemo_;
+    FlatEvCache& memo_;
     std::unordered_map<HandKey, double, KeyHash> winCache_;
     std::unordered_map<HandKey, double, KeyHash> winRonCache_;
     std::unordered_map<HandRiverKey, AggParts, HandRiverKeyHash>
@@ -1452,6 +1492,7 @@ std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,
     std::vector<DiscardEv> out;
     EvStats accStats;
     bool haveStats = false;
+    std::optional<FlatEvCache> workspace;
     for (int d = 0; d < kTileTypes; ++d) {
         if (hand[d] == 0) continue;
         Counts h13 = hand;
@@ -1467,12 +1508,15 @@ std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,
         // evaluateHand. The Evaluator's caches are keyed by hand
         // only (sound because visible/ctx are fixed for an
         // Evaluator's lifetime), so each candidate needs its own
-        // Evaluator built from the reflected inputs.
+        // Evaluator built from the reflected inputs. DP storage is
+        // reused but cleared by generation for each candidate. All
+        // other Evaluator caches remain per-candidate.
         Counts visAfter = visible;
         visAfter[d]++;
         EvContext ctxAfter = ctx;
         ctxAfter.ownDiscards[d]++;
-        Evaluator evD(visAfter, ctxAfter, params);
+        if (!workspace) workspace.emplace(params.cachePow2);
+        Evaluator evD(visAfter, ctxAfter, params, &*workspace);
         const int effT = tierTurns(sh13[d], baseTurns, params);
         EvPair r = evD.valueRoot(h13, effT);
         if (effTurns) (*effTurns)[d] = effT;
