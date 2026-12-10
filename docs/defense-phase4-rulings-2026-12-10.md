@@ -484,3 +484,31 @@ illegal riichi never selected, shanten-back effective-T,
 OFF byte-parity) as pre-implementation tests. No Phase 3
 quantity is refitted, rescaled, or re-gated anywhere in
 this addendum.
+
+## 9. Implementation-record clarification: OFF parity scope and the nuki exception (2026-12-10, delta re-verification)
+
+Recorded during the Codex delta re-verification of the
+phase-4 must-fix closure, to keep the documents and the
+implementation in agreement:
+
+- **OFF parity is defined over byte streams.** The §11
+  four-part gate compares (a) the evcorpus output, (b) the
+  fixed-seed simulator action logs, and (c) the bot's raw
+  reply stream, byte for byte against the pre-phase-4
+  baseline, plus the unit/fuzz suites. It does not extend
+  to the internal ordering of state handed to simulator
+  callbacks.
+- **Explicit exception — nuki consumption order.** The
+  2026-12-10 nuki ruling (drawn-North only after riichi;
+  the drawn individual is the one consumed) and must-fix 5
+  of the first Codex verification changed nuki EXECUTION
+  to remove the drawn North individual instead of the
+  first North in hand order. With a held North plus a drawn
+  North, the hand array exposed to simulator players
+  through `View.hand` therefore keeps the held North at
+  its original index where the pre-ruling engine removed
+  it — **including with defense OFF**. Tile counts are
+  identical either way, and both OFF byte streams above
+  are unchanged on the gated workloads. This ruling-driven
+  change is an intended exception to any broader reading
+  of OFF parity, not a parity violation.
