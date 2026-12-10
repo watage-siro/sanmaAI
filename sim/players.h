@@ -40,6 +40,10 @@ struct EvProfile {
     // stream when set; counters accumulate regardless.
     bool defenseTrace = false;
     std::ostream* defenseTraceOut = nullptr;
+    // Validation mode for the shared selector (addendum 6.3):
+    // the impossible loss-increase case aborts instead of only
+    // setting a flag. Wired from sim_run --validate.
+    bool defenseValidate = false;
 };
 
 EvProfile evLiveProfile(); // shipped bot v1 defaults

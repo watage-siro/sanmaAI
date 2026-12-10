@@ -3,8 +3,16 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 
 namespace sanma {
+
+namespace {
+bool g_defenseValidation = false;
+} // namespace
+
+void defenseSetValidationMode(bool on) { g_defenseValidation = on; }
+bool defenseValidationMode() { return g_defenseValidation; }
 
 namespace {
 
@@ -368,9 +376,18 @@ SelectionResult selectDiscard(const SelectorInput& in) {
         res.label = DefenseLabel::OtherChange;
     } else {
         // Impossible on the normal path (6.3): the V-argmax
-        // cannot have both A <= A(ref) and L > L(ref).
+        // cannot have both A <= A(ref) and L > L(ref). The
+        // addendum requires this to be asserted in validation
+        // mode; outside it, the flag + counter carry the signal.
         res.invariantViolated = true;
         res.label = DefenseLabel::OtherChange;
+        if (defenseValidationMode()) {
+            std::fprintf(stderr,
+                         "defense selector invariant violated: "
+                         "L(selected) > L(reference) on the normal "
+                         "path (addendum 6.3)\n");
+            std::abort();
+        }
     }
 
     // Tie diagnostics: how many eligible candidates share the
@@ -460,16 +477,29 @@ RiichiScanResult scanRiichi(std::vector<RiichiCandidateEval> cands,
     RiichiScanResult res;
     res.cands = std::move(cands);
     for (auto& c : res.cands) {
-        const bool bad = !c.evalOk || !std::isfinite(c.A_reach) ||
-                         !std::isfinite(c.q) || c.q < 0.0 || c.q > 1.0 ||
-                         !std::isfinite(c.A_dama) ||
-                         !std::isfinite(c.L) || c.L < 0.0 ||
-                         !std::isfinite(c.pAny) || c.pAny < 0.0 ||
-                         c.pAny > 1.0;
-        if (bad) {
-            // Per-candidate failure (addendum 6.4): exclude this
-            // candidate only; the decision proceeds.
+        // Per-candidate failure (addendum 6.4): exclude this
+        // candidate only; the decision proceeds. The reason is
+        // recorded either way (must-fix 4): the caller's when it
+        // marked the failure, otherwise the first invalid value
+        // found here.
+        std::string badWhy;
+        if (!c.evalOk)
+            badWhy = c.failReason.empty() ? "evaluation failed (caller)"
+                                          : c.failReason;
+        else if (!std::isfinite(c.A_reach))
+            badWhy = "A_reach non-finite";
+        else if (!std::isfinite(c.q) || c.q < 0.0 || c.q > 1.0)
+            badWhy = "q out of range";
+        else if (!std::isfinite(c.A_dama))
+            badWhy = "A_dama non-finite";
+        else if (!std::isfinite(c.L) || c.L < 0.0)
+            badWhy = "L invalid";
+        else if (!std::isfinite(c.pAny) || c.pAny < 0.0 ||
+                 c.pAny > 1.0)
+            badWhy = "pAny out of range";
+        if (!badWhy.empty()) {
             c.evalOk = false;
+            c.failReason = badWhy;
             ++res.evalFailures;
             continue;
         }
@@ -604,7 +634,10 @@ std::string selectionTraceJson(const DefenseTraceContext& tc,
     s += ",\"raw_attack_best\":" + std::to_string(sel.rawAttackBestTile);
     s += ",\"selected\":" + std::to_string(sel.selectedTile);
     s += ",\"label\":\"";
-    s += defenseLabelName(sel.label);
+    // A whole-decision fallback has no classification (must-fix
+    // 4): the default PUSH/UNCHANGED label would claim a normal
+    // selection that never ran.
+    s += sel.fallback ? "FALLBACK" : defenseLabelName(sel.label);
     s += "\"";
     s += ",\"changed_vs_a0\":";
     s += sel.changedVsA0 ? "true" : "false";
@@ -693,23 +726,40 @@ std::string selectionTraceJson(const DefenseTraceContext& tc,
         for (const auto& c : riichi->cands) {
             if (!firstR) s += ",";
             firstR = false;
+            // A failed candidate's computed fields are
+            // UNAVAILABLE (must-fix 4): null, never the default
+            // zeroes the struct was initialized with. A_reach /
+            // q print through fmtD -- callers leave them NaN on
+            // failure, which fmtD renders as null.
+            auto num = [&c](double v) {
+                return c.evalOk ? fmtD(v) : std::string("null");
+            };
             s += "{\"tile\":" + std::to_string(c.tile);
             s += ",\"A_reach\":" + fmtD(c.A_reach);
             s += ",\"q\":" + fmtD(c.q);
             s += ",\"A_dama\":" + fmtD(c.A_dama);
             s += ",\"L\":" + fmtD(c.L);
             s += ",\"p_any\":" + fmtD(c.pAny);
-            s += ",\"D\":" + fmtD(c.D);
-            s += ",\"V_reach\":" + fmtD(c.Vreach);
-            s += ",\"V_dama\":" + fmtD(c.Vdama);
-            s += ",\"V1_reach\":" + fmtD(c.V1reach);
-            s += ",\"V1_dama\":" + fmtD(c.V1dama);
+            s += ",\"D\":" + num(c.D);
+            s += ",\"V_reach\":" + num(c.Vreach);
+            s += ",\"V_dama\":" + num(c.Vdama);
+            s += ",\"V1_reach\":" + num(c.V1reach);
+            s += ",\"V1_dama\":" + num(c.V1dama);
             s += ",\"qualified\":";
             s += c.qualified ? "true" : "false";
             s += ",\"qualified_shadow\":";
             s += c.qualifiedShadow ? "true" : "false";
             s += ",\"eval_ok\":";
             s += c.evalOk ? "true" : "false";
+            s += ",\"fail_reason\":";
+            if (!c.evalOk && !c.failReason.empty()) {
+                s += "\"";
+                for (char ch : c.failReason)
+                    if (ch != '"' && ch != '\\') s += ch;
+                s += "\"";
+            } else {
+                s += "null";
+            }
             s += "}";
         }
         s += "]}";

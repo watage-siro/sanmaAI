@@ -771,6 +771,26 @@ static void testSelector() {
                       std::string::npos);
     }
 
+    // Must-fix 4: validation mode is a real switch (the abort
+    // itself is unreachable by construction -- that is the point
+    // of the invariant); a normal selection under it proceeds
+    // untouched.
+    {
+        SelectorInput in;
+        in.loss = ctx;
+        in.cands = {cand(tDanger, rd.L + 5000.0, 0.30, 0),
+                    cand(tSafe, 0.0, 0.10, 1)};
+        in.a0Tile = tDanger;
+        defenseSetValidationMode(true);
+        check("validation mode: switch on", defenseValidationMode());
+        const SelectionResult r = selectDiscard(in);
+        check("validation mode: normal selection unaffected",
+              !r.fallback && !r.invariantViolated &&
+                  r.selectedTile == tDanger);
+        defenseSetValidationMode(false);
+        check("validation mode: switch off", !defenseValidationMode());
+    }
+
     // PUSH / UNCHANGED: the attack pick's margin dwarfs its loss.
     {
         SelectorInput in;
@@ -1130,7 +1150,61 @@ static void testRiichiScan() {
         check("riichi: counters",
               ctr.riichiScans == 1 && ctr.riichiDeclares == 1 &&
                   ctr.riichiCandidateEvalFailures == 1);
+        check("riichi: failure reason recorded (scan-side)",
+              r.cands[0].failReason == "A_reach non-finite");
     }
+    // Must-fix 4: a caller-marked failure keeps its reason, and
+    // the trace marks the candidate's computed fields
+    // unavailable (null) instead of printing default zeroes.
+    {
+        RiichiCandidateEval bad =
+            rc(t, 5000.0, 0.9, 4000.0, 0.0, 0.0, 0);
+        bad.evalOk = false;
+        bad.failReason = "evaluateHand threw";
+        bad.A_reach = std::numeric_limits<double>::quiet_NaN();
+        bad.q = std::numeric_limits<double>::quiet_NaN();
+        auto r = scanRiichi({bad}, 0.0, 0.0, tileIndex("9s"),
+                            tileIndex("9s"));
+        check("riichi: caller failure reason preserved",
+              r.evalFailures == 1 &&
+                  r.cands[0].failReason == "evaluateHand threw");
+        SelectionResult sel;
+        DefenseTraceContext tc;
+        tc.source = "test";
+        tc.seat = 0;
+        tc.dealer = 1;
+        const std::string line = selectionTraceJson(tc, sel, &r);
+        check("riichi trace: failure marked unavailable, not zero",
+              line.find("\"eval_ok\":false") != std::string::npos &&
+                  line.find("\"fail_reason\":\"evaluateHand threw\"") !=
+                      std::string::npos &&
+                  line.find("\"A_reach\":null") != std::string::npos &&
+                  line.find("\"V_reach\":null") != std::string::npos &&
+                  line.find("\"D\":null") != std::string::npos);
+    }
+    // Must-fix 4: a whole-decision fallback traces the FALLBACK
+    // label (not the default PUSH/UNCHANGED) and, when the
+    // caller supplies it, the actual legacy action mode.
+    {
+        SelectionResult fb;
+        fb.fallback = true;
+        fb.fallbackReason = "test invalid input";
+        DefenseTraceContext tc;
+        tc.source = "test";
+        tc.seat = 0;
+        tc.dealer = 1;
+        const std::string plain = selectionTraceJson(tc, fb, nullptr);
+        check("trace: fallback label, no action yet",
+              plain.find("\"label\":\"FALLBACK\"") != std::string::npos &&
+                  plain.find("\"fallback_action\":null") !=
+                      std::string::npos);
+        const std::string withAction =
+            selectionTraceJson(tc, fb, nullptr, "reach");
+        check("trace: fallback action mode recorded",
+              withAction.find("\"fallback_action\":\"reach\"") !=
+                  std::string::npos);
+    }
+
     // The shadow re-runs same-tile qualification (addendum
     // section 5, correction 2): production qualifies and
     // declares; under V1 the same tile no longer qualifies.

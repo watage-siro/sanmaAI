@@ -243,6 +243,12 @@ struct RiichiCandidateEval {
     double pAny = 0.0;
     int safeCount = 0;
     bool evalOk = true;
+    // Why the evaluation failed (must-fix 4): set by the caller
+    // when it marks evalOk == false, or by scanRiichi when its
+    // own validation rejects the values. Recorded in the trace;
+    // an excluded candidate's computed fields are unavailable
+    // (null in the trace), never default zeroes.
+    std::string failReason;
     // Filled by scanRiichi():
     double D = 0.0;       // (1 - pAny) * 1000 * (1 - q)
     double Vreach = 0.0;  // A_reach - L - D
@@ -279,6 +285,14 @@ struct RiichiScanResult {
 RiichiScanResult scanRiichi(std::vector<RiichiCandidateEval> cands,
                             double bestDamaV, double bestDamaV1,
                             int prodDamaTile, int shadowDamaTile);
+
+// Validation mode (addendum 6.3): the L(selected) >
+// L(reference) case is impossible on the normal path and is
+// ASSERTED in validation mode -- it aborts the process instead
+// of only setting SelectionResult::invariantViolated. The sim
+// wires this to --validate; default off everywhere else.
+void defenseSetValidationMode(bool on);
+bool defenseValidationMode();
 
 // ----------------------------------------------------------------
 // Counters and trace (addendum section 6 / contract U6)

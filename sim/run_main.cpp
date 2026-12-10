@@ -127,6 +127,8 @@ int main(int argc, char** argv) {
     std::ofstream traceFile;
     EvProfile liveProfile = evLiveProfile();
     EvProfile simProfile = evSimProfile();
+    liveProfile.defenseValidate = validate;
+    simProfile.defenseValidate = validate;
     if (evDefense) {
         liveProfile.defense = true;
         simProfile.defense = true;

@@ -448,6 +448,12 @@ struct Bot {
                     rce.L = sel.cands[i].risk.L;
                     rce.pAny = sel.cands[i].risk.pAny;
                     rce.safeCount = sel.cands[i].safeCount;
+                    // Unavailable until the evaluation succeeds
+                    // (must-fix 4): a failed candidate traces
+                    // nulls + a reason, never default zeroes.
+                    rce.A_reach =
+                        std::numeric_limits<double>::quiet_NaN();
+                    rce.q = std::numeric_limits<double>::quiet_NaN();
                     Counts visAfter = visible;
                     visAfter[evals[i].tile]++;
                     EvContext rctx = ectx;
@@ -457,16 +463,20 @@ struct Bot {
                         const EvResult ri =
                             evaluateHand(after, visAfter, rctx, params,
                                          effTurns[evals[i].tile]);
-                        if (!std::isfinite(ri.ev) ||
-                            !std::isfinite(ri.winProb) || ri.winProb < 0.0 ||
-                            ri.winProb > 1.0)
+                        if (!std::isfinite(ri.ev)) {
                             rce.evalOk = false;
-                        else {
+                            rce.failReason = "riichi ev non-finite";
+                        } else if (!std::isfinite(ri.winProb) ||
+                                   ri.winProb < 0.0 || ri.winProb > 1.0) {
+                            rce.evalOk = false;
+                            rce.failReason = "riichi winProb invalid";
+                        } else {
                             rce.A_reach = ri.ev;
                             rce.q = ri.winProb;
                         }
                     } catch (const std::exception&) {
                         rce.evalOk = false; // this candidate only (6.4)
+                        rce.failReason = "evaluateHand threw";
                     }
                     rc.push_back(rce);
                 }
