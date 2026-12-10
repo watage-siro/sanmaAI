@@ -46,6 +46,10 @@ on:
         description: "Run sim_run with --validate"
         type: boolean
         default: true
+      defense:
+        description: "Run the EV seat with defense ON (--ev-defense + trace)"
+        type: boolean
+        default: false
 
 jobs:
   setup:
@@ -74,6 +78,7 @@ jobs:
       - name: Run chunk ${{ matrix.chunk }}
         env:
           VALIDATE: ${{ inputs.validate && '1' || '0' }}
+          DEFENSE: ${{ inputs.defense && '1' || '0' }}
           TOTAL_SETS: ${{ inputs.total_sets }}
           CHUNKS: ${{ inputs.chunks }}
         run: >-
@@ -90,3 +95,10 @@ jobs:
           name: measure-${{ inputs.base_seed }}-chunk${{ matrix.chunk }}
           path: artifacts/measure-${{ inputs.base_seed }}-chunk${{ matrix.chunk }}.*
           if-no-files-found: error
+
+      - name: Upload defense trace (defense runs only)
+        uses: actions/upload-artifact@v5
+        with:
+          name: measure-${{ inputs.base_seed }}-chunk${{ matrix.chunk }}
+          path: artifacts/measure-${{ inputs.base_seed }}-chunk${{ matrix.chunk }}.trace.jsonl
+          if-no-files-found: warn

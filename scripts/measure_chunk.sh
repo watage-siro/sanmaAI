@@ -23,9 +23,14 @@
 # Outputs in <out_dir> (same names locally and as CI artifacts):
 #   measure-<base_seed>-chunk<idx>.log    header + sim_run stdout/stderr
 #   measure-<base_seed>-chunk<idx>.jsonl  sim_run --log (mjai JSONL)
+#   measure-<base_seed>-chunk<idx>.trace.jsonl  defense decision trace
+#                                         (only when DEFENSE is on)
 #
 # Optional env:
 #   VALIDATE=1|0   pass --validate to sim_run (default 1)
+#   DEFENSE=1|0    pass --ev-defense + --defense-trace to sim_run
+#                  (default 0; unset/0 keeps the exact pre-defense
+#                  command line, so OFF measurements are unchanged)
 #   TOTAL_SETS=N   if set (and CHUNKS set), the last chunk runs only the
 #                  remaining sets, e.g. TOTAL_SETS=167 with 6 chunks x 28
 #                  games makes the last chunk 27 games (the local baseline).
@@ -71,6 +76,10 @@ JSONL="$OUT_DIR/${NAME}.jsonl"
 ARGS="--games $GAMES --ev-seat-profile $PROFILE --seed $CHUNK_SEED --crn --log $JSONL"
 if [ "${VALIDATE:-1}" = "1" ] || [ "${VALIDATE:-1}" = "true" ]; then
   ARGS="$ARGS --validate"
+fi
+if [ "${DEFENSE:-0}" = "1" ] || [ "${DEFENSE:-0}" = "true" ]; then
+  TRACE="$OUT_DIR/${NAME}.trace.jsonl"
+  ARGS="$ARGS --ev-defense --defense-trace $TRACE"
 fi
 
 # shellcheck disable=SC2086
