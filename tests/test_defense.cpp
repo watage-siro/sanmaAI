@@ -944,6 +944,38 @@ static void testSelector() {
         const SelectionResult r = selectDiscard(in);
         check("selector fallback: invalid risk is global", r.fallback);
     }
+    {
+        // Must-fix 1 (Codex phase-4 verification): a negative
+        // opponent draw count reaches tenpaiProb unchecked
+        // unless the shared validator rejects it.
+        PublicInfo infoNeg = info;
+        infoNeg.seats[1].draws = -1;
+        SelectorInput in;
+        in.loss = lossCtx(infoNeg, pub, own);
+        in.cands = {cand(tDanger, 100.0, 0.3, 0)};
+        in.a0Tile = tDanger;
+        const SelectionResult r = selectDiscard(in);
+        check("selector fallback: negative opponent draws", r.fallback);
+        check("selector fallback: negative draws risk invalid",
+              !evaluateDiscardRisk(in.loss, tDanger).valid);
+    }
+    {
+        // Must-fix 1: the four-copy limit is checked for every
+        // type, not just the priced candidate -- dangerFeatures
+        // reads the neighbours' unseen counts (kabe spans
+        // t-2..t+2). Here the candidate 5p is itself consistent
+        // but its neighbour 3p is over-counted (4 public + 1 in
+        // hand).
+        Counts pubNb{};
+        pubNb.fill(0);
+        pubNb[tileIndex("3p")] = 4;
+        SelectorInput in;
+        in.loss = lossCtx(info, pubNb, own);
+        in.cands = {cand(tDanger, 100.0, 0.3, 0)};
+        in.a0Tile = tDanger;
+        const SelectionResult r = selectDiscard(in);
+        check("selector fallback: neighbour over-count", r.fallback);
+    }
 
     // Kokushi screen as eligibility (filter-then-rank): fixture
     // A of the C1 screen tests -- discarding 2p leaves a

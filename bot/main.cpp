@@ -115,6 +115,14 @@ struct Bot {
     // defense path (expectedRonPayment adds 200 x honba
     // itself; never add it at a call site).
     int honba = 0;
+    // Whether the current kyoku's start_kyoku actually carried
+    // a valid honba (phase 4 verify, must-fix 1): the baseline
+    // bot ignored the field entirely, so a missing / malformed
+    // value must never change OFF behavior (and a JSON null
+    // must never abort the bot). With defense ON, an invalid
+    // honba is a missing supply field: the decision falls back
+    // to A0 (addendum 6.4).
+    bool honbaValid = false;
     int bakaze = 27, jikaze = 27;      // tile indices of round/seat wind
     std::vector<int> scores;           // scores at kyoku start
     std::vector<int> doraIndicators;   // tile indices, grows on kan dora
@@ -392,7 +400,10 @@ struct Bot {
             lctx.pub = visible;
             lctx.ownHand = c;
             lctx.remainingDraws = wallLeft;
-            lctx.honba = honba;
+            // Invalid honba supply -> -1 sentinel: the shared
+            // validator rejects it and the whole decision falls
+            // back to the recorded A0 pick (addendum 6.4).
+            lctx.honba = honbaValid ? honba : -1;
             lctx.doraBand =
                 publicDoraBand(visible, doraIndicators, totalNuki);
             SelectorInput sin;
@@ -758,7 +769,21 @@ struct Bot {
             riichi = riichiDeclared = pendingReach = false;
             kita = 0;
             oya = ev.value("oya", -1);
-            honba = ev.value("honba", 0);
+            // Defensive honba read (must-fix 1): json::value
+            // would throw on a null field and abort the bot
+            // before it could respond, where the baseline
+            // ignored the field. Parse only a present,
+            // non-negative integer; anything else leaves the
+            // supply invalid (tracked, not fatal).
+            honba = 0;
+            honbaValid = false;
+            if (ev.contains("honba") && ev["honba"].is_number_integer()) {
+                const long long h = ev["honba"].get<long long>();
+                if (h >= 0 && h <= 1000000) {
+                    honba = static_cast<int>(h);
+                    honbaValid = true;
+                }
+            }
             bakaze = tileIndex(ev.value("bakaze", "E"));
             jikaze = (id >= 0 && oya >= 0) ? 27 + ((id - oya + 3) % 3) : 27;
             scores.clear();

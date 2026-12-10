@@ -35,7 +35,7 @@ bool lossContextOk(const LossContext& ctx, std::string& why) {
         return false;
     }
     if (ctx.honba < 0) {
-        why = "honba negative";
+        why = "honba invalid (negative or missing supply)";
         return false;
     }
     if (ctx.doraBand < 0 || ctx.doraBand > 2) {
@@ -50,6 +50,33 @@ bool lossContextOk(const LossContext& ctx, std::string& why) {
         why = "negative hand count";
         return false;
     }
+    // Per-seat supply the model itself reads: tenpaiProb
+    // consumes each opponent's draws (oppDraws / 19) and meld
+    // counts, and dangerFeatures reads the discard histories --
+    // a negative value in any of them would flow into the model
+    // unchecked (Codex phase-4 verification, must-fix 1).
+    for (int q = 0; q < 3; ++q) {
+        const SeatPublicInfo& s = ctx.info->seats[q];
+        if (s.draws < 0 || s.dahaiCount < 0 || s.meldCount < 0 ||
+            s.openMeldCount < 0 || s.nukiCount < 0) {
+            why = "negative seat counter";
+            return false;
+        }
+        if (!countsNonNegative(s.discardCounts)) {
+            why = "negative discard count";
+            return false;
+        }
+    }
+    // The four-copy limit must hold for EVERY type, not just
+    // the candidate being priced: dangerFeatures reads unseen
+    // counts of the candidate's neighbours (the kabe shapes
+    // span t-2..t+2), so an over-counted neighbour distorts the
+    // model exactly as an over-counted candidate does.
+    for (int t = 0; t < kTileTypes; ++t)
+        if (ctx.pub[t] + ctx.ownHand[t] > 4) {
+            why = "public + hand count exceeds four copies";
+            return false;
+        }
     return true;
 }
 

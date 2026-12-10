@@ -170,12 +170,31 @@ int main() {
         kyoku1.push_back(sk1);
         processBatch(bot, kyoku1);
         check("bot-batch: honba read from start_kyoku", bot.honba == 3);
+        check("bot-batch: honba supply valid", bot.honbaValid);
         json kyoku2 = json::array();
         json sk2 = makeStream()[1];
         sk2["honba"] = 1;
         kyoku2.push_back(sk2);
         processBatch(bot, kyoku2);
         check("bot-batch: honba reset per kyoku", bot.honba == 1);
+        // Must-fix 1 (Codex phase-4 verification): a null honba
+        // must not abort the bot (the baseline ignored the
+        // field), and a missing honba is an invalid supply --
+        // both are tracked, never fatal.
+        json kyoku3 = json::array();
+        json sk3 = makeStream()[1];
+        sk3["honba"] = nullptr;
+        kyoku3.push_back(sk3);
+        processBatch(bot, kyoku3);
+        check("bot-batch: null honba tolerated, supply invalid",
+              !bot.honbaValid && bot.honba == 0);
+        json kyoku4 = json::array();
+        json sk4 = makeStream()[1];
+        sk4.erase("honba");
+        kyoku4.push_back(sk4);
+        processBatch(bot, kyoku4);
+        check("bot-batch: missing honba is an invalid supply",
+              !bot.honbaValid);
     }
 
     // Split configurations: batch sizes; every boundary snapshot
