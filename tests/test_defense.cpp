@@ -1151,6 +1151,29 @@ static void testTieChain() {
               defenseChainBefore(more, fewer, false) &&
                   !defenseChainBefore(fewer, more, false));
     }
+    // Addendum section 3, fixture (i), pinned at L = 0 exactly
+    // (delta re-verification of must-fix 6): with no loss on
+    // either side, an exact V tie is STILL decided by pAny,
+    // then by the safe count -- the chain keys act at L = 0,
+    // which is why ON is not required to reproduce A0 there.
+    {
+        const SelectorCandidate lo =
+            chainCand(tA, 1000.0, 0.0, 0.10, 0, 0.10, 0);
+        const SelectorCandidate hi =
+            chainCand(tB, 1000.0, 0.0, 0.25, 9, 0.90, 1);
+        check("tie chain at L=0: pAny decides after an exact V tie",
+              defenseChainBefore(lo, hi, false) &&
+                  !defenseChainBefore(hi, lo, false));
+    }
+    {
+        const SelectorCandidate more =
+            chainCand(tA, 1000.0, 0.0, 0.10, 4, 0.10, 0);
+        const SelectorCandidate fewer =
+            chainCand(tB, 1000.0, 0.0, 0.10, 1, 0.90, 1);
+        check("tie chain at L=0: safe count decides after V/pAny tie",
+              defenseChainBefore(more, fewer, false) &&
+                  !defenseChainBefore(fewer, more, false));
+    }
     // The shadow chain keys on V1, not V.
     {
         SelectorCandidate a = chainCand(tA, 0.0, 0.0, 0.0, 0, 0.0, 0);
@@ -1246,6 +1269,33 @@ static void testRiichiScan() {
         auto r = scanRiichi({a, b}, 5000.0, 5000.0, tileIndex("1m"),
                             tileIndex("1m"));
         check("riichi tie: safe count breaks the tie",
+              r.declare && r.tile == t2);
+    }
+    // Addendum section 3, fixture (i), at L = 0 (delta
+    // re-verification of must-fix 6): the same two decisive
+    // keys with no loss on either candidate -- q = 1 makes
+    // D = 0, so V_reach ties exactly at L = 0 and the chain
+    // keys below V decide.
+    {
+        const int t2 = tileIndex("9s");
+        auto r = scanRiichi({rc(t, 6000.0, 1.0, 4000.0, 0.0, 0.30, 0),
+                             rc(t2, 6000.0, 1.0, 4000.0, 0.0, 0.10, 1)},
+                            5000.0, 5000.0, tileIndex("1m"),
+                            tileIndex("1m"));
+        check("riichi tie at L=0: pAny breaks the V tie",
+              r.declare && r.tile == t2);
+    }
+    {
+        const int t2 = tileIndex("9s");
+        RiichiCandidateEval a =
+            rc(t, 6000.0, 1.0, 4000.0, 0.0, 0.10, 0);
+        RiichiCandidateEval b =
+            rc(t2, 6000.0, 1.0, 4000.0, 0.0, 0.10, 1);
+        a.safeCount = 1;
+        b.safeCount = 5;
+        auto r = scanRiichi({a, b}, 5000.0, 5000.0, tileIndex("1m"),
+                            tileIndex("1m"));
+        check("riichi tie at L=0: safe count breaks the tie",
               r.declare && r.tile == t2);
     }
     // Ties go to dama at both stages (strict wins only).
