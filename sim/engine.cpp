@@ -98,6 +98,16 @@ struct Game {
     int pendingKanDora = 0; // kan indicators waiting for the next discard
     // (Majsoul flips the new dora indicator after the kan player's
     // next discard for ALL kan types; there is no immediate flip.)
+    // A riichi declaration whose discard is still inside its ron
+    // window (GPT audit P1-01, 2026-12-10): in Majsoul the riichi
+    // is established only once the declaration discard passes
+    // un-ronned, so the deposit, the riichi flag and the
+    // reach_accepted event are all deferred to handleResponses.
+    // If the discard is ronned the riichi never stands and no
+    // deposit is taken. Set at the declaration, always resolved
+    // (accepted or dropped) inside the same handleResponses call.
+    int pendingRiichiSeat = -1;
+    bool pendingDblRiichi = false;
     std::array<int, 3> kyokuStartScores{};
     KyokuOutcome out;
 
@@ -1024,8 +1034,35 @@ Game::Flow Game::handleResponses(int discarder, PhysTile disc,
         }
     }
     if (!winners.empty()) {
+        // A ron on a riichi declaration discard voids the riichi
+        // (Majsoul, GPT audit P1-01): it was never established, so
+        // no deposit was taken and no reach_accepted is logged.
+        // The pending declaration is simply dropped; resolveRon
+        // settles against the pool as it stood before the
+        // declaration.
+        pendingRiichiSeat = -1;
         resolveRon(winners, discarder, disc, sit);
         return {true, -1};
+    }
+    // The discard passed its ron window. If it was a riichi
+    // declaration, the riichi is accepted NOW: the deposit is
+    // taken, the stick joins the pool, and reach_accepted is
+    // logged -- before any call resolution below, so its order
+    // against pon / daiminkan events is unchanged. (One order
+    // change vs the pre-P1-01 stream: owed kan-dora flips, paid
+    // in runActorTurn before this call, now precede
+    // reach_accepted; both events are transparent to consumers.)
+    if (riichiDecl) {
+        if (opt.validate && pendingRiichiSeat != discarder)
+            violate("riichi declaration without a pending seat");
+        scores[discarder] -= 1000;
+        ++pool;
+        st[discarder].riichi = true;
+        st[discarder].dblRiichi = pendingDblRiichi;
+        st[discarder].ippatsuOpen = true;
+        pendingRiichiSeat = -1;
+        logEvent({{"type", "reach_accepted"}, {"actor", discarder}});
+        checkInvariants("reach_accepted");
     }
     // Defense D1 phase 1, public pass record (Codex audit B1):
     // this dahai resolved with no ron, so every other seat whose
@@ -1035,10 +1072,11 @@ Game::Flow Game::handleResponses(int discarder, PhysTile disc,
     // seats (even when the tile could never have been ronned),
     // outside notePassFuriten's legalRon condition below, which
     // tracks the private furiten consequence instead. Event-order
-    // note (Codex D): a seat's riichi flag here is set at its
-    // declaration and reach_accepted was logged before this
-    // resolution, so for q != discarder st[q].riichi is exactly
-    // "accepted before this window opened".
+    // note: for q != discarder, st[q].riichi is set only at that
+    // seat's acceptance (above, in an earlier window), so it reads
+    // exactly "accepted before this window opened"; the
+    // discarder's own just-accepted riichi is irrelevant here
+    // because the loop only visits the other seats.
     for (int k = 1; k <= 2; ++k) {
         const int q = (discarder + k) % 3;
         if (st[q].riichi) st[q].passedAfterRiichi[disc.type] = true;
@@ -1192,10 +1230,14 @@ Game::Flow Game::runActorTurn(int actor, bool hasDrawn, PhysTile drawn,
             case ActType::Discard: {
                 const bool decl = (a.type == ActType::Riichi);
                 if (decl) {
-                    scores[actor] -= 1000;
-                    ++pool;
-                    st[actor].riichi = true;
-                    st[actor].dblRiichi =
+                    // Declaration only: the deposit, the riichi
+                    // flag and reach_accepted are deferred until
+                    // the discard passes its ron window (see
+                    // pendingRiichiSeat). A ronned declaration
+                    // never stands in Majsoul, so nothing is
+                    // charged or marked yet.
+                    pendingRiichiSeat = actor;
+                    pendingDblRiichi =
                         (st[actor].dahaiCount == 0 && callsMade == 0);
                     out.riichiDeclared[actor] = 1;
                     logEvent({{"type", "reach"}, {"actor", actor}});
@@ -1218,10 +1260,6 @@ Game::Flow Game::runActorTurn(int actor, bool hasDrawn, PhysTile drawn,
                           {"pai", mjaiName(disc)},
                           {"tsumogiri",
                            hasDrawn && disc == drawn}});
-                if (decl) {
-                    st[actor].ippatsuOpen = true;
-                    logEvent({{"type", "reach_accepted"}, {"actor", actor}});
-                }
                 checkInvariants("dahai");
                 while (pendingKanDora > 0) {
                     flipDora();

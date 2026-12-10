@@ -332,7 +332,11 @@ EvContext makeEvCtx(const View& v) {
     c.ownDiscards = v.discardCounts[v.self];
     c.opponentPressure = false;
     for (int p = 0; p < 3; ++p)
-        if (p != v.self && (v.riichi[p] || v.melds[p].size() >= 2))
+        // A declared riichi pressures even inside its ron
+        // window, where v.riichi (accepted) is not raised yet
+        // (P1-01): the declaration itself is public.
+        if (p != v.self && (v.riichi[p] || v.riichiDeclTile[p] >= 0 ||
+                            v.melds[p].size() >= 2))
             c.opponentPressure = true;
     c.junme = v.ownDraws;
     return c;

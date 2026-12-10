@@ -66,12 +66,14 @@
 //      agrees at every decision point with the shared
 //      event-driven PublicTracker (engine/defense.h) fed the
 //      game's own mjai log prefix up to that point. The
-//      simulator's event order is part of the fixture (Codex
-//      audit D): reach_accepted is logged BEFORE the ron
-//      resolution on the declaration discard, so at an onDiscard
-//      callback for a declaration discard the tracker prefix
-//      already holds the acceptance, and the sim's riichi flag
-//      (set at declaration) reads as accepted in publicInfoOf.
+//      simulator's event order is part of the fixture: a riichi
+//      declaration is established only after its discard passes
+//      the ron window (Majsoul order; GPT audit P1-01), so at an
+//      onDiscard callback for a declaration discard the tracker
+//      prefix holds the declaration (reach + dahai) but no
+//      acceptance yet, and publicInfoOf mirrors exactly that
+//      split: riichiDeclared from the paired declaration,
+//      riichi (accepted) still false until reach_accepted.
 //   Y. Situational-only payout with nukied Norths: the fallback
 //      dora count stacks each nukied North as indicator dora per
 //      West indicator, on top of the flat nukidora bonus (two
@@ -4148,9 +4150,16 @@ static void testPublicInfoParity() {
 // must-fix 1). The parity fixture above never required such a
 // window to occur. Here a seed search over heuristic hanchan
 // finds one, and the fixture asserts on the produced stream:
-//   * event order: the declarer's reach_accepted is logged
-//     BEFORE the ron that resolves the declaration window (the
-//     sim emits acceptance ahead of ron resolution, Codex D);
+//   * event order: NO reach_accepted is logged for the ronned
+//     declaration at all -- in Majsoul the riichi is established
+//     only once the declaration discard passes its ron window,
+//     so a ronned declaration never stands (GPT audit P1-01).
+//     SPEC CHANGE 2026-12-10: this fixture originally pinned the
+//     reverse order (acceptance logged before the ron
+//     resolution, the sim's former internal order); the P1-01
+//     fix deferred acceptance to the window resolution, which
+//     also removes the phantom deposit from the settlement (see
+//     group AA for the score-level fixtures);
 //   * pass suppression: the already-riichi ronner is NOT
 //     credited a pass for the ronned declaration tile -- not at
 //     the hora prefix, not at kyoku end -- while an ordinary
@@ -4236,9 +4245,10 @@ static void testDeclarationDiscardRon() {
                                 accS = k;
                         found = true;
                         detail = "seed " + std::to_string(seed);
-                        check("X declaration-discard ron: acceptance "
-                              "logged before ron resolution",
-                              accS > i && accS < j, detail);
+                        check("X declaration-discard ron: no "
+                              "acceptance logged for the ronned "
+                              "declaration",
+                              accS == -1, detail);
                         sanma::PublicTracker tr;
                         for (int k = 0; k <= j; ++k)
                             feedTrackerEvent(tr, kev[k]);
@@ -4258,8 +4268,9 @@ static void testDeclarationDiscardRon() {
                                    .passedAfterRiichi[tile],
                               detail);
                         check("X declaration-discard ron: declarer "
-                              "metadata frozen",
-                              tr.info().seats[actor].riichi &&
+                              "declared but never accepted",
+                              !tr.info().seats[actor].riichi &&
+                                  tr.info().seats[actor].riichiDeclared &&
                                   tr.info().seats[actor].riichiDeclTile ==
                                       tile,
                               detail);
@@ -4285,6 +4296,205 @@ static void testDeclarationDiscardRon() {
         }
     }
     check("X declaration-discard ron fixture found", found, detail);
+}
+
+// AA. Engine rule fixes, 2026-12-10 round (GPT phase-4 audit
+// P1-01 + the user-confirmed all-last dealer-top stop):
+//   * a riichi declaration discard that is ronned never
+//     establishes the riichi: no deposit is taken, and the pool
+//     is settled as it stood before the declaration;
+//   * a declaration whose discard passes is accepted at the
+//     window resolution: deposit taken, stick pooled,
+//     reach_accepted logged there;
+//   * at the final scheduled kyoku (South 3 / West 3, repeats
+//     included), a dealer who meets the renchan condition but
+//     is top ends the hanchan instead of renchaning; ties are
+//     ranked by seat order from the first dealer.
+
+static std::vector<json> kyokuSlice(const std::vector<json>& events,
+                                    size_t idx) {
+    std::vector<json> out;
+    size_t cur = 0;
+    bool in = false;
+    for (const auto& e : events) {
+        const std::string t = e.value("type", "");
+        if (t == "start_kyoku") {
+            in = (cur == idx);
+            ++cur;
+            if (in) out.push_back(e);
+            continue;
+        }
+        if (!in) continue;
+        out.push_back(e);
+        if (t == "end_kyoku") break;
+    }
+    return out;
+}
+
+static std::array<int, 3> scoresOf(const json& e) {
+    std::array<int, 3> s{};
+    const auto& a = e.at("scores");
+    for (int i = 0; i < 3; ++i) s[i] = a[i].get<int>();
+    return s;
+}
+
+static void testRiichiDepositRonVoided() {
+    // Mined fixture: Flex hanchan, seedBase = 2497*104729+11
+    // (this file's scenario-mining convention), kyoku 7 (East 2):
+    // seat 1 (91700) declares riichi and seat 0 rons the
+    // declaration discard for a 2600 hand. Pre-fix behaviour
+    // charged the declarer the 1000 deposit on top and paid it
+    // to the winner through the pool (settled 4000 / 88100 /
+    // 12900); post-fix the deposit never moves and the winner
+    // receives the hand value only.
+    std::ostringstream log;
+    FlexPlayer f0, f1, f2;
+    std::array<Player*, 3> lu{&f0, &f1, &f2};
+    EngineOptions opt;
+    opt.log = &log;
+    playHanchan(lu, 2497ULL * 104729 + 11, opt);
+    const std::vector<json> kev = kyokuSlice(parseLog(log.str()), 7);
+    check("AA decl-ron: fixture kyoku found", kev.size() > 4);
+    if (kev.size() <= 4) return;
+    check("AA decl-ron: start scores and empty pool",
+          scoresOf(kev[0]) == std::array<int, 3>{400, 91700, 12900} &&
+              kev[0].value("kyotaku", -1) == 0);
+    int reachCount = 0, acceptedCount = 0, horaCount = 0;
+    std::array<int, 3> horaDeltas{};
+    bool horaSeen = false;
+    std::array<int, 3> settled{};
+    bool settledSeen = false;
+    for (const auto& e : kev) {
+        const std::string t = e.value("type", "");
+        const int actor = e.value("actor", -1);
+        if (t == "reach" && actor == 1) ++reachCount;
+        if (t == "reach_accepted" && actor == 1) ++acceptedCount;
+        if (t == "hora" && e.value("target", -1) == 1) {
+            ++horaCount;
+            horaSeen = true;
+            const auto& d = e.at("deltas");
+            for (int i = 0; i < 3; ++i) horaDeltas[i] = d[i].get<int>();
+        }
+        if (t == "hora_scores") {
+            settled = scoresOf(e);
+            settledSeen = true;
+        }
+    }
+    check("AA decl-ron: seat 1 declared exactly once", reachCount == 1);
+    check("AA decl-ron: no reach_accepted for the ronned "
+          "declaration",
+          acceptedCount == 0);
+    check("AA decl-ron: exactly one ron on the declaration",
+          horaCount == 1 && horaSeen);
+    check("AA decl-ron: payment is the hand value only",
+          horaDeltas == std::array<int, 3>{2600, -2600, 0});
+    check("AA decl-ron: settled scores carry no deposit",
+          settledSeen &&
+              settled == std::array<int, 3>{3000, 89100, 12900});
+    sanma::PublicTracker tr;
+    for (const auto& e : kev) feedTrackerEvent(tr, e);
+    check("AA decl-ron: tracker has declarer declared, never "
+          "accepted",
+          tr.info().seats[1].riichiDeclared &&
+              !tr.info().seats[1].riichi &&
+              tr.info().seats[1].riichiDeclTile >= 0);
+}
+
+static void testRiichiDepositAcceptedOnPass() {
+    // Flex hanchan seed 1, kyoku 0 (East 1): seats 0 and 2 both
+    // declare, both declarations pass, and the kyoku ends in an
+    // exhaustive draw -- both sticks carry to the next kyoku.
+    std::ostringstream log;
+    FlexPlayer f0, f1, f2;
+    std::array<Player*, 3> lu{&f0, &f1, &f2};
+    EngineOptions opt;
+    opt.log = &log;
+    playHanchan(lu, 1ULL * 104729 + 11, opt);
+    const std::vector<json> events = parseLog(log.str());
+    const std::vector<json> kev = kyokuSlice(events, 0);
+    check("AA decl-pass: fixture kyoku found", kev.size() > 4);
+    if (kev.size() <= 4) return;
+    int reachIdx = -1, dahaiIdx = -1, accIdx = -1;
+    for (int i = 0; i < static_cast<int>(kev.size()); ++i) {
+        const std::string t = kev[i].value("type", "");
+        const int actor = kev[i].value("actor", -1);
+        if (actor != 2) continue;
+        if (t == "reach" && reachIdx < 0) reachIdx = i;
+        if (t == "dahai" && reachIdx >= 0 && dahaiIdx < 0) dahaiIdx = i;
+        if (t == "reach_accepted" && dahaiIdx >= 0 && accIdx < 0)
+            accIdx = i;
+    }
+    check("AA decl-pass: reach, dahai, reach_accepted in order",
+          reachIdx >= 0 && dahaiIdx > reachIdx && accIdx > dahaiIdx);
+    sanma::PublicTracker tr;
+    if (accIdx >= 0) {
+        for (int i = 0; i <= accIdx; ++i) feedTrackerEvent(tr, kev[i]);
+        check("AA decl-pass: tracker accepted at reach_accepted",
+              tr.info().seats[2].riichi);
+    }
+    const std::vector<json> next = kyokuSlice(events, 1);
+    check("AA decl-pass: both sticks carry over",
+          !next.empty() && next[0].value("kyotaku", -1) == 2 &&
+              scoresOf(next[0]) ==
+                  std::array<int, 3>{35000, 33000, 35000});
+}
+
+static void testRiichiDepositDoubleRonVoided() {
+    // Mined fixture: HeuristicPlayer hanchan, seed 44 (base
+    // 44*7919+13), kyoku 5 (East 3): seats 0 and 1 are already
+    // accepted riichi (2 sticks pooled) when seat 2 declares and
+    // BOTH rons its declaration discard (5s, 12000 each). The
+    // voided declaration takes no deposit; the pre-declaration
+    // pool goes to the winner nearest the discarder (seat 0).
+    // Pre-fix behaviour charged seat 2 the deposit and paid it
+    // to seat 0 through the pool (66100 / 35000 / 3900).
+    std::ostringstream log;
+    HeuristicPlayer h0, h1, h2;
+    std::array<Player*, 3> lu{&h0, &h1, &h2};
+    EngineOptions opt;
+    opt.log = &log;
+    opt.validate = true;
+    const HanchanResult res = playHanchan(lu, 44ULL * 7919 + 13, opt);
+    const std::vector<json> events = parseLog(log.str());
+    const std::vector<json> kev = kyokuSlice(events, 5);
+    check("AA decl-dblron: fixture kyoku found", kev.size() > 4);
+    if (kev.size() <= 4) return;
+    check("AA decl-dblron: start scores and empty pool",
+          scoresOf(kev[0]) == std::array<int, 3>{52100, 24000, 28900} &&
+              kev[0].value("kyotaku", -1) == 0);
+    int declReach = 0, declAccepted = 0, oppAccepted = 0, horas = 0;
+    std::array<int, 3> horaScores{-1, -1, -1};
+    bool deltasOk = true;
+    for (const auto& e : kev) {
+        const std::string t = e.value("type", "");
+        const int actor = e.value("actor", -1);
+        if (t == "reach" && actor == 2) ++declReach;
+        if (t == "reach_accepted" && actor == 2) ++declAccepted;
+        if (t == "reach_accepted" && actor != 2) ++oppAccepted;
+        if (t == "hora" && e.value("target", -1) == 2) {
+            ++horas;
+            const std::array<int, 3> want =
+                actor == 0 ? std::array<int, 3>{12000, 0, -12000}
+                           : std::array<int, 3>{0, 12000, -12000};
+            for (int p = 0; p < 3; ++p)
+                if (e["deltas"][p].get<int>() != want[p]) deltasOk = false;
+        }
+        if (t == "hora_scores") horaScores = scoresOf(e);
+    }
+    check("AA decl-dblron: declarer declared once, never accepted",
+          declReach == 1 && declAccepted == 0);
+    check("AA decl-dblron: both opponents were accepted riichi",
+          oppAccepted == 2);
+    check("AA decl-dblron: exactly two rons on the declaration",
+          horas == 2 && deltasOk);
+    check("AA decl-dblron: settled scores carry no deposit",
+          horaScores == std::array<int, 3>{65100, 35000, 4900});
+    const std::vector<json> next = kyokuSlice(events, 6);
+    check("AA decl-dblron: pool settled, nothing carries",
+          !next.empty() && next[0].value("kyotaku", -1) == 0 &&
+              scoresOf(next[0]) ==
+                  std::array<int, 3>{65100, 35000, 4900});
+    check("AA decl-dblron: violation-free", res.violations == 0);
 }
 
 static void testPassFuritenYakuless() {
@@ -5845,6 +6055,11 @@ int main() {
     }
     if (want("Y")) testSituationalNukiStacking();
     if (want("Z")) testDefenseWiring();
+    if (want("AA")) {
+        testRiichiDepositRonVoided();
+        testRiichiDepositAcceptedOnPass();
+        testRiichiDepositDoubleRonVoided();
+    }
     std::printf("test_sim_engine: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

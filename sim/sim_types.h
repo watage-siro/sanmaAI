@@ -244,7 +244,17 @@ inline sanma::PublicInfo publicInfoOf(const View& v) {
         s.draws = v.draws[p];
         for (int t = 0; t < sanma::kTileTypes; ++t)
             s.dahaiCount += v.discardCounts[p][t];
-        s.riichiDeclared = s.riichi = v.riichi[p];
+        // Declaration and acceptance are separate facts (the
+        // tracker learns them from the reach / reach_accepted
+        // events): a declaration is paired once its discard is
+        // on the table (riichiDeclTile set), while v.riichi is
+        // the engine's accepted-riichi flag, which is raised
+        // only after the declaration discard passes its ron
+        // window (GPT audit P1-01). During that window the seat
+        // therefore reads declared-but-not-accepted, exactly as
+        // the log prefix shows.
+        s.riichiDeclared = v.riichi[p] || v.riichiDeclTile[p] >= 0;
+        s.riichi = v.riichi[p];
         s.riichiDeclTile = v.riichiDeclTile[p];
         s.riichiDeclOrdinal = v.riichiDeclOrdinal[p];
         s.passedAfterRiichi = v.passedAfterRiichi[p];

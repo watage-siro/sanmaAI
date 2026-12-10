@@ -990,15 +990,14 @@ struct Bot {
 
     // Forward one event to the phase-1 public-information tracker.
     // Runs after apply() has consumed the event for the bot's own
-    // state; the tracker is a pure observer in this phase. Note
-    // the event-order asymmetry vs the simulator (Codex audit D):
-    // the sim logs reach_accepted BEFORE resolving ron on the
-    // declaration discard, but as a stream consumer the bot only
-    // learns acceptance here, at the reach_accepted event -- the
-    // tracker therefore never closes a dahai window on
-    // reach_accepted, so a ron recorded later in the stream still
-    // suppresses the pass. `dora` events are transparent to the
-    // tracker and are not forwarded.
+    // state; the tracker is a pure observer in this phase. The
+    // simulator emits reach_accepted only after the declaration
+    // discard's ron window resolves without a ron (Majsoul order;
+    // GPT audit P1-01), the same point at which a stream consumer
+    // learns acceptance; either way the tracker never closes a
+    // dahai window on reach_accepted, so a ron recorded later in
+    // the stream still suppresses the pass. `dora` events are
+    // transparent to the tracker and are not forwarded.
     void trackEvent(const json& ev) {
         const std::string type = ev.value("type", "");
         const int actor = ev.value("actor", -1);

@@ -15,10 +15,13 @@
 //     seat's own discard ordinal of that discard, 1-based) and
 //     whether the riichi has been ACCEPTED. Declaration metadata
 //     and acceptance are tracked separately on purpose (Codex
-//     audit D): the simulator logs reach_accepted BEFORE resolving
-//     ron on the declaration discard, while a stream consumer only
-//     learns acceptance at the reach_accepted event itself. Pass
-//     eligibility keys on acceptance, never on declaration alone.
+//     audit D): acceptance is only decided once the declaration
+//     discard's ron window resolves -- the simulator defers the
+//     deposit, the riichi flag and the reach_accepted event to
+//     that point (Majsoul order; GPT audit P1-01), and a stream
+//     consumer likewise only learns acceptance at the
+//     reach_accepted event itself. Pass eligibility keys on
+//     acceptance, never on declaration alone.
 //   * the set of tile types that PASSED this seat after its riichi
 //     acceptance: discards by other seats that resolved with no
 //     ron while this seat's riichi was already accepted (Codex
