@@ -89,16 +89,14 @@ jobs:
           "${{ inputs.profile }}"
           artifacts
 
+      # The chunk glob also matches the defense trace
+      # (measure-<seed>-chunk<idx>.trace.jsonl), so no separate
+      # trace upload step: a second upload under the same
+      # artifact name fails with 409 Conflict (seen on the
+      # 2026-12-10 defense-ON screening run).
       - name: Upload chunk artifacts
         uses: actions/upload-artifact@v5
         with:
           name: measure-${{ inputs.base_seed }}-chunk${{ matrix.chunk }}
           path: artifacts/measure-${{ inputs.base_seed }}-chunk${{ matrix.chunk }}.*
           if-no-files-found: error
-
-      - name: Upload defense trace (defense runs only)
-        uses: actions/upload-artifact@v5
-        with:
-          name: measure-${{ inputs.base_seed }}-chunk${{ matrix.chunk }}
-          path: artifacts/measure-${{ inputs.base_seed }}-chunk${{ matrix.chunk }}.trace.jsonl
-          if-no-files-found: warn
