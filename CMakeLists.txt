@@ -3,7 +3,13 @@ project(sanma-ai CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-add_compile_options(-O2 -Wall)
+add_compile_options(-O3 -Wall)
+
+include(CheckIPOSupported)
+check_ipo_supported(RESULT ipo_supported LANGUAGES CXX)
+if(ipo_supported)
+    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
+endif()
 
 add_library(engine engine/shanten.cpp engine/score.cpp engine/ev.cpp)
 target_include_directories(engine PUBLIC engine)

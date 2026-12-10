@@ -1,5 +1,5 @@
 CXX ?= g++
-CXXFLAGS ?= -std=c++17 -O2 -Wall
+CXXFLAGS ?= -std=c++17 -O3 -flto -Wall
 
 all: build/test_shanten build/test_score build/test_ev build/test_defense build/test_bot_tracker build/sanma_bot
 
