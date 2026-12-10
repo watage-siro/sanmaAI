@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
+#include <numeric>
 
 #include "score.h"
 #include "shanten.h"
@@ -321,6 +323,24 @@ EvProfile evSimProfile() {
 
 namespace {
 
+const char* latencyActionName(ActType type) {
+    switch (type) {
+        case ActType::None: return "none";
+        case ActType::Discard: return "dahai";
+        case ActType::Riichi: return "reach";
+        case ActType::Tsumo: return "tsumo";
+        case ActType::Ron: return "ron";
+        case ActType::Pon: return "pon";
+        case ActType::Daiminkan: return "daiminkan";
+        case ActType::Ankan: return "ankan";
+        case ActType::Kakan: return "kakan";
+        case ActType::Nuki: return "nuki";
+        case ActType::Kyushu: return "kyushu";
+        case ActType::Pass: return "pass";
+    }
+    return "unknown";
+}
+
 EvContext makeEvCtx(const View& v) {
     EvContext c;
     c.seatWind = v.seatWind();
@@ -450,6 +470,13 @@ Action EvPlayer::onDraw(const View& v) {
     const EvParams& params = profile_.params;
     const EvContext ectx = makeEvCtx(v);
     const Counts visible = visibleCounts(v);
+    using Clock = std::chrono::steady_clock;
+    using Milliseconds = std::chrono::duration<double, std::milli>;
+    std::ostream* const latencyOut = profile_.evLatencyOut;
+    EvStats rootStats;
+    EvStats riichiStats;
+    Clock::duration riichiTime{};
+    int riichiEvals = 0;
     std::vector<DiscardEv> evals;
     std::array<int, kTileTypes> effTurns;
     effTurns.fill(-1);
@@ -458,13 +485,112 @@ Action EvPlayer::onDraw(const View& v) {
     // OFF path keeps the evaluator's historical behavior
     // unconditionally.
     bool rootInvalid = false;
+    const auto rootStart = latencyOut ? Clock::now() : Clock::time_point{};
     try {
         evals = evaluateDiscardsEv(c, visible, ectx, params, turns,
-                                   nullptr, defOn ? &effTurns : nullptr,
+                                   latencyOut ? &rootStats : nullptr,
+                                   (defOn || latencyOut) ? &effTurns : nullptr,
                                    defOn ? &rootInvalid : nullptr);
     } catch (const std::exception&) {
         evals.clear();
     }
+    const auto rootEnd = latencyOut ? Clock::now() : Clock::time_point{};
+    const auto evaluateRiichiHand = [&](const Counts& hand, const Counts& vis,
+                                        const EvContext& ctx, int horizon) {
+        if (!latencyOut) return evaluateHand(hand, vis, ctx, params, horizon);
+        EvStats stats;
+        ++riichiEvals;
+        const auto start = Clock::now();
+        EvResult result;
+        try {
+            result = evaluateHand(hand, vis, ctx, params, horizon, &stats);
+        } catch (...) {
+            riichiTime += Clock::now() - start;
+            throw;
+        }
+        riichiTime += Clock::now() - start;
+        riichiStats.cacheProbes += stats.cacheProbes;
+        riichiStats.cacheInserts += stats.cacheInserts;
+        riichiStats.cacheEvictions += stats.cacheEvictions;
+        return result;
+    };
+    const auto recordAction = [&](Action action) {
+        if (!latencyOut) return action;
+        const auto decisionEnd = Clock::now();
+
+        int candidates = 0;
+        int minDiscardShanten = kTileTypes;
+        int effTurnsMin = -1;
+        int effTurnsMax = -1;
+        Counts after = c;
+        for (int tile = 0; tile < kTileTypes; ++tile) {
+            if (c[tile] == 0) continue;
+            ++candidates;
+            --after[tile];
+            minDiscardShanten = std::min(minDiscardShanten,
+                                        shantenFastGated(after));
+            ++after[tile];
+            const int effective = effTurns[tile];
+            if (effective >= 0) {
+                if (effTurnsMin < 0 || effective < effTurnsMin)
+                    effTurnsMin = effective;
+                effTurnsMax = std::max(effTurnsMax, effective);
+            }
+        }
+        bool oppRiichi = false;
+        std::size_t oppMaxMelds = 0;
+        for (int p = 0; p < 3; ++p) {
+            if (p == v.self) continue;
+            oppRiichi = oppRiichi || v.riichi[p] || v.riichiDeclTile[p] >= 0;
+            oppMaxMelds = std::max(oppMaxMelds, v.melds[p].size());
+        }
+
+        auto& out = *latencyOut;
+        out << "{\"idx\":" << evLatencyIndex_++
+            << ",\"profile\":\"" << (profile_.bypassHighShanten ? "sim" : "live")
+            << "\",\"seat\":" << v.self
+            << ",\"dealer\":" << v.dealer
+            << ",\"roundWind\":" << v.roundWind
+            << ",\"honba\":" << v.honba
+            << ",\"junme\":" << v.ownDraws
+            << ",\"drawable\":" << v.drawable
+            << ",\"rootShanten\":" << shantenFastGated(c)
+            << ",\"minDiscardShanten\":" << minDiscardShanten
+            << ",\"candidates\":" << candidates
+            << ",\"evals\":" << evals.size()
+            << ",\"turns\":" << turns
+            << ",\"effTurnsMin\":" << effTurnsMin
+            << ",\"effTurnsMax\":" << effTurnsMax
+            << ",\"rootMs\":" << Milliseconds(rootEnd - rootStart).count()
+            << ",\"riichiMs\":" << Milliseconds(riichiTime).count()
+            << ",\"decisionMs\":" << Milliseconds(decisionEnd - rootStart).count()
+            << ",\"riichiEvals\":" << riichiEvals
+            << ",\"dpProbes\":" << rootStats.cacheProbes
+            << ",\"dpHits\":" << rootStats.cacheHits
+            << ",\"dpInserts\":" << rootStats.cacheInserts
+            << ",\"dpEvictions\":" << rootStats.cacheEvictions
+            << ",\"dpEntries\":" << rootStats.cacheEntriesUsed
+            << ",\"dpCapacity\":" << rootStats.cacheCapacity
+            << ",\"riichiDpProbes\":" << riichiStats.cacheProbes
+            << ",\"riichiDpInserts\":" << riichiStats.cacheInserts
+            << ",\"riichiDpEvictions\":" << riichiStats.cacheEvictions
+            << ",\"threat\":" << (ectx.opponentPressure ? "true" : "false")
+            << ",\"oppRiichi\":" << (oppRiichi ? "true" : "false")
+            << ",\"oppMaxMelds\":" << oppMaxMelds
+            << ",\"selfNuki\":" << v.nuki[v.self]
+            << ",\"doraIndicators\":" << v.doraIndicators.size()
+            << ",\"visibleTotal\":" << std::accumulate(visible.begin(), visible.end(), 0)
+            << ",\"ownDiscardsTotal\":"
+            << std::accumulate(ectx.ownDiscards.begin(), ectx.ownDiscards.end(), 0)
+            << ",\"fallback\":" << (evals.empty() ? "true" : "false")
+            << ",\"action\":\"" << latencyActionName(action.type)
+            << "\",\"tile\":" << action.tileType
+            << ",\"hand\":[" << c[0];
+        for (int tile = 1; tile < kTileTypes; ++tile) out << ',' << c[tile];
+        out << "]}\n";
+        out.flush();
+        return action;
+    };
     if (evals.empty()) {
         if (defOn && rootInvalid) {
             // Every root candidate was invalid: no usable
@@ -494,10 +620,10 @@ Action EvPlayer::onDraw(const View& v) {
                     << "\n";
             }
             ++defDecisionIndex_;
-            return a;
+            return recordAction(a);
         }
         if (defOn) ++defCounters_.evFallbacks; // counted only (phase 5)
-        return evHeuristicDiscard(v);
+        return recordAction(evHeuristicDiscard(v));
     }
     // Root kokushi entry screen (batch C1, ev.h): the discard we
     // would actually play dama is the first unblocked entry, not
@@ -592,8 +718,8 @@ Action EvPlayer::onDraw(const View& v) {
                 rctx.riichi = true;
                 try {
                     const EvResult ri =
-                        evaluateHand(after, visAfter, rctx, params,
-                                     effTurns[evals[i].tile]);
+                        evaluateRiichiHand(after, visAfter, rctx,
+                                           effTurns[evals[i].tile]);
                     if (!std::isfinite(ri.ev)) {
                         rce.evalOk = false;
                         rce.failReason = "riichi ev non-finite";
@@ -636,9 +762,9 @@ Action EvPlayer::onDraw(const View& v) {
                 Action a;
                 a.type = ActType::Riichi;
                 a.tileType = scan.tile;
-                return a;
+                return recordAction(a);
             }
-            return discardAction(sel.selectedTile, false);
+            return recordAction(discardAction(sel.selectedTile, false));
         }
         // Selector fallback: the OFF selection below IS the
         // action; its trace is emitted once it is known.
@@ -677,12 +803,10 @@ Action EvPlayer::onDraw(const View& v) {
             EvContext hctx = ectx;
             hctx.ownDiscards[e.tile]++;
             try {
-                EvResult dama = evaluateHand(after, visAfter, hctx, params,
-                                             turns);
+                EvResult dama = evaluateRiichiHand(after, visAfter, hctx, turns);
                 EvContext rctx = hctx;
                 rctx.riichi = true;
-                EvResult ri = evaluateHand(after, visAfter, rctx, params,
-                                           turns);
+                EvResult ri = evaluateRiichiHand(after, visAfter, rctx, turns);
                 if (ri.ev > dama.ev &&
                     (bestReachTile < 0 || ri.ev > bestReachEv)) {
                     bestReachTile = e.tile;
@@ -719,7 +843,7 @@ Action EvPlayer::onDraw(const View& v) {
         }
         ++defDecisionIndex_;
     }
-    return legacy;
+    return recordAction(legacy);
 }
 
 Action EvPlayer::onDiscard(const View& v, int, PhysTile tile, bool) {

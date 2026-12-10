@@ -13,6 +13,7 @@
 //                          pre-phase-4 selection exactly)
 //   --defense-trace PATH   write JSONL defense decision traces
 //                          (implies --ev-defense)
+//   --ev-latency-log PATH  write JSONL latency for root EV decisions
 
 #include <algorithm>
 #include <array>
@@ -91,6 +92,7 @@ int main(int argc, char** argv) {
     bool evDefense = false;
     std::string logPath;
     std::string tracePath;
+    std::string evLatencyPath;
     for (int i = 1; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--games") && i + 1 < argc)
             games = std::atol(argv[++i]);
@@ -110,6 +112,13 @@ int main(int argc, char** argv) {
             evDefense = true;
         else if (!std::strcmp(argv[i], "--defense-trace") && i + 1 < argc)
             tracePath = argv[++i];
+        else if (!std::strcmp(argv[i], "--ev-latency-log")) {
+            if (i + 1 == argc || argv[i + 1][0] == '\0') {
+                std::fprintf(stderr, "--ev-latency-log requires a path\n");
+                return 2;
+            }
+            evLatencyPath = argv[++i];
+        }
     }
     if (!tracePath.empty()) evDefense = true; // trace implies ON
     if (profile != "live" && profile != "sim" && profile != "none") {
@@ -125,8 +134,19 @@ int main(int argc, char** argv) {
         opt.log = &logFile;
     }
     std::ofstream traceFile;
+    std::ofstream evLatencyFile;
     EvProfile liveProfile = evLiveProfile();
     EvProfile simProfile = evSimProfile();
+    if (!evLatencyPath.empty()) {
+        evLatencyFile.open(evLatencyPath);
+        if (!evLatencyFile) {
+            std::fprintf(stderr, "cannot open EV latency log: %s\n",
+                         evLatencyPath.c_str());
+            return 2;
+        }
+        liveProfile.evLatencyOut = &evLatencyFile;
+        simProfile.evLatencyOut = &evLatencyFile;
+    }
     liveProfile.defenseValidate = validate;
     simProfile.defenseValidate = validate;
     if (evDefense) {

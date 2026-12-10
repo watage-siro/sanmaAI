@@ -44,6 +44,8 @@ struct EvProfile {
     // the impossible loss-increase case aborts instead of only
     // setting a flag. Wired from sim_run --validate.
     bool defenseValidate = false;
+    // Optional JSONL timing and workload observations for root EV decisions.
+    std::ostream* evLatencyOut = nullptr;
 };
 
 EvProfile evLiveProfile(); // shipped bot v1 defaults
@@ -78,6 +80,7 @@ private:
     EvProfile profile_;
     sanma::DefenseCounters defCounters_;
     long defDecisionIndex_ = 0;
+    uint64_t evLatencyIndex_ = 0;
 };
 
 class RandomPlayer : public Player {
