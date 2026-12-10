@@ -941,7 +941,7 @@ int main() {
     }
 
     // ---- Root non-finite propagation (defense phase 4, addendum
-    // 6.4; delta re-verification of must-fix 2) -------------------
+    // 6.4; delta re-verification rounds of must-fix 2) -----------
     // evaluateDiscardsEv's rootInvalid channel is opt-in: with
     // the flag, non-finite root candidates are dropped before
     // the sort and reported (a single invalid candidate is a
@@ -956,6 +956,20 @@ int main() {
     // while the 2-shanten discards (the pair tile, any yaochu
     // single) hit the evaluator's exact cutoff (turns <=
     // shanten -> exactly zero) and stay finite.
+    //
+    // Scope note (verify round 3): the poisoned fixture is
+    // observed ONLY through the flagged channel. An unflagged
+    // call on the same input would feed the non-finite values
+    // to the legacy comparator, violating std::sort's strict
+    // weak ordering requirement -- undefined behavior, so no
+    // unflagged poisoned call can serve as a regression
+    // fixture, and the legacy path's behavior on non-finite
+    // input is outside the contract (addendum section 10
+    // defines the A0 reference for this failure class over
+    // the finite survivors only). The earlier version of this
+    // block made exactly that unflagged call to establish its
+    // premises; those premises are now established through
+    // the flagged channel itself, below.
     {
         Counts hK = hand({"1m", "9m", "1p", "9p", "1s", "9s", "E",
                           "S", "W", "N", "F", "F", "3p", "4p"});
@@ -964,58 +978,50 @@ int main() {
             bad.gammaPressureLate =
                 std::numeric_limits<double>::quiet_NaN();
         bad.tierCapsEnabled = false;
-        const int tJunk = tileIndex("3p");
-        // No flag (OFF / legacy): nothing is erased, and the
-        // fixture really is mixed (finite + non-finite).
-        auto all = evaluateDiscardsEv(hK, zero, ctx(false), bad, 2);
         int nTypes = 0;
         for (int t = 0; t < kTileTypes; ++t)
             if (hK[t] > 0) ++nTypes;
-        bool anyFinite = false, anyNonFinite = false;
-        for (const auto& e : all) {
-            if (std::isfinite(e.ev) && std::isfinite(e.winProb))
-                anyFinite = true;
-            else
-                anyNonFinite = true;
-        }
-        check("rootInvalid: OFF call erases nothing",
-              static_cast<int>(all.size()) == nTypes);
-        check("rootInvalid: fixture premise is mixed",
-              anyFinite && anyNonFinite);
-        // Flag (ON): the invalid candidates are dropped and
-        // reported; the survivors are exactly the finite subset
-        // of the unflagged result, values untouched.
+        const int tJunk3 = tileIndex("3p");
+        const int tJunk4 = tileIndex("4p");
+        // Flag (ON), mixed case at T=2: the invalid candidates
+        // are dropped and reported; the survivors are exactly
+        // the finite subset -- every hand type except the two
+        // 1-shanten junk discards -- with their exact-cutoff
+        // values (ev 0, winProb 0) untouched, in legacy sort
+        // order (all values tied, so tile ascending). This
+        // survivor vector is the set the callers' A0'
+        // (addendum section 10) is defined over.
         bool flag = false;
         auto surv = evaluateDiscardsEv(hK, zero, ctx(false), bad, 2,
                                        nullptr, nullptr, &flag);
-        bool survOk = flag && !surv.empty() && surv.size() < all.size();
-        for (const auto& e : surv) {
-            survOk = survOk && std::isfinite(e.ev) &&
-                     std::isfinite(e.winProb);
-            const DiscardEv* src = findEv(all, e.tile);
-            survOk = survOk && src && src->ev == e.ev &&
-                     src->winProb == e.winProb;
+        bool survOk = flag &&
+                      static_cast<int>(surv.size()) == nTypes - 2;
+        for (int t = 0; survOk && t < kTileTypes; ++t) {
+            if (hK[t] == 0 || t == tJunk3 || t == tJunk4) continue;
+            survOk = findEv(surv, t) != nullptr;
+        }
+        for (size_t i = 0; survOk && i < surv.size(); ++i) {
+            survOk = std::isfinite(surv[i].ev) &&
+                     std::isfinite(surv[i].winProb) &&
+                     surv[i].ev == 0.0 && surv[i].winProb == 0.0 &&
+                     (i == 0 || surv[i - 1].tile < surv[i].tile);
         }
         check("rootInvalid: mixed case drops and reports", survOk);
-        const DiscardEv* junk = findEv(all, tJunk);
-        check("rootInvalid: the 1-shanten discard is the invalid one",
-              junk && findEv(surv, tJunk) == nullptr &&
-                  (!std::isfinite(junk->ev) ||
-                   !std::isfinite(junk->winProb)));
-        // All-invalid: at T=10 even the 2-shanten discards go
-        // through the discounted DP; the flagged call returns
-        // nothing and reports.
-        auto allBad = evaluateDiscardsEv(hK, zero, ctx(false), bad, 10);
-        bool noneFinite = !allBad.empty();
-        for (const auto& e : allBad)
-            noneFinite = noneFinite && !std::isfinite(e.ev) &&
-                         !std::isfinite(e.winProb);
-        check("rootInvalid: all-invalid premise at T=10", noneFinite);
+        check("rootInvalid: the 1-shanten discards are the invalid ones",
+              findEv(surv, tJunk3) == nullptr &&
+                  findEv(surv, tJunk4) == nullptr);
+        // All-invalid at T=10: even the 2-shanten discards go
+        // through the discounted DP, so the flagged call
+        // returns nothing and reports. The premise is the T=2
+        // result above -- same hand, same params, only T
+        // changed -- so the empty survivor set means every
+        // candidate was dropped, not that there were none to
+        // drop (nTypes > 0).
         bool flagAll = false;
         auto none = evaluateDiscardsEv(hK, zero, ctx(false), bad, 10,
                                        nullptr, nullptr, &flagAll);
         check("rootInvalid: all-invalid returns empty + flag",
-              flagAll && none.empty());
+              flagAll && none.empty() && nTypes > 0);
         // Finite control: the flag stays down and the flagged
         // call is identical to the plain one.
         EvParams sane = EvParams{};

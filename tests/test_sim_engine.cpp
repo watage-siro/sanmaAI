@@ -3544,6 +3544,73 @@ static void testDefenseWiring() {
                       std::string::npos &&
                   trace.str().find("\"fallback_action\":\"dahai\"") !=
                       std::string::npos);
+        // Verify round 3: pin the premise and the exact action.
+        // At turns 10 (drawable 30) every candidate of this
+        // hand goes through the discounted DP, so this fixture
+        // is the ALL-invalid case of addendum section 10: the
+        // recorded a0_tile is -1, the candidate list is empty,
+        // and the action is the heuristic exit -- whose pick
+        // for this view is deterministic, 9s (tile 26), and
+        // must match the traced selected tile exactly.
+        check("Z ON root-invalid: premise is all-invalid (a0_tile -1)",
+              trace.str().find("\"a0_tile\":-1") !=
+                      std::string::npos &&
+                  trace.str().find("\"candidates\":[]") !=
+                      std::string::npos);
+        check("Z ON root-invalid: exact fallback action pinned",
+              a.tileType == 26 &&
+                  trace.str().find("\"selected\":26") !=
+                      std::string::npos);
+    }
+    {
+        // Verify round 3 (addendum section 10): the MIXED
+        // case -- some root candidates finite, some not. The
+        // poisoned-gamma kokushi fixture of test_ev at turns 2
+        // (drawable 7 -> 7/3 = 2): the 1-shanten junk discards
+        // (3p / 4p) go non-finite, the eleven 2-shanten
+        // discards stay exactly zero (the survivor premise
+        // itself is asserted at the evaluator level in
+        // test_ev). The ON path must NOT run the selector and
+        // must NOT take the heuristic exit: it falls back to
+        // A0', the legacy pipeline over the finite survivors
+        // only. The survivors all tie at ev 0, so the legacy
+        // sort puts the smallest tile first, the screen does
+        // not block it, and no survivor leaves tenpai -- A0'
+        // is exactly the dahai of 1m (tile 0). The profile's
+        // high-shanten bypass and the params' tier caps are
+        // disabled so the fixture's finite/invalid split is
+        // the test_ev one, unchanged.
+        const std::vector<int> kokushi = {0, 8, 9, 17, 18, 26, 27,
+                                          28, 29, 30, 32, 32, 11, 12};
+        View v = drawViewOf(kokushi, 12);
+        v.drawable = 7;
+        EvProfile prof = evSimProfile();
+        prof.defense = true;
+        prof.bypassHighShanten = false;
+        prof.params.tierCapsEnabled = false;
+        prof.params.gamma = prof.params.gammaPressure =
+            prof.params.gammaLate = prof.params.gammaPressureLate =
+                std::numeric_limits<double>::quiet_NaN();
+        std::ostringstream trace;
+        prof.defenseTrace = true;
+        prof.defenseTraceOut = &trace;
+        EvPlayer on(prof);
+        const Action a = on.onDraw(v);
+        check("Z ON root-invalid mixed: recorded whole-decision fallback",
+              on.defenseCounters().decisions == 1 &&
+                  on.defenseCounters().fallbacks == 1 &&
+                  on.defenseCounters().evFallbacks == 0);
+        check("Z ON root-invalid mixed: premise is mixed (a0_tile is A0')",
+              trace.str().find("\"a0_tile\":0") !=
+                  std::string::npos);
+        check("Z ON root-invalid mixed: fallback action is exactly A0'",
+              a.type == ActType::Discard && a.tileType == 0 &&
+                  trace.str().find("\"selected\":0") !=
+                      std::string::npos &&
+                  trace.str().find("\"fallback_action\":\"dahai\"") !=
+                      std::string::npos &&
+                  trace.str().find("\"label\":\"FALLBACK\"") !=
+                      std::string::npos);
     }
 }
 
