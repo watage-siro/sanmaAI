@@ -40,6 +40,7 @@
 // rinshan draw).
 
 #include "defense.h"
+#include "defense_select.h"
 #include "ev.h"
 #include "score.h"
 #include "shanten.h"
@@ -47,6 +48,9 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -80,6 +84,17 @@ bool nukiGuardOk(const Counts& hand) {
 
 struct Bot {
     bool useEv = true;
+    // Defense D1 phase 4 (experimental, default OFF; --defense):
+    // the EV discard/riichi decisions run through the shared
+    // selector / riichi V scan (engine/defense_select.h), the
+    // same code as the sim's EvPlayer. --defense-trace writes
+    // the JSONL decision traces to stderr (stdout is the mjai
+    // channel). Counters accumulate regardless of tracing and
+    // are dumped to stderr at EOF.
+    bool defense = false;
+    bool defenseTrace = false;
+    DefenseCounters defCounters;
+    long defDecisionIndex = 0;
 
     int id = -1;                       // our seat, from start_game
     std::vector<std::string> hand;     // our tiles, mjai strings (red kept)
@@ -322,6 +337,7 @@ struct Bot {
         }
         if (riichiDeclared || riichi) {
             // Riichi'd hand cannot change: tsumogiri (agari handled above).
+            if (defense) ++defCounters.tsumogiriDecisions; // counted only
             return {{"type", "dahai"}, {"actor", id}, {"pai", drawn}, {"tsumogiri", true}};
         }
         // Nukidora needs a rinshan tile: with the wall exhausted
@@ -329,18 +345,26 @@ struct Bot {
         // sim engine rejects the action outright (bug 12 / Codex
         // trial finding: the bot nukied on the haitei draw).
         if (wallLeft > 0 && c[kNorth] > 0 && nukiGuardOk(c)) {
+            if (defense) ++defCounters.nukiDecisions; // counted only (phase 5)
             return {{"type", "nukidora"}, {"actor", id}, {"pai", "N"}};
         }
         const int turns = turnsAhead();
         const EvParams params;
         EvContext ectx = makeEvCtx();
         std::vector<DiscardEv> evals;
+        std::array<int, kTileTypes> effTurns;
+        effTurns.fill(-1);
         try {
-            evals = evaluateDiscardsEv(c, visible, ectx, params, turns);
+            evals = evaluateDiscardsEv(c, visible, ectx, params, turns,
+                                       nullptr,
+                                       defense ? &effTurns : nullptr);
         } catch (const std::exception&) {
             evals.clear();
         }
-        if (evals.empty()) return dahaiJson(heuristicDiscardPick(c));
+        if (evals.empty()) {
+            if (defense) ++defCounters.evFallbacks; // counted only (phase 5)
+            return dahaiJson(heuristicDiscardPick(c));
+        }
         // Root kokushi entry screen (batch C1, ev.h): the dama
         // discard we would actually play is the first unblocked
         // entry; the riichi comparison below must beat THAT
@@ -348,6 +372,113 @@ struct Bot {
         // pick), exactly as in EvPlayer. Riichi candidates are
         // tenpai discards and are never blocked.
         const DiscardEv& front = evals[kokushiScreenPick(c, evals)];
+
+        // Defense D1 phase 4 (--defense, default OFF): the shared
+        // selector re-ranks the same evals by V = A - L and the
+        // riichi decision runs the addendum section-4 scan, the
+        // identical code path as the sim's EvPlayer. A whole-
+        // decision selector fallback falls through to the OFF
+        // selection below on the same evals (the recorded A0
+        // decision, 8-2 guard included).
+        if (defense) {
+            const PublicInfo& info = pub.info();
+            int totalNuki = 0;
+            for (int p = 0; p < 3; ++p)
+                totalNuki += info.seats[p].nukiCount;
+            LossContext lctx;
+            lctx.info = &info;
+            lctx.self = id;
+            lctx.dealer = oya;
+            lctx.pub = visible;
+            lctx.ownHand = c;
+            lctx.remainingDraws = wallLeft;
+            lctx.honba = honba;
+            lctx.doraBand =
+                publicDoraBand(visible, doraIndicators, totalNuki);
+            SelectorInput sin;
+            sin.loss = lctx;
+            sin.a0Tile = front.tile;
+            sin.cands.reserve(evals.size());
+            for (size_t i = 0; i < evals.size(); ++i) {
+                SelectorCandidate sc;
+                sc.tile = evals[i].tile;
+                sc.A = evals[i].ev;
+                sc.winProb = evals[i].winProb;
+                sc.actionId = static_cast<int>(i);
+                sin.cands.push_back(sc);
+            }
+            const SelectionResult sel = selectDiscard(sin);
+            defCounters.addSelection(sel);
+            RiichiScanResult scan;
+            bool scanRan = false;
+            if (!sel.fallback && myScore() >= 1000) {
+                std::vector<RiichiCandidateEval> rc;
+                for (size_t i = 0; i < evals.size(); ++i) {
+                    Counts after = c;
+                    after[evals[i].tile]--;
+                    if (shantenGated(after) != 0) continue;
+                    RiichiCandidateEval rce;
+                    rce.tile = evals[i].tile;
+                    rce.actionId = static_cast<int>(i);
+                    rce.A_dama = evals[i].ev; // root A(t), addendum 4
+                    rce.L = sel.cands[i].risk.L;
+                    rce.pAny = sel.cands[i].risk.pAny;
+                    rce.safeCount = sel.cands[i].safeCount;
+                    Counts visAfter = visible;
+                    visAfter[evals[i].tile]++;
+                    EvContext rctx = ectx;
+                    rctx.ownDiscards[evals[i].tile]++;
+                    rctx.riichi = true;
+                    try {
+                        const EvResult ri =
+                            evaluateHand(after, visAfter, rctx, params,
+                                         effTurns[evals[i].tile]);
+                        if (!std::isfinite(ri.ev) ||
+                            !std::isfinite(ri.winProb) || ri.winProb < 0.0 ||
+                            ri.winProb > 1.0)
+                            rce.evalOk = false;
+                        else {
+                            rce.A_reach = ri.ev;
+                            rce.q = ri.winProb;
+                        }
+                    } catch (const std::exception&) {
+                        rce.evalOk = false; // this candidate only (6.4)
+                    }
+                    rc.push_back(rce);
+                }
+                const SelectorCandidate& selCand =
+                    sel.cands[sel.selectedIndex];
+                scan = scanRiichi(rc, selCand.V, selCand.V1,
+                                  sel.selectedTile, sel.shadowTile);
+                defCounters.addRiichiScan(scan);
+                scanRan = true;
+            }
+            if (defenseTrace) {
+                DefenseTraceContext tc;
+                tc.source = "bot";
+                tc.decisionIndex = defDecisionIndex;
+                tc.seat = id;
+                tc.dealer = oya;
+                tc.honba = honba;
+                tc.remainingDraws = wallLeft;
+                std::cerr << selectionTraceJson(
+                                 tc, sel, scanRan ? &scan : nullptr)
+                          << "\n";
+            }
+            ++defDecisionIndex;
+            if (!sel.fallback) {
+                if (scanRan && scan.declare && wallLeft >= 3) {
+                    reachDiscard = pickTileString(scan.tile);
+                    reachDiscardTsumogiri = (reachDiscard == drawn);
+                    pendingReach = true;
+                    riichiDeclared = true;
+                    daburi = firstTurnClean && ownDahaiCount == 0;
+                    return {{"type", "reach"}, {"actor", id}};
+                }
+                return dahaiJson(sel.selectedTile);
+            }
+            // Selector fallback: fall through to the OFF selection.
+        }
 
         // Riichi decision: for discards that leave a tenpai hand,
         // compare the hand's EV locked in riichi vs staying dama.
@@ -790,8 +921,14 @@ struct Bot {
 
 int main(int argc, char** argv) {
     Bot bot;
-    for (int i = 1; i < argc; i++)
-        if (std::string(argv[i]) == "--heuristic") bot.useEv = false;
+    for (int i = 1; i < argc; i++) {
+        if (std::string(argv[i]) == "--heuristic")
+            bot.useEv = false;
+        else if (std::string(argv[i]) == "--defense")
+            bot.defense = true;
+        else if (std::string(argv[i]) == "--defense-trace")
+            bot.defenseTrace = true;
+    }
     std::string line;
     while (std::getline(std::cin, line)) {
         if (line.empty()) continue;
@@ -809,6 +946,31 @@ int main(int argc, char** argv) {
             }
         }
         std::cout << bot.respond(events).dump() << std::endl;
+    }
+    if (bot.defense) {
+        const DefenseCounters& dc = bot.defCounters;
+        std::fprintf(
+            stderr,
+            "{\"type\":\"defense_counters\",\"decisions\":%ld,"
+            "\"fallbacks\":%ld,\"changed_vs_a0\":%ld,"
+            "\"changed_vs_raw_attack\":%ld,\"push\":%ld,"
+            "\"safe_natural\":%ld,\"mawashi\":%ld,\"fold_like\":%ld,"
+            "\"other_change\":%ld,\"shadow_changed\":%ld,"
+            "\"top_ties\":%ld,\"invariant_violations\":%ld,"
+            "\"riichi_scans\":%ld,\"riichi_declares\":%ld,"
+            "\"riichi_candidate_eval_failures\":%ld,"
+            "\"riichi_shadow_mode_changes\":%ld,"
+            "\"riichi_shadow_tile_changes\":%ld,"
+            "\"bypass_high_shanten\":%ld,\"ev_fallbacks\":%ld,"
+            "\"nuki_decisions\":%ld,\"tsumogiri_decisions\":%ld}\n",
+            dc.decisions, dc.fallbacks, dc.changedVsA0,
+            dc.changedVsRawAttack, dc.labelPushUnchanged,
+            dc.labelSafeNatural, dc.labelMawashi, dc.labelFoldLike,
+            dc.labelOtherChange, dc.shadowChanged, dc.topTies,
+            dc.invariantViolations, dc.riichiScans, dc.riichiDeclares,
+            dc.riichiCandidateEvalFailures, dc.riichiShadowModeChanges,
+            dc.riichiShadowTileChanges, dc.bypassHighShanten,
+            dc.evFallbacks, dc.nukiDecisions, dc.tsumogiriDecisions);
     }
     return 0;
 }

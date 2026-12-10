@@ -1,6 +1,8 @@
 #include "players.h"
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 
 #include "score.h"
 #include "shanten.h"
@@ -417,7 +419,13 @@ Action EvPlayer::onDraw(const View& v) {
         a.type = ActType::Kyushu;
         return a;
     }
-    if (v.riichi[v.self]) return tsumogiriAction(v);
+    const bool defOn = profile_.defense;
+    if (v.riichi[v.self]) {
+        // Post-riichi forced discard: phase 4 counts this path
+        // only (defense coverage is phase 5 scope).
+        if (defOn) ++defCounters_.tsumogiriDecisions;
+        return tsumogiriAction(v);
+    }
     const Counts c = c0;
     // Nuki needs a replacement draw: illegal when the wall is empty.
     // The policy guard (nukiGuardOk) additionally refuses to nuki
@@ -425,23 +433,32 @@ Action EvPlayer::onDraw(const View& v) {
     // type) -- the developer review found the unconditional policy
     // nuking every North out of a kokushi hand.
     if (c[kNorth] > 0 && v.drawable > 0 && nukiGuardOk(c)) {
+        if (defOn) ++defCounters_.nukiDecisions; // counted only (phase 5)
         Action a;
         a.type = ActType::Nuki;
         return a;
     }
-    if (profile_.bypassHighShanten && shantenFastGated(c) >= 3)
+    if (profile_.bypassHighShanten && shantenFastGated(c) >= 3) {
+        if (defOn) ++defCounters_.bypassHighShanten; // counted only
         return evHeuristicDiscard(v);
+    }
     const int turns = evTurnsAhead(v);
     const EvParams& params = profile_.params;
     const EvContext ectx = makeEvCtx(v);
     const Counts visible = visibleCounts(v);
     std::vector<DiscardEv> evals;
+    std::array<int, kTileTypes> effTurns;
+    effTurns.fill(-1);
     try {
-        evals = evaluateDiscardsEv(c, visible, ectx, params, turns);
+        evals = evaluateDiscardsEv(c, visible, ectx, params, turns,
+                                   nullptr, defOn ? &effTurns : nullptr);
     } catch (const std::exception&) {
         evals.clear();
     }
-    if (evals.empty()) return evHeuristicDiscard(v);
+    if (evals.empty()) {
+        if (defOn) ++defCounters_.evFallbacks; // counted only (phase 5)
+        return evHeuristicDiscard(v);
+    }
     // Root kokushi entry screen (batch C1, ev.h): the discard we
     // would actually play dama is the first unblocked entry, not
     // necessarily evals.front(); the riichi comparison below must
@@ -450,6 +467,111 @@ Action EvPlayer::onDraw(const View& v) {
     // resulting hands are never blocked (tenpai is never masked),
     // so the riichi scan itself is unchanged.
     const DiscardEv& front = evals[kokushiScreenPick(c, evals)];
+
+    // Defense D1 phase 4 (profile_.defense, default OFF): the
+    // shared selector re-ranks the same evals by V = A - L, and
+    // the riichi decision runs the addendum section-4 scan over
+    // every legal riichi candidate at its aligned effective T.
+    // A whole-decision selector fallback falls through to the
+    // existing OFF selection below on the same evals (that IS
+    // the recorded A0 decision, riichi guard included).
+    if (defOn) {
+        const PublicInfo info = publicInfoOf(v);
+        int totalNuki = 0;
+        for (int p = 0; p < 3; ++p) totalNuki += info.seats[p].nukiCount;
+        LossContext lctx;
+        lctx.info = &info;
+        lctx.self = v.self;
+        lctx.dealer = v.dealer;
+        lctx.pub = visible;
+        lctx.ownHand = c;
+        lctx.remainingDraws = v.drawable;
+        lctx.honba = v.honba;
+        lctx.doraBand = publicDoraBand(visible, v.doraIndicators, totalNuki);
+        SelectorInput sin;
+        sin.loss = lctx;
+        sin.a0Tile = front.tile;
+        sin.cands.reserve(evals.size());
+        for (size_t i = 0; i < evals.size(); ++i) {
+            SelectorCandidate sc;
+            sc.tile = evals[i].tile;
+            sc.A = evals[i].ev;
+            sc.winProb = evals[i].winProb;
+            sc.actionId = static_cast<int>(i);
+            sin.cands.push_back(sc);
+        }
+        const SelectionResult sel = selectDiscard(sin);
+        defCounters_.addSelection(sel);
+        RiichiScanResult scan;
+        bool scanRan = false;
+        if (!sel.fallback && v.scores[v.self] >= 1000 && v.drawable >= 3) {
+            std::vector<RiichiCandidateEval> rc;
+            for (size_t i = 0; i < evals.size(); ++i) {
+                Counts after = c;
+                after[evals[i].tile]--;
+                if (shantenFastGated(after) != 0) continue;
+                RiichiCandidateEval rce;
+                rce.tile = evals[i].tile;
+                rce.actionId = static_cast<int>(i);
+                // Aligned dama value: the root A(t) itself (the
+                // per-candidate construction below is identical
+                // to the root's, addendum section 4 reuse rule).
+                rce.A_dama = evals[i].ev;
+                rce.L = sel.cands[i].risk.L;
+                rce.pAny = sel.cands[i].risk.pAny;
+                rce.safeCount = sel.cands[i].safeCount;
+                Counts visAfter = visible;
+                visAfter[evals[i].tile]++;
+                EvContext rctx = ectx;
+                rctx.ownDiscards[evals[i].tile]++;
+                rctx.riichi = true;
+                try {
+                    const EvResult ri =
+                        evaluateHand(after, visAfter, rctx, params,
+                                     effTurns[evals[i].tile]);
+                    if (!std::isfinite(ri.ev) ||
+                        !std::isfinite(ri.winProb) || ri.winProb < 0.0 ||
+                        ri.winProb > 1.0)
+                        rce.evalOk = false;
+                    else {
+                        rce.A_reach = ri.ev;
+                        rce.q = ri.winProb;
+                    }
+                } catch (const std::exception&) {
+                    rce.evalOk = false; // this candidate only (6.4)
+                }
+                rc.push_back(rce);
+            }
+            const SelectorCandidate& selCand = sel.cands[sel.selectedIndex];
+            scan = scanRiichi(rc, selCand.V, selCand.V1, sel.selectedTile,
+                              sel.shadowTile);
+            defCounters_.addRiichiScan(scan);
+            scanRan = true;
+        }
+        if (profile_.defenseTrace && profile_.defenseTraceOut) {
+            DefenseTraceContext tc;
+            tc.source = "sim";
+            tc.decisionIndex = defDecisionIndex_;
+            tc.seat = v.self;
+            tc.dealer = v.dealer;
+            tc.honba = v.honba;
+            tc.remainingDraws = v.drawable;
+            *profile_.defenseTraceOut
+                << selectionTraceJson(tc, sel, scanRan ? &scan : nullptr)
+                << "\n";
+        }
+        ++defDecisionIndex_;
+        if (!sel.fallback) {
+            if (scanRan && scan.declare) {
+                Action a;
+                a.type = ActType::Riichi;
+                a.tileType = scan.tile;
+                return a;
+            }
+            return discardAction(sel.selectedTile, false);
+        }
+        // Selector fallback: fall through to the OFF selection.
+    }
 
     // Riichi decision, mirroring the mjai bot (incl. the audit 8-2
     // guard: the riichi candidate must also beat the best overall

@@ -3359,6 +3359,66 @@ static View drawViewOf(const std::vector<int>& types, int drawnType) {
     return v;
 }
 
+// Defense phase 4 wiring (group Z): with the profile flag ON,
+// EvPlayer's normal path runs the shared selector (counters
+// move, a trace line is emitted, the action stays a legal
+// discard / riichi of a held tile); with the flag OFF the
+// player is the pre-phase-4 one.
+static void testDefenseWiring() {
+    const std::vector<int> tiles = {10, 11, 12, 12, 13, 14, 20,
+                                    21, 22, 23, 24, 26, 25, 19};
+    {
+        View v = drawViewOf(tiles, 19);
+        EvPlayer off(evSimProfile());
+        const Action a = off.onDraw(v);
+        check("Z OFF profile discards a held tile",
+              (a.type == ActType::Discard || a.type == ActType::Riichi) &&
+                  a.tileType >= 0 && countsOf(v.hand)[a.tileType] > 0);
+        check("Z OFF profile keeps counters at zero",
+              off.defenseCounters().decisions == 0);
+    }
+    {
+        View v = drawViewOf(tiles, 19);
+        EvProfile prof = evSimProfile();
+        prof.defense = true;
+        std::ostringstream trace;
+        prof.defenseTrace = true;
+        prof.defenseTraceOut = &trace;
+        EvPlayer on(prof);
+        const Action a = on.onDraw(v);
+        const Counts c = countsOf(v.hand);
+        check("Z ON profile acts on a held tile",
+              (a.type == ActType::Discard || a.type == ActType::Riichi) &&
+                  a.tileType >= 0 && c[a.tileType] > 0);
+        check("Z ON profile ran the selector once, no fallback",
+              on.defenseCounters().decisions == 1 &&
+                  on.defenseCounters().fallbacks == 0);
+        check("Z ON profile emitted a sim trace line",
+              trace.str().find("\"type\":\"defense_decision\"") !=
+                      std::string::npos &&
+                  trace.str().find("\"source\":\"sim\"") !=
+                      std::string::npos);
+    }
+    {
+        // Tenpai shape: four sets plus two singles (8s and the
+        // drawn Wh); either single's discard leaves a tanki
+        // tenpai, so the riichi scan must run under ON.
+        const std::vector<int> tp = {9,  10, 11, 12, 13, 14, 18,
+                                     19, 20, 21, 22, 23, 25, 33};
+        View v = drawViewOf(tp, 33);
+        EvProfile prof = evSimProfile();
+        prof.defense = true;
+        EvPlayer on(prof);
+        const Action a = on.onDraw(v);
+        const Counts c = countsOf(v.hand);
+        check("Z ON tenpai fixture: riichi scan ran",
+              on.defenseCounters().riichiScans == 1);
+        check("Z ON tenpai fixture: legal action",
+              (a.type == ActType::Discard || a.type == ActType::Riichi) &&
+                  a.tileType >= 0 && c[a.tileType] > 0);
+    }
+}
+
 static void testNukiPolicyGuard() {
     // (a) Kokushi tenpai: 12 types + E pair, North held once,
     // drawn tile is a second F (pair). Missing type is C.
@@ -5588,6 +5648,7 @@ int main() {
         testDeclarationDiscardRon();
     }
     if (want("Y")) testSituationalNukiStacking();
+    if (want("Z")) testDefenseWiring();
     std::printf("test_sim_engine: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

@@ -8,6 +8,11 @@
 //                          identical per-kyoku wall seeds
 //   --log PATH             write mjai JSONL for every hanchan
 //   --validate             run the invariant checker after every event
+//   --ev-defense           defense D1 phase 4 ON for the EV seat
+//                          (default OFF; OFF reproduces the
+//                          pre-phase-4 selection exactly)
+//   --defense-trace PATH   write JSONL defense decision traces
+//                          (implies --ev-defense)
 
 #include <algorithm>
 #include <array>
@@ -83,7 +88,9 @@ int main(int argc, char** argv) {
     int evSeat = 0;
     bool crn = false;
     bool validate = false;
+    bool evDefense = false;
     std::string logPath;
+    std::string tracePath;
     for (int i = 1; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--games") && i + 1 < argc)
             games = std::atol(argv[++i]);
@@ -99,7 +106,12 @@ int main(int argc, char** argv) {
             validate = true;
         else if (!std::strcmp(argv[i], "--log") && i + 1 < argc)
             logPath = argv[++i];
+        else if (!std::strcmp(argv[i], "--ev-defense"))
+            evDefense = true;
+        else if (!std::strcmp(argv[i], "--defense-trace") && i + 1 < argc)
+            tracePath = argv[++i];
     }
+    if (!tracePath.empty()) evDefense = true; // trace implies ON
     if (profile != "live" && profile != "sim" && profile != "none") {
         std::fprintf(stderr, "unknown --ev-seat-profile: %s\n",
                      profile.c_str());
@@ -112,9 +124,23 @@ int main(int argc, char** argv) {
         logFile.open(logPath);
         opt.log = &logFile;
     }
+    std::ofstream traceFile;
+    EvProfile liveProfile = evLiveProfile();
+    EvProfile simProfile = evSimProfile();
+    if (evDefense) {
+        liveProfile.defense = true;
+        simProfile.defense = true;
+        if (!tracePath.empty()) {
+            traceFile.open(tracePath);
+            liveProfile.defenseTrace = true;
+            liveProfile.defenseTraceOut = &traceFile;
+            simProfile.defenseTrace = true;
+            simProfile.defenseTraceOut = &traceFile;
+        }
+    }
     HeuristicPlayer heur;
-    EvPlayer evLive(evLiveProfile());
-    EvPlayer evSim(evSimProfile());
+    EvPlayer evLive(liveProfile);
+    EvPlayer evSim(simProfile);
     RoleStats evStats, heurStats;
     RoleStats seatStats[3];
     long totalHanchan = 0, totalViolations = 0, totalFallbacks = 0;
@@ -173,6 +199,26 @@ int main(int argc, char** argv) {
     if (profile != "none") {
         evStats.print(profile == "live" ? "ev-live" : "ev-sim");
         heurStats.print("heuristic");
+    }
+    if (evDefense && profile != "none") {
+        const sanma::DefenseCounters& dc =
+            (profile == "live" ? evLive : evSim).defenseCounters();
+        std::printf(
+            "defense: decisions=%ld fallbacks=%ld changedA0=%ld "
+            "changedRaw=%ld push=%ld safeNatural=%ld mawashi=%ld "
+            "foldLike=%ld other=%ld shadowChanged=%ld topTies=%ld "
+            "invViol=%ld riichiScans=%ld riichiDeclares=%ld "
+            "riichiEvalFail=%ld riichiShadowMode=%ld "
+            "riichiShadowTile=%ld bypass=%ld evFallbacks=%ld "
+            "nuki=%ld tsumogiri=%ld\n",
+            dc.decisions, dc.fallbacks, dc.changedVsA0,
+            dc.changedVsRawAttack, dc.labelPushUnchanged,
+            dc.labelSafeNatural, dc.labelMawashi, dc.labelFoldLike,
+            dc.labelOtherChange, dc.shadowChanged, dc.topTies,
+            dc.invariantViolations, dc.riichiScans, dc.riichiDeclares,
+            dc.riichiCandidateEvalFailures, dc.riichiShadowModeChanges,
+            dc.riichiShadowTileChanges, dc.bypassHighShanten,
+            dc.evFallbacks, dc.nukiDecisions, dc.tsumogiriDecisions);
     }
     for (int s = 0; s < 3; ++s) {
         char label[32];

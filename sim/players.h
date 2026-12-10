@@ -4,8 +4,10 @@
 // rules via engine/ev.h), and a randomized player for fuzzing.
 
 #include <cstdint>
+#include <ostream>
 #include <random>
 
+#include "defense_select.h"
 #include "ev.h"
 #include "sim_types.h"
 
@@ -27,6 +29,17 @@ struct EvProfile {
     // SIM preset: root shanten >= 3 discards fall back to the
     // heuristic choice instead of running the DP.
     bool bypassHighShanten = false;
+    // Defense D1 phase 4 (experimental, default OFF): when on,
+    // the normal-discard decision and the riichi decision run
+    // through the shared selector / riichi V scan
+    // (engine/defense_select.h). When off, onDraw passes
+    // through the existing selection unchanged -- no candidate
+    // order, RNG, or cache behavior differs.
+    bool defense = false;
+    // JSONL defense traces (same schema as the bot) go to this
+    // stream when set; counters accumulate regardless.
+    bool defenseTrace = false;
+    std::ostream* defenseTraceOut = nullptr;
 };
 
 EvProfile evLiveProfile(); // shipped bot v1 defaults
@@ -51,8 +64,16 @@ public:
                  int tileType) override;
     Action onNuki(const View& v, int actor) override;
 
+    // Defense counters accumulated over this player's decisions
+    // (meaningful only when the profile has defense on).
+    const sanma::DefenseCounters& defenseCounters() const {
+        return defCounters_;
+    }
+
 private:
     EvProfile profile_;
+    sanma::DefenseCounters defCounters_;
+    long defDecisionIndex_ = 0;
 };
 
 class RandomPlayer : public Player {
