@@ -25,12 +25,15 @@
 #   measure-<base_seed>-chunk<idx>.jsonl  sim_run --log (mjai JSONL)
 #   measure-<base_seed>-chunk<idx>.trace.jsonl  defense decision trace
 #                                         (only when DEFENSE is on)
+#   measure-<base_seed>-chunk<idx>.latency.jsonl  root EV latency (only when EV_LATENCY=1)
 #
 # Optional env:
 #   VALIDATE=1|0   pass --validate to sim_run (default 1)
 #   DEFENSE=1|0    pass --ev-defense + --defense-trace to sim_run
 #                  (default 0; unset/0 keeps the exact pre-defense
 #                  command line, so OFF measurements are unchanged)
+#   COMMON_TURN_CAP=1  pass --ev-common-turn-cap to sim_run (default 0)
+#   EV_LATENCY=1  pass --ev-latency-log with the chunk's output path (default 0)
 #   TOTAL_SETS=N   if set (and CHUNKS set), the last chunk runs only the
 #                  remaining sets, e.g. TOTAL_SETS=167 with 6 chunks x 28
 #                  games makes the last chunk 27 games (the local baseline).
@@ -81,9 +84,16 @@ if [ "${DEFENSE:-0}" = "1" ] || [ "${DEFENSE:-0}" = "true" ]; then
   TRACE="$OUT_DIR/${NAME}.trace.jsonl"
   ARGS="$ARGS --ev-defense --defense-trace $TRACE"
 fi
+if [ "${COMMON_TURN_CAP:-0}" = "1" ]; then
+  ARGS="$ARGS --ev-common-turn-cap"
+fi
+LATENCY_ARGS=()
+if [ "${EV_LATENCY:-0}" = "1" ]; then
+  LATENCY_ARGS=(--ev-latency-log "$OUT_DIR/${NAME}.latency.jsonl")
+fi
 
 # shellcheck disable=SC2086
-"$SIM_RUN" $ARGS >> "$LOG" 2>&1
+"$SIM_RUN" $ARGS "${LATENCY_ARGS[@]}" >> "$LOG" 2>&1
 RC=$?
 echo "=== chunk $IDX done exit=$RC ===" >> "$LOG"
 exit $RC

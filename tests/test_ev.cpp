@@ -3,6 +3,7 @@
 
 #include "ev.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <iostream>
@@ -938,6 +939,102 @@ int main() {
             if (h14[d] > 0 && effOff[d] != 7) allFull = false;
         check("effTurns: caps/back off reports the full horizon",
               allFull);
+    }
+
+    // ---- Opt-in common root horizon --------------------------------
+    {
+        const Counts root2 = hand({"1p", "4p", "7p", "3s", "3s", "5s", "8s",
+                                   "8s", "9s", "9s", "E", "W", "W", "P"});
+        struct Fixture {
+            Counts tiles;
+            int minSh;
+            int maxSh;
+            bool triggers;
+            int turns = 12;
+        };
+        const Fixture fixtures[] = {
+            // Breaking one of four pairs can disable the chiitoi gate.
+            {root2, 2, 5, true}, // legacy max T = 5 + 2 = 7
+            {hand({"9m", "3p", "4p", "8p", "1s", "2s", "2s", "3s", "4s",
+                   "4s", "E", "S", "P", "C"}), 4, 5, true},
+            {hand({"1m", "4p", "4p", "4p", "6p", "9p", "1s", "2s", "5s",
+                   "E", "S", "W", "N", "C"}), 5, 6, true},
+            {hand({"1m", "9m", "2p", "5p", "3s", "3s", "5s", "6s", "8s",
+                   "E", "W", "N", "P", "C"}), 6, 6, true},
+            {hand({"2p", "3p", "3p", "4p", "5p", "6p", "7p", "3s", "4s",
+                   "5s", "6s", "7s", "9s", "9s"}), 0, 1, false},
+            {hand({"1p", "2p", "3p", "5p", "5p", "5p", "6p", "9p", "9p",
+                   "3s", "4s", "5s", "7s", "C"}), 1, 2, false},
+            {hand({"9m", "5p", "7p", "9p", "1s", "3s", "3s", "5s", "7s",
+                   "E", "E", "E", "N", "P"}), 3, 4, false},
+            {root2, 2, 5, false, 6}, // legacy max T exactly 6
+        };
+        const EvParams off;
+        check("common turn cap: default off", !off.commonTurnCapEnabled);
+        EvParams on = off;
+        on.commonTurnCapEnabled = true;
+        // SIM's smaller 2-shanten tier also verifies that a triggered
+        // comparison raises shorter candidate horizons to the common T.
+        on.tierCapShanten2 = 5;
+        EvParams sameTiersOff = on;
+        sameTiersOff.commonTurnCapEnabled = false;
+        for (const auto& f : fixtures) {
+            const std::string name = "common turn cap: root" + std::to_string(f.minSh)
+                                     + " T=" + std::to_string(f.turns);
+            int minSh = kTileTypes;
+            int maxSh = -1;
+            std::size_t candidateCount = 0;
+            for (int d = 0; d < kTileTypes; ++d) {
+                if (f.tiles[d] == 0) continue;
+                Counts after = f.tiles;
+                --after[d];
+                const int sh = shantenFastGated(after);
+                minSh = std::min(minSh, sh);
+                maxSh = std::max(maxSh, sh);
+                ++candidateCount;
+            }
+            check(name + " fixture shanten", minSh == f.minSh && maxSh == f.maxSh);
+            Counts visible = zero;
+            if (f.minSh >= 2) {
+                // Bound DP branching in the horizon-only fixtures.
+                for (int d = 0; d < kTileTypes; ++d)
+                    if (f.tiles[d] == 0 && !isSanmaPhantom(d)) visible[d] = 4;
+            }
+            std::array<int, kTileTypes> eff{};
+            int common = 99;
+            const auto evals = evaluateDiscardsEv(f.tiles, visible, ctx(false), on,
+                                                  f.turns, nullptr, &eff, nullptr,
+                                                  &common);
+            check(name + " reports cap and all candidates",
+                  common == (f.triggers ? 6 : -1) && evals.size() == candidateCount);
+            if (f.triggers) {
+                bool sharedHorizon = true;
+                for (int d = 0; d < kTileTypes; ++d)
+                    sharedHorizon &= eff[d] == (f.tiles[d] > 0 ? 6 : -1);
+                check(name + " uses T=6 for all discards", sharedHorizon);
+                if (f.minSh == 6)
+                    check(name + " all EVs zero",
+                          std::all_of(evals.begin(), evals.end(),
+                                      [](const DiscardEv& e) { return e.ev == 0; }));
+                continue;
+            }
+            std::array<int, kTileTypes> legacyEff{};
+            const auto legacy = evaluateDiscardsEv(f.tiles, visible, ctx(false),
+                                                   sameTiersOff, f.turns,
+                                                   nullptr, &legacyEff);
+            const bool same = evals.size() == legacy.size() &&
+                std::equal(evals.begin(), evals.end(), legacy.begin(),
+                           [](const DiscardEv& a, const DiscardEv& b) {
+                               return a.tile == b.tile && a.ev == b.ev &&
+                                      a.winProb == b.winProb &&
+                                      a.winProbTsumo == b.winProbTsumo &&
+                                      a.winProbRon == b.winProbRon;
+                           });
+            check(name + " matches OFF values and horizons", same && eff == legacyEff);
+            if (f.minSh == 0)
+                check(name + " tenpai shanten-back keeps aligned T=9",
+                      eff[tileIndex("3p")] == 9 && eff[tileIndex("9s")] == 9);
+        }
     }
 
     // ---- Root non-finite propagation (defense phase 4, addendum

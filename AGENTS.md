@@ -132,6 +132,12 @@ gh workflow run measure.yml -f base_seed=<seed> -f games_per_chunk=28 -f chunks=
 ./build/sanma_bot --defense-trace                             # bot のトレース＋終了時カウンタ（引数なしフラグ、stderr へ出力。sim_run 側とは形が違う）
 ```
 
+共通 T 上限は既定 OFF。sim_run は `--ev-common-turn-cap` / `--ev-no-common-turn-cap`、
+bot は `--common-turn-cap` / `--no-common-turn-cap` で切り替える。
+sim_run の `--ev-latency-log <path>` で root 評価の JSONL を記録する。
+測定チャンクでは `COMMON_TURN_CAP=1` と `EV_LATENCY=1`、measure ワークフローでは
+`common_turn_cap` と `ev_latency` でそれぞれ有効にできる。
+
 ゲート系ツールの入口（実行方法の正本は Makefile 内コメント）：
 
 ```sh
