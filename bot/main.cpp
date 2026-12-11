@@ -32,8 +32,9 @@
 // ukeire discards, riichi on tenpai with >= 2 winning copies left,
 // ron only while riichi'd, no furiten check), for A/B comparisons.
 //
-// Wall tracking: sanma starts with 55 drawable tiles (108 total - 39
-// dealt - 14 dead wall). Every tsumo event decrements the estimate,
+// Wall tracking: the stream has 55 draws including the dealer's first
+// tile. A 14-tile dealer deal has already used one. Each tsumo decrements
+// the remaining count,
 // rinshan draws included: they are carved out of the live wall's
 // tail (the sim's drawable() shrinks on them too), so the count
 // reaches zero exactly at the haitei draw/discard. The rinshan flag
@@ -162,6 +163,7 @@ struct InputMachine {
     std::array<Seat, 3> seats;
     std::string windowTile;
     std::string latestDraw;
+    bool implicitDealerDraw = false; // Initial draw identity is absent from the deal.
     bool discardFromLiveDraw = false;
     json supplement; // Call under ron review until dora or the replacement draw.
     int replacements = 0;
@@ -169,6 +171,7 @@ struct InputMachine {
     int delayedDora = 0;
     int discardDora = 0;
     Counts visibleRed{};
+    Counts unspecifiedRedIndicators{};
     std::array<bool, 3> winners{};
     bool ronResult = false;
 
@@ -221,7 +224,8 @@ struct InputMachine {
         for (const auto& seat : seats) count(seat.concealed);
         for (int i = 0; i < kTileTypes; ++i) {
             if (total[i] > 4 || red[i] > 1) return false;
-            if ((i == 13 || i == 22) && total[i] - red[i] > 3) return false;
+            if ((i == 13 || i == 22) &&
+                total[i] - red[i] - unspecifiedRedIndicators[i] > 3) return false;
         }
         return true;
     }
@@ -230,6 +234,13 @@ struct InputMachine {
         const int idx = tileIndex(name);
         ++visible[idx];
         if (isRedFive(name)) ++visibleRed[idx];
+    }
+
+    void exposeIndicator(const std::string& name) {
+        const int idx = tileIndex(name);
+        doraIndicators.push_back(idx);
+        expose(name);
+        if (name == "5p" || name == "5s") ++unspecifiedRedIndicators[idx];
     }
 
     std::vector<std::string>& holding(int actor) {
@@ -280,8 +291,11 @@ struct InputMachine {
         const int mySeat = id;
         *this = InputMachine{};
         id = mySeat;
-        for (int p = 0; p < 3; ++p)
-            if (!tiles(ev["tehai"][p], 13, p != id, holding(p))) return false;
+        implicitDealerDraw = ev["tehai"][dealer].size() == 14;
+        for (int p = 0; p < 3; ++p) {
+            const size_t count = p == dealer && implicitDealerDraw ? 14 : 13;
+            if (!tiles(ev["tehai"][p], count, p != id, holding(p))) return false;
+        }
         scores = std::move(startingScores);
         oya = turn = dealer;
         honba = integer(ev, "honba", -1, 0, 1000000);
@@ -289,9 +303,16 @@ struct InputMachine {
         honba = std::max(0, honba);
         bakaze = tileIndex(wind);
         jikaze = 27 + (id - oya + 3) % 3;
-        doraIndicators.push_back(tileIndex(marker));
-        expose(marker);
-        phase = Phase::AwaitDraw;
+        exposeIndicator(marker);
+        if (implicitDealerDraw) {
+            --wallLeft;
+            latestDraw = "?";
+            discardFromLiveDraw = true;
+            if (dealer == id) ++ownDrawCount;
+            phase = Phase::AwaitDiscard;
+        } else {
+            phase = Phase::AwaitDraw;
+        }
         return true;
     }
 
@@ -416,6 +437,7 @@ struct InputMachine {
         if (phase != Phase::AwaitDraw || actor != turn || immediateDora || discardDora)
             return false;
         --wallLeft;
+        implicitDealerDraw = false;
         latestDraw = name;
         discardFromLiveDraw = !pendingRinshan;
         holding(actor).push_back(name);
@@ -435,8 +457,10 @@ struct InputMachine {
             !ev.contains("tsumogiri") || !ev["tsumogiri"].is_boolean()) return false;
         const bool tsumogiri = ev["tsumogiri"].get<bool>();
         if ((tsumogiri && latestDraw.empty()) || (seats[actor].accepted && !tsumogiri) ||
-            !take(actor, name, tsumogiri, !tsumogiri && !latestDraw.empty()))
+            !take(actor, name, tsumogiri && !implicitDealerDraw,
+                  !tsumogiri && !latestDraw.empty() && !implicitDealerDraw))
             return false;
+        implicitDealerDraw = false;
         seats[actor].river.push_back({name});
         seats[actor].ippatsu = false;
         if (actor == id) {
@@ -497,8 +521,7 @@ struct InputMachine {
         if (immediateDora) --immediateDora;
         else if (discardDora) --discardDora;
         else return false;
-        doraIndicators.push_back(tileIndex(name));
-        expose(name);
+        exposeIndicator(name);
         return true;
     }
 
@@ -520,8 +543,16 @@ struct InputMachine {
                    (latestDraw != "?" && !name.empty() && name != latestDraw)) {
             return false;
         }
-        if (phase == Phase::AwaitDiscard && latestDraw == "?" && !name.empty())
-            holding(actor).back() = name;
+        if (phase == Phase::AwaitDiscard && latestDraw == "?" && !name.empty()) {
+            auto& held = holding(actor);
+            if (!implicitDealerDraw) {
+                held.back() = name;
+            } else if (std::find(held.begin(), held.end(), name) == held.end()) {
+                const auto unknown = std::find(held.begin(), held.end(), "?");
+                if (unknown == held.end()) return false;
+                *unknown = name;
+            }
+        }
         winners[actor] = true;
         supplement = nullptr;
         phase = Phase::KyokuOver;
@@ -623,10 +654,28 @@ struct InputMachine {
     }
 
     bool apply(const json& event, std::vector<json>& committed) {
-        if (!event.is_object() || !transition(event, committed) || !physical()) return false;
+        if (!event.is_object()) return false;
         const auto type = string(event, "type");
+        if (type == "start_kyoku" && !event.contains("tehai") && event.contains("tehais")) {
+            auto normalized = event;
+            normalized["tehai"] = event["tehais"];
+            return apply(normalized, committed);
+        }
+        if (type == "dora" && !event.contains("pai") && event.contains("dora_marker")) {
+            auto normalized = event;
+            normalized["pai"] = event["dora_marker"];
+            return apply(normalized, committed);
+        }
+        if (type == "nukidora" && !event.contains("pai")) {
+            auto normalized = event;
+            normalized["pai"] = "N";
+            return apply(normalized, committed);
+        }
+        if (!transition(event, committed) || !physical()) return false;
         if (type != "reach_accepted" && type != "ankan" &&
             type != "kakan" && type != "nukidora") committed.push_back(event);
+        if (type == "start_kyoku" && implicitDealerDraw)
+            committed.push_back({{"type", "tsumo"}, {"actor", oya}});
         return true;
     }
 };

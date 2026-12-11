@@ -148,6 +148,8 @@ static void inputRegressions() {
     rejected("input: missing pai rolls back draw", {{"type", "dahai"}, {"actor", 1}});
     rejected("input: non-sanma tile rolls back draw", dahai(1, "2m"));
     rejected("input: nuki must be North", event("nukidora", 1, "E"));
+    rejected("input: nuki with explicit null is invalid",
+             {{"type", "nukidora"}, {"actor", 1}, {"pai", nullptr}});
     rejected("input: seat cannot wrap integer range",
              {{"type", "tsumo"}, {"actor", 4294967297ULL}, {"pai", "?"}}, false);
     rejected("input: scalar element rolls back draw", 7);
@@ -233,9 +235,10 @@ static void inputRegressions() {
     Bot nuki;
     init(nuki);
     feed(nuki, draw1);
-    feed(nuki, event("nukidora", 1, "N"));
-    check("input: pending nuki leaves tile and supplement in place",
+    feed(nuki, {{"type", "nukidora"}, {"actor", 1}});
+    check("input: omitted nuki pai opens a North response window",
           nuki.phase == InputMachine::Phase::ResponseWindow &&
+          nuki.windowTile == "N" && nuki.supplement["pai"] == "N" &&
           nuki.seats[1].concealed.size() == 14 && nuki.replacements == 0);
     check("input: replacement must be same seat and aborted batch spends nothing",
           nuki.process(json::array({draw1, draw1})) == none && nuki.replacements == 0 &&
@@ -255,7 +258,7 @@ static void inputRegressions() {
     json daiminkan = {{"type", "daiminkan"}, {"actor", 2}, {"target", 1},
                       {"pai", "C"}, {"consumed", {"C", "C", "C"}}};
     feed(delayed, daiminkan);
-    const json dora = {{"type", "dora"}, {"pai", "7p"}};
+    const json dora = {{"type", "dora"}, {"dora_marker", "7p"}};
     check("input: daiminkan cannot reveal dora before replacement or discard",
           feed(delayed, dora) == none && delayed.doraIndicators.size() == 1 &&
           delayed.phase == InputMachine::Phase::AwaitDraw && delayed.turn == 2);
@@ -265,7 +268,7 @@ static void inputRegressions() {
           delayed.process(json::array({dahai(2, "5s"), dora})).value("type", "") == "hora" &&
           delayed.doraIndicators.size() == 2 &&
           delayed.phase == InputMachine::Phase::ResponseWindow && delayed.turn == 2);
-    check("input: valid dora on next line has no response",
+    check("input: dora_marker alias on next line has no response",
           feed(split, dahai(2, "5s")).value("type", "") == "hora" &&
           feed(split, dora) == none && split.doraIndicators.size() == 2);
 
@@ -311,10 +314,96 @@ static void inputRegressions() {
         }
     }
 
+    for (const char* five : {"5p", "5s"}) {
+        auto deal = makeStream()[1];
+        const int idx = tileIndex(five);
+        deal["dora_marker"] = five;
+        deal["tehai"][1][0] = five;
+        deal["tehai"][2][0] = five;
+        Bot indicator;
+        feed(indicator, {{"type", "start_game"}, {"id", 0}});
+        feed(indicator, deal);
+        feed(indicator, event("tsumo", 1, five));
+        check("input: fourth five exceeds stock even with an unspecified indicator",
+              indicator.phase == InputMachine::Phase::AwaitDraw);
+        // With the three known ordinary copies, the indicator can be red.
+        feed(indicator, draw1);
+        feed(indicator, dahai(1, "C"));
+        const auto red = std::string(five) + "r";
+        feed(indicator, event("tsumo", 2, red.c_str()));
+        check("input: fifth physical copy of indicator type is rejected",
+              indicator.phase == InputMachine::Phase::ResponseWindow &&
+              indicator.unspecifiedRedIndicators[idx] == 1);
+
+        deal["tehai"][2][0] = "?";
+        Bot drawThird;
+        feed(drawThird, {{"type", "start_game"}, {"id", 0}});
+        feed(drawThird, deal);
+        feed(drawThird, event("tsumo", 1, five));
+        check("input: legal third ordinary five is accepted with an ambiguous indicator",
+              drawThird.phase == InputMachine::Phase::AwaitDiscard &&
+              drawThird.wallLeft == 54);
+    }
+}
+
+static void wallConventionRegressions() {
+    using Phase = InputMachine::Phase;
+    // A full wall trajectory, with no calls and a known stock for discards.
+    auto deal = makeStream()[1];
+    deal["oya"] = 0;
+    deal["tehais"] = deal["tehai"];
+    deal.erase("tehai");
+    const auto initial = deal["tehais"][0].get<std::vector<std::string>>();
+    std::vector<std::string> stock;
+    for (int idx = 0; idx < kTileTypes; ++idx) {
+        if (idx > 0 && idx < 8) continue;
+        const std::string name = tileName(idx);
+        const int copies = (name == "5p" || name == "5s") ? 3 : 4;
+        const int used = std::count(initial.begin(), initial.end(), name) + (name == "9p");
+        for (int i = used; i < copies; ++i) stock.push_back(name);
+    }
+    for (bool implicit : {false, true}) {
+        Bot bot;
+        bot.useEv = false;
+        auto feed = [&](const json& ev) { bot.process(json::array({ev})); };
+        auto start = deal;
+        if (implicit) start["tehais"][0].insert(start["tehais"][0].begin(), stock[0]);
+        feed({{"type", "start_game"}, {"id", 0}});
+        feed(start);
+        check("input: tehais deal starts in the correct wall convention",
+              bot.phase == (implicit ? Phase::AwaitDiscard : Phase::AwaitDraw) &&
+              bot.wallLeft == (implicit ? 54 : 55) &&
+              bot.ownDrawCount == (implicit ? 1 : 0) &&
+              bot.pub.info().seats[0].draws == (implicit ? 1 : 0));
+        bool drawCounts = true;
+        for (int i = 0; i < 55; ++i) {
+            const int actor = i % 3;
+            const char* pai = stock[i].c_str();
+            if (i != 0 || !implicit) feed(event("tsumo", actor, actor == 0 ? pai : "?"));
+            drawCounts &= bot.phase == Phase::AwaitDiscard && bot.wallLeft == 54 - i;
+            if (i == 51 || i == 52) {
+                Bot probe = bot;
+                probe.process(json::array({{{"type", "reach"}, {"actor", actor}}}));
+                check("input: reach accepted at three draws left and rejected at two",
+                      probe.seats[actor].declaring == (i == 51));
+            }
+            feed(dahai(actor, pai));
+        }
+        check("input: both deal formats exhaust the wall on the last live discard",
+              drawCounts && bot.phase == Phase::ResponseWindow &&
+              bot.wallLeft == 0 && bot.discardFromLiveDraw);
+        feed({{"type", "ryukyoku"}});
+        check("input: exhaustive draw ends the round", bot.phase == Phase::KyokuOver);
+        feed({{"type", "end_kyoku"}});
+        feed(deal);
+        check("input: next round starts after exhaustive draw",
+              bot.phase == Phase::AwaitDraw && bot.wallLeft == 55);
+    }
 }
 
 int main() {
     inputRegressions();
+    wallConventionRegressions();
     const std::vector<json> events = makeStream();
     const size_t n = events.size();
 
