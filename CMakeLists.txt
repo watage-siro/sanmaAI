@@ -11,7 +11,8 @@ if(ipo_supported)
     set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
 endif()
 
-add_library(engine engine/shanten.cpp engine/score.cpp engine/ev.cpp)
+add_library(engine engine/shanten.cpp engine/score.cpp engine/legal.cpp
+    engine/ev.cpp engine/defense.cpp engine/defense_select.cpp)
 target_include_directories(engine PUBLIC engine)
 
 add_executable(test_shanten tests/test_shanten.cpp)
