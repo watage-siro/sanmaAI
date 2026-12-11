@@ -6212,5 +6212,8 @@ int main() {
         testAllLastDealerTopStop();
     }
     std::printf("test_sim_engine: %d passed, %d failed\n", g_pass, g_fail);
-    return g_fail ? 1 : 0;
+    if (g_pass == 0 && g_fail == 0)
+        std::fprintf(stderr, "test_sim_engine: no tests selected (SIM_TEST_ONLY=%s)\n",
+                     only ? only : "(unset)");
+    return g_fail || g_pass == 0 ? 1 : 0;
 }

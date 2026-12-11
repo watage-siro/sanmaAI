@@ -364,6 +364,10 @@ int doBuild(const std::string& out, const std::vector<std::string>& logs) {
             rep.onEvent(json::parse(line));
         }
     }
+    if (rep.captured.empty()) {
+        std::cerr << "build: no positions captured\n";
+        return 1;
+    }
     std::ofstream os(out);
     if (!os) {
         std::cerr << "cannot write " << out << "\n";
@@ -565,6 +569,10 @@ int doCheck(const std::string& path, int cachePow2) {
               << " inserts=" << aggLive.cacheInserts
               << " evictions=" << aggLive.cacheEvictions << "\n";
     (void)fromBits;
+    if (compared == 0) {
+        std::cerr << "check: no discards compared\n";
+        return 1;
+    }
     return mismatches ? 1 : 0;
 }
 

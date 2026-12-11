@@ -306,6 +306,27 @@ bool apiLegal(const LegalState& state, const WindowContext& window, Action a) {
     return isLegal(state, window, legalActionFor(a));
 }
 
+bool enumerationMatches(const LegalState& state, const WindowContext& window,
+                        const std::vector<LegalAction>& listed) {
+    if (!std::all_of(listed.begin(), listed.end(),
+                     [&](LegalAction a) { return isLegal(state, window, a); }))
+        return false;
+
+    auto agrees = [&](LegalAction a) {
+        const bool present = std::find(listed.begin(), listed.end(), a) != listed.end();
+        return present == isLegal(state, window, a);
+    };
+    for (auto kind : {LegalActionKind::Pass, LegalActionKind::Tsumo, LegalActionKind::Ron,
+                      LegalActionKind::Pon, LegalActionKind::Daiminkan,
+                      LegalActionKind::Nuki, LegalActionKind::Kyushu})
+        if (!agrees({kind})) return false;
+    for (auto kind : {LegalActionKind::Discard, LegalActionKind::Riichi,
+                      LegalActionKind::Ankan, LegalActionKind::Kakan})
+        for (int tile = 0; tile < kTileTypes; ++tile)
+            if (!agrees({kind, tile})) return false;
+    return true;
+}
+
 bool engineLegal(const Game& game, const Decision& d, Action a) {
     const View& v = d.view;
     const Context& c = d.context;
@@ -635,6 +656,7 @@ struct Report {
     size_t probes = 0;
     size_t layerA = 0;
     size_t layerAApi = 0;
+    size_t layerAEnumeration = 0;
     size_t known = 0;
     size_t layerB = 0;
     size_t layerC = 0;
@@ -807,8 +829,10 @@ void checkFixtures(Report& report) {
         const LegalState state = legalStateFor(d.view);
         const WindowContext window = legalWindowFor(d.context);
         const bool api = apiLegal(state, window, a);
+        const bool enumeration = enumerationMatches(state, window, legalActions(state, window));
         const Outcome predicted = expectedFlow(d, abort, a, independent);
         if (candidate && independent == expected && actual == expected && api == expected &&
+            enumeration &&
             (!flow || predicted == *flow))
             return;
 
@@ -818,7 +842,8 @@ void checkFixtures(Report& report) {
             << location(0, -1, report.fixtures, d, categories(d, abort), a)
             << " kans=" << hand.kans[0] << '/' << hand.kans[1] << '/' << hand.kans[2]
             << " candidate_present=" << candidate << " expected=" << expected
-            << " independent=" << independent << " engine=" << actual << " api=" << api;
+            << " independent=" << independent << " engine=" << actual << " api=" << api
+            << " enumeration_matches=" << enumeration;
         if (flow)
             out << " expected_flow=" << outcomeName(*flow)
                 << " predicted_flow=" << outcomeName(predicted);
@@ -846,8 +871,20 @@ void checkFixtures(Report& report) {
     };
     // Two copies enable Pon at the predicate layer. Post-discard four-kan
     // abort masks the call even though some live tiles remain.
-    check("four-kan-distributed-pon", distributed("W W 1p 2p 3p 4p 6p 7s 8s 9s"),
-          {ActType::Pon}, true, Outcome::Ignored);
+    const auto ponDecision = distributed("W W 1p 2p 3p 4p 6p 7s 8s 9s");
+    check("four-kan-distributed-pon", ponDecision, {ActType::Pon}, true, Outcome::Ignored);
+    {
+        ++report.fixtures;
+        const auto state = legalStateFor(ponDecision.view);
+        const auto window = legalWindowFor(ponDecision.context);
+        auto missingPon = legalActions(state, window);
+        const LegalAction pon{LegalActionKind::Pon};
+        missingPon.erase(std::remove(missingPon.begin(), missingPon.end(), pon), missingPon.end());
+        if (enumerationMatches(state, window, missingPon)) {
+            ++report.fixtureFailures;
+            report.detail("FIXTURE enumeration-missing-pon: legalActions omission went undetected");
+        }
+    }
     // Three copies would enable Daiminkan below the cap. The cap itself
     // forbids a fifth kan, before considering the four-kan flow mask.
     check("four-kan-distributed-daiminkan", distributed("W W W 1p 2p 3p 4p 6p 8s 9s"),
@@ -984,6 +1021,10 @@ void checkGame(const Options& opt, int gameIndex, Report& report) {
         const Categories tags = categories(d, abort);
         auto describe = [&](Action a) { return location(seed, gameIndex, index, d, tags, a); };
 
+        if (!enumerationMatches(state, window, legalActions(state, window))) {
+            ++report.layerAEnumeration;
+            report.detail("A " + describe(d.chosen) + " legalActions differs from isLegal");
+        }
         bool sampled = false;
         for (size_t k = 0; k < tags.size(); ++k) {
             if (!tags.test(k)) continue;
@@ -1068,14 +1109,19 @@ int run(const Options& opt) {
               << "fixtures=" << report.fixtures << " failures=" << report.fixtureFailures << '\n'
               << "mismatches A-unexplained=" << report.layerA
               << " A-api-unexplained=" << report.layerAApi
+              << " A-enumeration-unexplained=" << report.layerAEnumeration
               << " A-known-four-kan-call-masking=" << report.known
               << " B=" << report.layerB << " C=" << report.layerC << '\n'
               << "probe self-check original=" << report.matchedSamples
               << " draw-pass=" << report.illegalPassChecks
               << " failures=" << report.selfFailures << '\n';
     for (const auto& detail : report.details) std::cout << "  " << detail << '\n';
-    return report.fixtureFailures || report.layerA || report.layerAApi || report.layerB ||
-           report.layerC || report.selfFailures ? 1 : 0;
+    if (report.candidates == 0) {
+        std::cerr << "legal_oracle: no candidates compared\n";
+        return 1;
+    }
+    return report.fixtureFailures || report.layerA || report.layerAApi ||
+           report.layerAEnumeration || report.layerB || report.layerC || report.selfFailures ? 1 : 0;
 }
 
 } // namespace
