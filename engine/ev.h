@@ -52,6 +52,12 @@ struct EvParams {
     int tierCapShanten2 = 6;
     int tierHighSlack = 2;
 
+    // Root discard comparison only: use a common T=6 when minSh >= 2
+    // and at least one candidate would otherwise use a longer horizon.
+    // Default ON since 2026-12-11 after the speed and strength gates passed.
+    // Opt out with sim_run --ev-no-common-turn-cap or bot --no-common-turn-cap.
+    bool commonTurnCapEnabled = true;
+
     // Bounded flat DP memo: 2^cachePow2 entries, ~64 B each
     // (two 128-bit keys + four doubles: ev, win prob and its
     // tsumo/ron split). Evictions only cost recomputation;
@@ -235,12 +241,11 @@ EvResult evaluateHand(const Counts& hand, const Counts& visible,
 // Optional metadata (defense phase 4, rulings addendum section
 // 4 -- a narrow, explicit exception to the repo plan's "ev.cpp
 // unchanged" rule for phase 4): when `effTurns` is non-null it
-// is filled, per tile type, with the effective horizon (the
-// tierTurns result) that type's root candidate was evaluated
-// at, or -1 for types not in hand. It captures a value the
-// function already computes; the returned vector, its order
-// and every numeric field are unchanged, and callers that pass
-// nullptr observe no difference.
+// is filled, per tile type, with the horizon actually used for
+// that candidate (after any common cap), or -1 for types not
+// in hand. Optional `commonTurns` reports the shared horizon
+// when the cap triggers, or -1 otherwise. Requesting either
+// output has no effect on evaluation.
 //
 // `rootInvalid` (delta re-verification of must-fix 2) is the
 // opt-in failure channel for the addendum 6.4 boundary: when
@@ -262,7 +267,8 @@ std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,
                                           EvStats* stats = nullptr,
                                           std::array<int, kTileTypes>*
                                               effTurns = nullptr,
-                                          bool* rootInvalid = nullptr);
+                                          bool* rootInvalid = nullptr,
+                                          int* commonTurns = nullptr);
 
 // ---- Root-level hand-building policies (post-redesign batch C1) ----
 //

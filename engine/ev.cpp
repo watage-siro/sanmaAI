@@ -1441,7 +1441,8 @@ std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,
                                           int turns, EvStats* stats,
                                           std::array<int, kTileTypes>*
                                               effTurns,
-                                          bool* rootInvalid) {
+                                          bool* rootInvalid,
+                                          int* commonTurns) {
     turns = std::min(turns, 31); // see evaluateHand
     if (effTurns) effTurns->fill(-1);
     // Shanten of every resulting hand and the minimum over discards.
@@ -1497,6 +1498,17 @@ std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,
                        ? std::min(turns, params.tierCapShanten1)
                        : std::min(turns, params.tierCapShanten2);
     const int baseTurns = anyBack ? cmpTurns : turns;
+    constexpr int kCommonTurnCap = 6;
+    int sharedTurns = -1;
+    if (params.commonTurnCapEnabled && minSh >= 2) {
+        for (int d = 0; d < kTileTypes; ++d) {
+            if (hand[d] > 0 && tierTurns(sh13[d], baseTurns, params) > kCommonTurnCap) {
+                sharedTurns = kCommonTurnCap;
+                break;
+            }
+        }
+    }
+    if (commonTurns) *commonTurns = sharedTurns;
     std::vector<DiscardEv> out;
     EvStats accStats;
     bool haveStats = false;
@@ -1531,7 +1543,9 @@ std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,
         ctxAfter.ownDiscards[d]++;
         if (!workspace) workspace.emplace(params.cachePow2);
         Evaluator evD(visAfter, ctxAfter, params, &*workspace, &scoreWorkspace);
-        const int effT = tierTurns(sh13[d], baseTurns, params);
+        const int effT = sharedTurns >= 0
+                             ? sharedTurns
+                             : tierTurns(sh13[d], baseTurns, params);
         EvPair r = evD.valueRoot(h13, effT);
         if (effTurns) (*effTurns)[d] = effT;
         out.push_back({d, r.ev, r.wp, r.wpT, r.wpR});

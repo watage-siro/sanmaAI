@@ -95,6 +95,7 @@ struct Bot {
     // are dumped to stderr at EOF.
     bool defense = false;
     bool defenseTrace = false;
+    EvParams evParams;
     DefenseCounters defCounters;
     long defDecisionIndex = 0;
 
@@ -363,7 +364,7 @@ struct Bot {
             return {{"type", "nukidora"}, {"actor", id}, {"pai", "N"}};
         }
         const int turns = turnsAhead();
-        const EvParams params;
+        const EvParams& params = evParams;
         EvContext ectx = makeEvCtx();
         std::vector<DiscardEv> evals;
         std::array<int, kTileTypes> effTurns;
@@ -1058,6 +1059,10 @@ int main(int argc, char** argv) {
             bot.defense = true;
         else if (std::string(argv[i]) == "--defense-trace")
             bot.defenseTrace = true;
+        else if (std::string(argv[i]) == "--common-turn-cap")
+            bot.evParams.commonTurnCapEnabled = true;
+        else if (std::string(argv[i]) == "--no-common-turn-cap")
+            bot.evParams.commonTurnCapEnabled = false;
     }
     std::string line;
     while (std::getline(std::cin, line)) {

@@ -87,7 +87,8 @@ void benchShantenFast() {
 
 void benchEvCase(const char* name, const Counts& hand14, int turns) {
     const Counts zero{};
-    const EvParams params;
+    EvParams params;
+    params.commonTurnCapEnabled = false; // Preserve historical raw DP cost comparisons.
     std::cout << name << ": shanten(14)=" << shanten(hand14) << " T=" << turns
               << " ... " << std::flush;
     auto t0 = std::chrono::steady_clock::now();

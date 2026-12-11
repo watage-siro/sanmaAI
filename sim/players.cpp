@@ -472,12 +472,14 @@ Action EvPlayer::onDraw(const View& v) {
     // OFF path keeps the evaluator's historical behavior
     // unconditionally.
     bool rootInvalid = false;
+    int commonTurns = -1;
     const auto rootStart = latencyOut ? Clock::now() : Clock::time_point{};
     try {
         evals = evaluateDiscardsEv(c, visible, ectx, params, turns,
                                    latencyOut ? &rootStats : nullptr,
                                    (defOn || latencyOut) ? &effTurns : nullptr,
-                                   defOn ? &rootInvalid : nullptr);
+                                   defOn ? &rootInvalid : nullptr,
+                                   latencyOut ? &commonTurns : nullptr);
     } catch (const std::exception&) {
         evals.clear();
     }
@@ -548,6 +550,14 @@ Action EvPlayer::onDraw(const View& v) {
             << ",\"turns\":" << turns
             << ",\"effTurnsMin\":" << effTurnsMin
             << ",\"effTurnsMax\":" << effTurnsMax
+            << ",\"commonTurnCapEnabled\":"
+            << (params.commonTurnCapEnabled ? "true" : "false")
+            << ",\"commonTurnCapTriggered\":" << (commonTurns >= 0 ? "true" : "false")
+            << ",\"commonTurns\":" << commonTurns
+            << ",\"zeroEvCandidates\":"
+            << std::count_if(evals.begin(), evals.end(),
+                             [](const DiscardEv& e) { return e.ev == 0; })
+            << ",\"topEv\":" << (evals.empty() ? 0.0 : evals.front().ev)
             << ",\"rootMs\":" << Milliseconds(rootEnd - rootStart).count()
             << ",\"riichiMs\":" << Milliseconds(riichiTime).count()
             << ",\"decisionMs\":" << Milliseconds(decisionEnd - rootStart).count()

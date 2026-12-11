@@ -328,6 +328,7 @@ EvContext ctxOf(const Pos& p) {
 
 EvParams simProfile() {
     EvParams p;
+    p.commonTurnCapEnabled = false; // Stored corpus predates the cap.
     p.tierCapShanten1 = 8;
     p.tierCapShanten2 = 5;
     return p;
@@ -374,7 +375,8 @@ int doBuild(const std::string& out, const std::vector<std::string>& logs) {
           "# values are binary64 bit patterns (hex) of per-discard "
           "ev / winProb / winProbTsumo / winProbRon.\n";
     const EvParams sim = simProfile();
-    const EvParams live;
+    EvParams live;
+    live.commonTurnCapEnabled = false; // Stored corpus predates the cap.
     size_t i = 0;
     for (const auto& p : rep.captured) {
         os << "POS hand=" << csvOf(p.hand) << " vis=" << csvOf(p.vis)
@@ -491,6 +493,7 @@ int doCheck(const std::string& path, int cachePow2) {
 
     EvParams sim = simProfile();
     EvParams live;
+    live.commonTurnCapEnabled = false; // Stored corpus predates the cap.
     if (cachePow2 > 0) {
         sim.cachePow2 = cachePow2;
         live.cachePow2 = cachePow2;

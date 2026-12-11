@@ -50,6 +50,14 @@ on:
         description: "Run the EV seat with defense ON (--ev-defense + trace)"
         type: boolean
         default: false
+      common_turn_cap:
+        description: "Common root EV turn cap (shipped default ON, false explicitly opts out)"
+        type: boolean
+        default: true
+      ev_latency:
+        description: "Record root EV latency JSONL"
+        type: boolean
+        default: false
 
 jobs:
   setup:
@@ -64,7 +72,7 @@ jobs:
   measure:
     needs: setup
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
@@ -79,6 +87,8 @@ jobs:
         env:
           VALIDATE: ${{ inputs.validate && '1' || '0' }}
           DEFENSE: ${{ inputs.defense && '1' || '0' }}
+          COMMON_TURN_CAP: ${{ inputs.common_turn_cap && '1' || '0' }}
+          EV_LATENCY: ${{ inputs.ev_latency && '1' || '0' }}
           TOTAL_SETS: ${{ inputs.total_sets }}
           CHUNKS: ${{ inputs.chunks }}
         run: >-
