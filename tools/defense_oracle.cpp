@@ -23,6 +23,7 @@
 // Exit status is nonzero on any mismatch or stream anomaly.
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -81,10 +82,50 @@ bool validEvent(const json& e, const std::string& type) {
         !std::all_of(consumed->begin(), consumed->end(), isTile))
         return false;
     const auto count = consumed->size();
-    if (type == "ankan") return count == 4;
-    if (type == "kakan") return count == 3 || count == 4;
-    return count == (type == "daiminkan" ? 3 : 2);
+    if (type == "ankan" ? count != 4 :
+        type == "kakan" ? (count != 3 && count != 4) :
+        count != (type == "daiminkan" ? 3 : 2))
+        return false;
+    if (type == "chi") return true;
+    if (type == "ankan" && e.contains("pai") && !hasTile(e, "pai")) return false;
+    const auto& pai = e.contains("pai") ? e["pai"] : consumed->front();
+    const int index = tileIndex(pai.get_ref<const std::string&>());
+    return std::all_of(consumed->begin(), consumed->end(), [index](const json& tile) {
+        return tileIndex(tile.get_ref<const std::string&>()) == index;
+    });
 }
+
+struct PonHistory {
+    std::array<std::array<std::vector<std::string>, kTileTypes>, 3> bySeat;
+
+    bool accept(const json& event, const std::string& type) {
+        if (type == "start_kyoku" || type == "end_kyoku" || type == "end_game") {
+            bySeat = {};
+            return true;
+        }
+        if (type != "pon" && type != "kakan") return true;
+
+        const auto& pai = event["pai"].get_ref<const std::string&>();
+        auto& pon = bySeat[event["actor"].get<int>()][tileIndex(pai)];
+        auto tiles = event["consumed"].get<std::vector<std::string>>();
+        if (type == "pon") {
+            tiles.push_back(pai);
+            std::sort(tiles.begin(), tiles.end());
+            pon = std::move(tiles);
+            return true;
+        }
+
+        // MJAI lists the original pon, while the simulator lists all
+        // four tiles and may omit the red suffix on the added tile (pai).
+        std::sort(tiles.begin(), tiles.end());
+        if (pon.empty() ||
+            (tiles.size() == 3 ? tiles != pon :
+             !std::includes(tiles.begin(), tiles.end(), pon.begin(), pon.end())))
+            return false;
+        pon.clear();
+        return true;
+    }
+};
 
 // Feeds one event to the tracker; mirrors the bot's trackEvent.
 void feedTracker(PublicTracker& tr, const json& e) {
@@ -282,6 +323,7 @@ FileResult runFile(const std::string& path, bool verbose) {
         return fr;
     }
     std::vector<json> events;
+    PonHistory ponHistory{};
     std::string line;
     size_t lineNumber = 0;
     while (std::getline(in, line)) {
@@ -294,6 +336,12 @@ FileResult runFile(const std::string& path, bool verbose) {
         if (type.empty() || !validEvent(e, type)) {
             std::fprintf(stderr, "%s:%zu: malformed event (%s)\n",
                          path.c_str(), lineNumber, type.c_str());
+            ++fr.anomalies;
+            continue;
+        }
+        if (!ponHistory.accept(e, type)) {
+            std::fprintf(stderr, "%s:%zu: kakan does not match an active pon\n",
+                         path.c_str(), lineNumber);
             ++fr.anomalies;
             continue;
         }

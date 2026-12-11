@@ -110,6 +110,41 @@ for event in '{"type":"tsumo","actor":0}' '{"type":"dahai","actor":0}' \
         "$event" '{"type":"end_kyoku"}' > "$tmp/malformed"
     expect_error 'malformed event' ./build/defense_oracle "$tmp/malformed"
 done
+for event in '{"type":"kakan","actor":0,"pai":"N","consumed":["E","S","W"]}' \
+             '{"type":"ankan","actor":0,"consumed":["E","E","E","S"]}' \
+             '{"type":"daiminkan","actor":0,"target":1,"pai":"E","consumed":["E","E","S"]}'; do
+    printf '%s\n' '{"type":"start_kyoku"}' "$event" '{"type":"end_kyoku"}' > "$tmp/bad-kan"
+    expect_error 'malformed event' ./build/defense_oracle "$tmp/bad-kan"
+done
+kakan='{"type":"kakan","actor":0,"pai":"5p","consumed":["5p","5p","5pr"]}'
+printf '%s\n' '{"type":"start_kyoku"}' "$kakan" '{"type":"end_kyoku"}' > "$tmp/no-pon"
+expect_error 'kakan does not match an active pon' ./build/defense_oracle "$tmp/no-pon"
+
+cat > "$tmp/pon-prefix" <<'EOF'
+{"type":"start_kyoku"}
+{"type":"tsumo","actor":1,"pai":"?"}
+{"type":"dahai","actor":1,"pai":"5pr"}
+{"type":"pon","actor":0,"target":1,"pai":"5pr","consumed":["5p","5p"]}
+{"type":"dahai","actor":0,"pai":"N"}
+{"type":"tsumo","actor":1,"pai":"?"}
+{"type":"dahai","actor":1,"pai":"S"}
+{"type":"tsumo","actor":2,"pai":"?"}
+{"type":"dahai","actor":2,"pai":"W"}
+{"type":"tsumo","actor":0,"pai":"5p"}
+EOF
+sim_kakan='{"type":"kakan","actor":0,"pai":"5p","consumed":["5pr","5p","5p","5p"]}'
+for event in "$kakan" "$sim_kakan"; do
+    cp "$tmp/pon-prefix" "$tmp/kan"
+    printf '%s\n' "$event" '{"type":"tsumo","actor":0,"pai":"?"}' '{"type":"end_kyoku"}' >> "$tmp/kan"
+    ./build/defense_oracle "$tmp/kan" > "$tmp/output"
+done
+for event in '{"type":"kakan","actor":1,"pai":"5p","consumed":["5p","5pr","5p"]}' \
+             '{"type":"kakan","actor":0,"pai":"5p","consumed":["5p","5p","5p"]}'; do
+    cp "$tmp/pon-prefix" "$tmp/kan"
+    printf '%s\n' "$event" '{"type":"end_kyoku"}' >> "$tmp/kan"
+    expect_error 'kakan does not match an active pon' ./build/defense_oracle "$tmp/kan"
+done
+
 expect_error '--games must be positive' ./build/legal_oracle --games 0
 ./build/legal_oracle --games 1 --probe-per-category 0 > "$tmp/output"
 grep -Fq 'A-enumeration-unexplained=0' "$tmp/output"

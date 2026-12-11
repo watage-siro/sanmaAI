@@ -225,6 +225,8 @@ struct TurnOrder {
     enum class Step { Draw, AfterDraw, AfterCall, DiscardWindow, Replacement };
     int actor = -1; // active player, or discarder while the call window is open
     Step step = Step::Draw;
+    std::string discarded;
+    std::array<bool, 3> winners{};
 
     bool advance(const json& ev) {
         const auto& type = ev["type"];
@@ -239,9 +241,11 @@ struct TurnOrder {
         } else if (type == "dahai") {
             if (seat != actor || (step != Step::AfterDraw && step != Step::AfterCall))
                 return false;
+            discarded = ev["pai"].get<std::string>();
             step = Step::DiscardWindow;
         } else if (type == "pon" || type == "chi" || type == "daiminkan") {
-            if (step != Step::DiscardWindow || ev["target"] != actor || seat == actor)
+            if (step != Step::DiscardWindow || ev["target"] != actor || seat == actor ||
+                ev["pai"] != discarded)
                 return false;
             actor = seat;
             step = type == "daiminkan" ? Step::Replacement : Step::AfterCall;
@@ -253,15 +257,17 @@ struct TurnOrder {
         } else if (type == "hora") {
             // A win may close a discard or kan/nuki window, or follow a draw.
             const bool selfDraw = seat == actor;
-            return ev["target"] == actor &&
-                   (selfDraw ? step == Step::AfterDraw :
-                    step == Step::DiscardWindow || step == Step::Replacement);
+            if (winners[seat] || ev["target"] != actor ||
+                !(selfDraw ? step == Step::AfterDraw :
+                  step == Step::DiscardWindow || step == Step::Replacement))
+                return false;
+            winners[seat] = true;
         }
         return true;
     }
 };
 
-bool removeHeldTile(std::vector<std::string>& hand, const std::string& tile) {
+bool removeHeldTile(std::vector<std::string>& hand, const std::string& tile, std::string* removed = nullptr) {
     // Some replay streams omit the red suffix on a discard.
     auto it = std::find(hand.begin(), hand.end(), tile);
     if (it == hand.end()) {
@@ -271,12 +277,18 @@ bool removeHeldTile(std::vector<std::string>& hand, const std::string& tile) {
         });
     }
     if (it == hand.end()) return false;
+    if (removed) *removed = *it;
     hand.erase(it);
     return true;
 }
 
-// Mutates only the provisional hand until the full batch is accepted.
-bool updateOwnHand(std::vector<std::string>& hand, const json& ev) {
+struct OwnMelds {
+    std::vector<Meld> sets;
+    int redFives = 0;
+};
+
+// Mutates only the provisional hand and melds until the full batch is accepted.
+bool updateOwnHand(std::vector<std::string>& hand, OwnMelds& melds, const json& ev) {
     const auto& type = ev["type"];
     const bool readyToDraw = hand.size() % 3 == 1;
     const bool readyToDiscard = hand.size() % 3 == 2;
@@ -288,15 +300,40 @@ bool updateOwnHand(std::vector<std::string>& hand, const json& ev) {
             if (!countPhysicalTile(held, normal, red)) return false;
         if (!countPhysicalTile(tile, normal, red)) return false;
         hand.push_back(tile);
-    } else if (type == "dahai" || type == "kakan") {
+    } else if (type == "kakan") {
+        const auto& pai = ev["pai"].get_ref<const std::string&>();
+        const int index = tileIndex(pai);
+        const auto pon = std::find_if(melds.sets.begin(), melds.sets.end(), [index](const Meld& m) {
+            return m.kind == MeldKind::Pon && m.tiles.front() == index;
+        });
+        std::string added;
+        if (!readyToDiscard || pon == melds.sets.end() || !removeHeldTile(hand, pai, &added))
+            return false;
+        pon->kind = MeldKind::Kakan;
+        pon->tiles.push_back(index);
+        melds.redFives += isRedFive(added);
+    } else if (type == "dahai") {
         return readyToDiscard && removeHeldTile(hand, ev["pai"].get_ref<const std::string&>());
     } else if (type == "nukidora") {
         return readyToDiscard && removeHeldTile(hand, "N");
     } else if (type == "pon" || type == "chi" || type == "daiminkan" ||
                type == "ankan") {
         if (type == "ankan" ? !readyToDiscard : !readyToDraw) return false;
-        for (const auto& tile : ev["consumed"])
-            if (!removeHeldTile(hand, tile.get_ref<const std::string&>())) return false;
+        Meld meld{MeldKind::Ankan, {}};
+        if (type != "ankan") {
+            meld.kind = type == "pon" ? MeldKind::Pon :
+                        type == "chi" ? MeldKind::Chi : MeldKind::Daiminkan;
+            const auto& pai = ev["pai"].get_ref<const std::string&>();
+            meld.tiles.push_back(tileIndex(pai));
+            melds.redFives += isRedFive(pai);
+        }
+        for (const auto& tile : ev["consumed"]) {
+            std::string removed;
+            if (!removeHeldTile(hand, tile.get_ref<const std::string&>(), &removed)) return false;
+            meld.tiles.push_back(tileIndex(removed));
+            melds.redFives += isRedFive(removed);
+        }
+        melds.sets.push_back(std::move(meld));
     }
     return true;
 }
@@ -340,6 +377,7 @@ struct Bot {
 
     KyokuPhase phase = KyokuPhase::BetweenRounds;
     TurnOrder turn;
+    OwnMelds ownMelds;
     int id = -1;                       // our seat, from start_game
     std::vector<std::string> hand;     // our tiles, mjai strings (red kept)
     std::string drawn;                 // tile from the latest own tsumo
@@ -447,7 +485,10 @@ struct Bot {
     LegalState legalState(bool hasDrawn) const {
         LegalState state;
         state.hand = counts();
-        // The bot plays menzen only, so melds stay empty.
+        // Intentional replay behavior change: observed own calls move tiles
+        // out of the closed hand. Legality and scoring use those fixed sets
+        // so open wins and menzen restrictions follow the actual hand.
+        state.melds = ownMelds.sets;
         state.kansBy = {kansBy[0], kansBy[1], kansBy[2]};
         state.seatWind = jikaze;
         state.roundWind = bakaze;
@@ -460,7 +501,7 @@ struct Bot {
         state.riichiFuriten = riichiFuriten;
         state.doraIndicators = doraIndicators;
         state.nukidora = kita;
-        state.redFives = redFivesInHand();
+        state.redFives = redFivesInHand() + ownMelds.redFives;
         state.hasDrawn = hasDrawn;
         state.drawnType = hasDrawn ? tileIndex(drawn) : -1;
         state.drawnRed = hasDrawn && isRedFive(drawn);
@@ -468,7 +509,10 @@ struct Bot {
         state.liveDraws = ownDrawCount;
         // Kyushu and tenhou/chiihou only test whether callsMade is zero.
         state.callsMade = firstTurnClean ? 0 : 1;
-        state.ponCalledType = -1;
+        state.ponCalledType = turn.step == TurnOrder::Step::AfterCall &&
+                             turn.actor == id && !ownMelds.sets.empty() &&
+                             ownMelds.sets.back().kind == MeldKind::Pon
+                                 ? ownMelds.sets.back().tiles.front() : -1;
         state.isDealer = (id == oya);
         return state;
     }
@@ -903,9 +947,6 @@ struct Bot {
 
     json actOnTsumoHeuristic() {
         Counts c = counts();
-        // The bot plays closed hands only, so a complete draw always has
-        // menzen tsumo yaku. For consistent inputs, shanten == -1 agrees
-        // with the API's tsumo legality check.
         // The frozen heuristic exceptions cover riichi without a score gate
         // and shape-only ron. Tsumo uses the shared check.
         json hora;
@@ -918,7 +959,9 @@ struct Bot {
             nukiGuardOk(c)) {
             return {{"type", "nukidora"}, {"actor", id}, {"pai", "N"}};
         }
-        if (!riichi && !riichiDeclared) {
+        const bool menzen = std::all_of(ownMelds.sets.begin(), ownMelds.sets.end(),
+                                        [](const Meld& m) { return m.kind == MeldKind::Ankan; });
+        if (!riichi && !riichiDeclared && menzen) {
             int bestType = -1, bestUkeire = -1;
             for (const auto& e : evaluateDiscards(c)) {
                 if (e.shanten == 0 && e.ukeire > bestUkeire) {
@@ -1280,7 +1323,8 @@ struct Bot {
     }
 
     bool validateBatch(const json& events, KyokuPhase& nextPhase,
-                       std::vector<std::string>& nextHand, TurnOrder& nextTurn) const {
+                       std::vector<std::string>& nextHand, TurnOrder& nextTurn,
+                       OwnMelds& nextMelds) const {
         int seat = id;
         for (const auto& ev : events) {
             if (!validEvent(ev, seat)) return false;
@@ -1294,7 +1338,9 @@ struct Bot {
                 const auto& hands = aliasedField(ev, "tehai", "tehais");
                 nextHand = hands[seat].get<std::vector<std::string>>();
                 nextPhase = KyokuPhase::Playing;
-                nextTurn = {ev["oya"].get<int>(), TurnOrder::Step::Draw};
+                nextTurn = {};
+                nextTurn.actor = ev["oya"].get<int>();
+                nextMelds = {};
             } else if (type == "end_game" || type == "end_kyoku") {
                 if (type == "end_kyoku" && nextPhase == KyokuPhase::BetweenRounds)
                     return false;
@@ -1302,14 +1348,18 @@ struct Bot {
                 nextPhase = KyokuPhase::BetweenRounds;
             } else if (type == "hora") {
                 // Multiple ron records can settle the same round.
-                if (nextPhase == KyokuPhase::BetweenRounds || !nextTurn.advance(ev))
+                if (nextPhase == KyokuPhase::BetweenRounds ||
+                    (nextPhase == KyokuPhase::Settling &&
+                     std::none_of(nextTurn.winners.begin(), nextTurn.winners.end(),
+                                  [](bool won) { return won; })) ||
+                    !nextTurn.advance(ev))
                     return false;
                 nextPhase = KyokuPhase::Settling;
             } else {
                 if (nextPhase != KyokuPhase::Playing || !nextTurn.advance(ev)) return false;
                 if (type == "ryukyoku") nextPhase = KyokuPhase::Settling;
                 if (ev.contains("actor") && ev["actor"] == seat &&
-                    !updateOwnHand(nextHand, ev)) return false;
+                    !updateOwnHand(nextHand, nextMelds, ev)) return false;
             }
         }
         return true;
@@ -1319,11 +1369,13 @@ struct Bot {
         auto nextPhase = phase;
         auto nextHand = hand;
         auto nextTurn = turn;
-        if (!events.is_array() || !validateBatch(events, nextPhase, nextHand, nextTurn))
+        auto nextMelds = ownMelds;
+        if (!events.is_array() || !validateBatch(events, nextPhase, nextHand, nextTurn, nextMelds))
             return {{"type", "none"}};
         phase = nextPhase;
         turn = nextTurn;
         hand = std::move(nextHand);
+        ownMelds = std::move(nextMelds);
         for (const auto& ev : events) {
             if (ev["type"] == "hora_scores") continue;
             apply(ev);

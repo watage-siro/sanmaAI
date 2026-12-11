@@ -848,6 +848,73 @@ def scenario_batch_validation():
         check(f"{name}: subsequent legal replies match control",
               result[-2:] == expected, str(result[-2:]))
 
+    # At 54 draws, a forged kan would consume the final draw and make
+    # the yakuless 5s wait appear ronnable by houtei.
+    call_prefix = late_prefix + [json.dumps([replacement, {**late_discard, "pai": "1m"}])]
+    legal_draw = suffix[-1]
+    legal_reply = run_bot(call_prefix + [legal_draw])[-1]
+    check("after late discard the legal next draw wins",
+          legal_reply == {"type": "hora", "actor": 0, "target": 0, "pai": "5s"},
+          str(legal_reply))
+    for call, count in (("pon", 2), ("daiminkan", 3)):
+        wrong_call = {"type": call, "actor": 1, "target": 2,
+                      "pai": "9s", "consumed": ["9s"] * count}
+        forged = [wrong_call]
+        if call == "daiminkan":
+            forged.append({"type": "tsumo", "actor": 1, "pai": "?"})
+        forged.append({**late_discard, "actor": 1})
+        result = run_bot(call_prefix + [json.dumps(forged), legal_draw])
+        check(f"wrong-tile {call}: rejects batch and preserves next legal draw",
+              result[-2:] == [{"type": "none"}, legal_reply], str(result[-2:]))
+
+    # 123p 456p 234s 66s plus a fixed East triplet is a complete
+    # hand with round-wind yakuhai. Replacing East with West (seat
+    # 0 is South when seat 2 deals) leaves the same shape without yaku.
+    for called in ("E", "W"):
+        concealed = ["1p", "2p", "3p", "4p", "5p", "6p", "2s",
+                     "3s", "4s", "6s", "C", called, called]
+        prefix = [game, start_kyoku(concealed, oya=2)] + opponent_turn(2, called)
+        prefix.append(json.dumps([
+            {"type": "pon", "actor": 0, "target": 2, "pai": called,
+             "consumed": [called, called]},
+            {"type": "dahai", "actor": 0, "pai": "C"},
+        ]))
+        ron = run_bot(prefix + opponent_turn(1, "6s"))[-1]
+        expected_ron = ({"type": "hora", "actor": 0, "target": 1, "pai": "6s"}
+                        if called == "E" else {"type": "none"})
+        check(f"after {called} pon: ron respects fixed meld yaku", ron == expected_ron, str(ron))
+        # Both modes use the same tsumo check. Use the heuristic for
+        # the yakuless case to skip an unrelated discard EV search.
+        args = () if called == "E" else ("--heuristic",)
+        tsumo = run_bot(prefix + opponent_turn(1, "7s") + opponent_turn(2, "8s") +
+                        [ev({"type": "tsumo", "actor": 0, "pai": "6s"})], args=args)[-1]
+        expected_tsumo = {"type": "hora", "actor": 0, "target": 0, "pai": "6s"}
+        check(f"after {called} pon: tsumo respects fixed meld yaku",
+              tsumo == expected_tsumo if called == "E" else tsumo["type"] == "dahai",
+              str(tsumo))
+
+    # Upgrade the East triplet in place, then win with the same three
+    # sequences and pair on the replacement draw.
+    kan_hand = ["1p", "2p", "3p", "4p", "5p", "2s", "3s", "4s",
+                "6s", "C", "E", "E", "E"]
+    kan_events = [
+        {"type": "tsumo", "actor": 2, "pai": "?"},
+        {"type": "dahai", "actor": 2, "pai": "E"},
+        {"type": "pon", "actor": 0, "target": 2, "pai": "E", "consumed": ["E"] * 2},
+        {"type": "dahai", "actor": 0, "pai": "C"},
+        {"type": "tsumo", "actor": 1, "pai": "?"},
+        {"type": "dahai", "actor": 1, "pai": "7s"},
+        {"type": "tsumo", "actor": 2, "pai": "?"},
+        {"type": "dahai", "actor": 2, "pai": "8s"},
+        {"type": "tsumo", "actor": 0, "pai": "6p"},
+        {"type": "kakan", "actor": 0, "pai": "E", "consumed": ["E"] * 3},
+        {"type": "tsumo", "actor": 0, "pai": "6s"},
+    ]
+    result = run_bot([game, start_kyoku(kan_hand, oya=2), json.dumps(kan_events)])
+    check("own kakan replaces the fixed pon and permits rinshan tsumo",
+          result[-1] == {"type": "hora", "actor": 0, "target": 0, "pai": "6s"},
+          str(result[-1]))
+
     # A pon skips seat 2, a daiminkan transfers the draw to seat 2,
     # and dora announcements can appear within response windows.
     calls = [
@@ -880,11 +947,21 @@ def scenario_batch_validation():
         json.loads(deal)[0],
         draw,
     ]
-    result = run_bot([game, start_kyoku(open_hand, oya=1), json.dumps(calls),
-                      json.dumps(settlement)])
+    prefix = [game, start_kyoku(open_hand, oya=1), json.dumps(calls)]
+    result = run_bot(prefix + [json.dumps(settlement)])
     check("double ron allows the next round in the same batch",
           result[-1] == {"type": "hora", "actor": 0, "target": 0, "pai": "F"},
           str(result[-1]))
+    for accepted in (0, 1):
+        # Duplicate the first winner within the same batch or across
+        # batches, then try to advance to the next round in that batch.
+        before = prefix + ([ev(settlement[0])] if accepted else [])
+        duplicate = [settlement[0]] * (2 - accepted) + settlement[2:]
+        result = run_bot(before + [json.dumps(duplicate), json.dumps(settlement[accepted:])])
+        check(f"duplicate hora with {accepted} already accepted rolls back batch",
+              result[-2:] == [{"type": "none"},
+                              {"type": "hora", "actor": 0, "target": 0, "pai": "F"}],
+              str(result[-2:]))
 
 
 def scenario_defense_trace_flag():
