@@ -674,9 +674,13 @@ struct Bot {
 
     json actOnTsumoHeuristic() {
         Counts c = counts();
-        if ((int)hand.size() % 3 == 2 && shanten(c) == -1) {
-            return {{"type", "hora"}, {"actor", id}, {"target", id}, {"pai", drawn}};
-        }
+        // The bot plays closed hands only, so a complete draw always has
+        // menzen tsumo yaku. For consistent inputs, shanten == -1 agrees
+        // with the API's tsumo legality check.
+        // The frozen heuristic exceptions cover riichi without a score gate
+        // and shape-only ron. Tsumo uses the shared check.
+        json hora;
+        if (checkTsumoHora(hora)) return hora;
         if (riichiDeclared || riichi) {
             return {{"type", "dahai"}, {"actor", id}, {"pai", drawn}, {"tsumogiri", true}};
         }
