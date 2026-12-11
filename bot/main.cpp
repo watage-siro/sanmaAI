@@ -724,6 +724,10 @@ struct Bot {
     bool evalRon(int idx, DecisionWindow window, KanKind kan, bool& wasRonnable) {
         wasRonnable = false;
         if ((int)hand.size() % 3 != 1) return false;
+        // A fifth copy cannot exist in a consistent stream; the old
+        // winningTiles scan excluded types already held four times,
+        // and the API/score path does not re-check the copy limit.
+        if (idx >= 0 && idx < kTileTypes && counts()[idx] >= 4) return false;
         // Red fives only add dora, so tileRed=false preserves legality
         // with the bot's previous input of red fives in hand only.
         WindowContext w{window, idx, false};
@@ -767,9 +771,10 @@ struct Bot {
     // Ron window on an opponent's kan: a kakan may be ronned by
     // any winning hand (chankan; the situational-only case is
     // included via evalRon), an ankan only by kokushi. Passing
-    // sets no furiten here -- the sim engine notes pass furiten
-    // only on dahai windows. The v0 heuristic bot never used these
-    // windows and stays frozen.
+    // sets no furiten here: the bot notes pass furiten only on
+    // dahai windows, a frozen divergence from the sim (which
+    // also notes it on kan/nuki windows; plan section 4-10).
+    // The v0 heuristic bot never used these windows and stays frozen.
     json actOnKanRon(const json& ev, bool kakan) {
         if (!useEv) return {{"type", "none"}};
         std::string pai;
@@ -798,7 +803,8 @@ struct Bot {
     // player in whose ippatsu turn the North was nukied is part of
     // the referee's scoring (the sim likewise evaluates the window
     // before clearing ippatsu); the win itself already stands on
-    // the hand's own yaku. No pass furiten (sim parity).
+    // the hand's own yaku. No pass furiten here either (frozen
+    // divergence from the sim; plan section 4-10).
     json actOnNukiRon(const json& ev) {
         if (!useEv) return {{"type", "none"}};
         bool wasRonnable = false;
