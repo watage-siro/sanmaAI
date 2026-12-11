@@ -10,6 +10,7 @@
 
 #include "defense.h"
 #include "ev.h" // shantenFast: verified identical to shanten()
+#include "legal.h"
 #include "score.h"
 #include "shanten.h"
 
@@ -216,6 +217,38 @@ struct View {
     bool hasMelds() const { return !melds[self].empty(); }
 };
 
+inline sanma::LegalState legalStateFor(const View& v) {
+    sanma::LegalState state;
+    state.hand = countsOf(v.hand);
+    state.melds = toScoreMelds(v.melds[v.self]);
+    for (size_t p = 0; p < v.melds.size(); ++p)
+        for (const auto& m : v.melds[p])
+            if (m.kind == MeldKind::Ankan || m.kind == MeldKind::Kakan ||
+                m.kind == MeldKind::Daiminkan)
+                ++state.kansBy[p];
+    state.seatWind = v.seatWind();
+    state.roundWind = v.roundWind;
+    state.riichi = v.riichi[v.self];
+    state.dblRiichi = v.dblRiichi[v.self];
+    state.score = v.scores[v.self];
+    state.drawable = v.drawable;
+    state.ownDiscardCounts = v.discardCounts[v.self];
+    state.tempFuriten = v.selfTempFuriten;
+    state.riichiFuriten = v.selfRiichiFuriten;
+    state.doraIndicators = v.doraIndicators;
+    state.nukidora = v.nuki[v.self];
+    state.redFives = redsOf(v.hand) + redsOfMelds(v.melds[v.self]);
+    state.hasDrawn = v.hasDrawn;
+    state.drawnType = v.drawn.type;
+    state.drawnRed = v.drawn.red;
+    state.drawnFromRinshan = v.drawnFromRinshan;
+    state.liveDraws = v.liveDraws;
+    state.callsMade = v.callsMade;
+    state.ponCalledType = v.ponCalledType;
+    state.isDealer = (v.self == v.dealer);
+    return state;
+}
+
 // Counts of face-up tiles (for the EV evaluator's `visible`):
 // every physical tile visible to `self` exactly once -- melds of all
 // players, unclaimed rivers, nukied Norths, dora indicators. The
@@ -270,18 +303,6 @@ inline sanma::PublicInfo publicInfoOf(const View& v) {
                 s.openMeldCount++;
     }
     return info;
-}
-
-// Own-discard furiten (shape waits vs own discard history).
-inline bool ownDiscardFuriten(const View& v) {
-    const Counts closed = countsOf(v.hand);
-    for (int t : shapeWaits(closed, (int)v.melds[v.self].size()))
-        if (v.discardCounts[v.self][t] > 0) return true;
-    return false;
-}
-
-inline bool isFuriten(const View& v) {
-    return v.selfTempFuriten || v.selfRiichiFuriten || ownDiscardFuriten(v);
 }
 
 class Player {

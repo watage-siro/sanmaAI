@@ -266,38 +266,9 @@ Game reconstruct(const View& v) {
     return game;
 }
 
+// The View-to-LegalState adapter is shared with the simulator players.
 // These adapters only translate inputs to the API. The legality rules in
 // derive() remain independent.
-LegalState legalStateFor(const PublicHand& hand) {
-    const View& v = hand.view;
-    const auto& melds = v.melds[v.self];
-    LegalState state;
-    state.hand = hand.counts;
-    state.melds = toScoreMelds(melds);
-    state.kansBy = hand.kans;
-    state.seatWind = v.seatWind();
-    state.roundWind = v.roundWind;
-    state.riichi = v.riichi[v.self];
-    state.dblRiichi = v.dblRiichi[v.self];
-    state.score = v.scores[v.self];
-    state.drawable = v.drawable;
-    state.ownDiscardCounts = v.discardCounts[v.self];
-    state.tempFuriten = v.selfTempFuriten;
-    state.riichiFuriten = v.selfRiichiFuriten;
-    state.doraIndicators = v.doraIndicators;
-    state.nukidora = v.nuki[v.self];
-    state.redFives = redsOf(v.hand) + redsOfMelds(melds);
-    state.hasDrawn = v.hasDrawn;
-    state.drawnType = v.drawn.type;
-    state.drawnRed = v.drawn.red;
-    state.drawnFromRinshan = v.drawnFromRinshan;
-    state.liveDraws = v.liveDraws;
-    state.callsMade = v.callsMade;
-    state.ponCalledType = v.ponCalledType;
-    state.isDealer = v.self == v.dealer;
-    return state;
-}
-
 WindowContext legalWindowFor(const Context& c) {
     WindowContext window;
     switch (c.window) {
@@ -331,9 +302,8 @@ LegalAction legalActionFor(Action a) {
     throw std::logic_error("unknown oracle action type");
 }
 
-bool apiLegal(const Decision& d, Action a) {
-    return isLegal(legalStateFor(PublicHand(d.view)), legalWindowFor(d.context),
-                   legalActionFor(a));
+bool apiLegal(const LegalState& state, const WindowContext& window, Action a) {
+    return isLegal(state, window, legalActionFor(a));
 }
 
 bool engineLegal(const Game& game, const Decision& d, Action a) {
@@ -834,7 +804,9 @@ void checkFixtures(Report& report) {
         const bool candidate = contains(candidates(hand, d.context.window), a);
         const bool independent = contains(derive(hand, d.context), a);
         const bool actual = engineLegal(reconstruct(d.view), d, a);
-        const bool api = apiLegal(d, a);
+        const LegalState state = legalStateFor(d.view);
+        const WindowContext window = legalWindowFor(d.context);
+        const bool api = apiLegal(state, window, a);
         const Outcome predicted = expectedFlow(d, abort, a, independent);
         if (candidate && independent == expected && actual == expected && api == expected &&
             (!flow || predicted == *flow))
@@ -1007,6 +979,8 @@ void checkGame(const Options& opt, int gameIndex, Report& report) {
         const auto legal = derive(hand, d.context);
         auto all = candidates(hand, d.context.window);
         const Game engine = reconstruct(d.view);
+        const LegalState state = legalStateFor(d.view);
+        const WindowContext window = legalWindowFor(d.context);
         const Categories tags = categories(d, abort);
         auto describe = [&](Action a) { return location(seed, gameIndex, index, d, tags, a); };
 
@@ -1027,7 +1001,7 @@ void checkGame(const Options& opt, int gameIndex, Report& report) {
         for (Action a : all) {
             const bool independent = contains(legal, a);
             const bool actual = engineLegal(engine, d, a);
-            const bool api = apiLegal(d, a);
+            const bool api = apiLegal(state, window, a);
             const bool engineMismatch = independent != actual;
             const bool apiMismatch = independent != api;
             report.layerA += engineMismatch;

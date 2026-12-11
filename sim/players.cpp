@@ -15,38 +15,6 @@ namespace {
 
 using namespace sanma;
 
-LegalState legalStateFor(const View& v) {
-    LegalState state;
-    state.hand = countsOf(v.hand);
-    state.melds = toScoreMelds(v.melds[v.self]);
-    for (size_t p = 0; p < v.melds.size(); ++p)
-        for (const auto& m : v.melds[p])
-            if (m.kind == MeldKind::Ankan || m.kind == MeldKind::Kakan ||
-                m.kind == MeldKind::Daiminkan)
-                ++state.kansBy[p];
-    state.seatWind = v.seatWind();
-    state.roundWind = v.roundWind;
-    state.riichi = v.riichi[v.self];
-    state.dblRiichi = v.dblRiichi[v.self];
-    state.score = v.scores[v.self];
-    state.drawable = v.drawable;
-    state.ownDiscardCounts = v.discardCounts[v.self];
-    state.tempFuriten = v.selfTempFuriten;
-    state.riichiFuriten = v.selfRiichiFuriten;
-    state.doraIndicators = v.doraIndicators;
-    state.nukidora = v.nuki[v.self];
-    state.redFives = redsOf(v.hand) + redsOfMelds(v.melds[v.self]);
-    state.hasDrawn = v.hasDrawn;
-    state.drawnType = v.drawn.type;
-    state.drawnRed = v.drawn.red;
-    state.drawnFromRinshan = v.drawnFromRinshan;
-    state.liveDraws = v.liveDraws;
-    state.callsMade = v.callsMade;
-    state.ponCalledType = v.ponCalledType;
-    state.isDealer = (v.self == v.dealer);
-    return state;
-}
-
 bool legalRonDiscard(const View& v, PhysTile tile) {
     return isLegal(legalStateFor(v),
                    {DecisionWindow::DiscardResponse, tile.type, tile.red},

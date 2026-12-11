@@ -137,7 +137,8 @@ gh workflow run measure.yml -f base_seed=<seed> -f games_per_chunk=28 -f chunks=
 ```sh
 ./build/evcorpus check tools/evcorpus.txt   # 判断コーパスのビット照合（要 make build/evcorpus）
 ./build/defense_oracle <logs...>             # 実ログ照合オラクル（要 make build/defense_oracle）
-./build/legal_oracle                         # D01-1 合法手オラクル（要 make build/legal_oracle。既定60半荘・約1分）
+./build/legal_oracle                         # 合法手の三者比較（独立導出/API/エンジン述語。要 make build/legal_oracle。既定60半荘・チャンク5実測で約2分）
+make build/test_legal && ./build/test_legal  # 合法手APIの単体テスト（make test に含まれる）
 ```
 
 ゲートの正式な構成（実ログ照合オラクル、判断コーパスのビット照合、固定シード比較など）はフェーズごとに仕様書で定める。この付録は入口のコマンド集であり、ゲート定義の正本は仕様書側とする。
