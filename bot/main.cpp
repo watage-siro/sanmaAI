@@ -198,7 +198,8 @@ bool validEvent(const json& ev, int seat) {
     const bool hasPai = ev.contains("pai");
     const bool hasTarget = ev.contains("target");
     const size_t consumed = ev.contains("consumed") ? ev["consumed"].size() : 0;
-    if (type == "hora") return hasActor && hasTarget && hasPai;
+    // Replay hora records may omit pai. Any supplied tile was checked above.
+    if (type == "hora") return hasActor && hasTarget;
     if (type == "tsumo" || type == "dahai") return hasActor && hasPai;
     if (type == "kakan") {
         // MJAI lists the original pon. The simulator lists the full kan.

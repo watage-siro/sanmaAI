@@ -198,8 +198,8 @@ int main() {
         checkRejected("bot-batch: rejects pon without pai",
                       {{"type", "pon"}, {"actor", 1}, {"target", 0},
                        {"consumed", {"2p", "2p"}}});
-        checkRejected("bot-batch: rejects hora without pai",
-                      {{"type", "hora"}, {"actor", 1}, {"target", 0}});
+        checkRejected("bot-batch: rejects hora without target",
+                      {{"type", "hora"}, {"actor", 1}});
         checkRejected("bot-batch: rejects kakan without consumed",
                       {{"type", "kakan"}, {"actor", 1}, {"pai", "1p"}});
         checkRejected("bot-batch: rejects kakan with empty consumed",
@@ -207,6 +207,22 @@ int main() {
                        {"consumed", json::array()}});
         checkRejected("bot-batch: rejects non-N nukidora",
                       {{"type", "nukidora"}, {"actor", 1}, {"pai", "1p"}});
+
+        {
+            Bot bot;
+            bot.useEv = false;
+            processBatch(bot, makeBatch(events, 0, 13));
+            json win = events[13];
+            win.erase("pai"); // Real replay hora records omit the winning tile.
+            json next = start;
+            next["kyoku"] = 2;
+            next["oya"] = 0;
+            const json draw = {{"type", "tsumo"}, {"actor", 0}, {"pai", "F"}};
+            const auto reply = bot.processBatch(json::array({win, events.back(), next, draw}));
+            check("bot-batch: hora without pai allows the next round's own draw",
+                  reply == json{{"type", "hora"}, {"actor", 0}, {"target", 0}, {"pai", "F"}} &&
+                      bot.ownDrawCount == 1 && bot.hand.size() == 14);
+        }
 
         json badDeal = start;
         badDeal["tehai"][0][0] = "5pr";
