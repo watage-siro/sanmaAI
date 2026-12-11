@@ -367,7 +367,7 @@ static void wallConventionRegressions() {
         bot.useEv = false;
         auto feed = [&](const json& ev) { bot.process(json::array({ev})); };
         auto start = deal;
-        if (implicit) start["tehais"][0].insert(start["tehais"][0].begin(), stock[0]);
+        if (implicit) start["tehais"][0].push_back(stock[0]);
         feed({{"type", "start_game"}, {"id", 0}});
         feed(start);
         check("input: tehais deal starts in the correct wall convention",
@@ -401,9 +401,49 @@ static void wallConventionRegressions() {
     }
 }
 
+static void dealerOpeningRegressions() {
+    const auto stream = makeStream();
+    auto deal = stream[1];
+    deal["oya"] = 0;
+    for (bool useEv : {false, true}) {
+        for (bool winning : {false, true}) {
+            const char* pai = winning ? "8s" : "9p";
+            auto start = deal;
+            if (!winning) {
+                start["tehai"][0] = {"1m", "9m", "3p", "4p", "5p", "3s", "4s",
+                                     "6s", "7s", "E", "E", "S", "2p"};
+            }
+            Bot explicitDraw, implicitDraw;
+            explicitDraw.useEv = implicitDraw.useEv = useEv;
+            explicitDraw.process(json::array({stream[0], start}));
+            const auto expected = explicitDraw.process(json::array({event("tsumo", 0, pai)}));
+            start["tehai"][0].push_back(pai);
+            const auto actual = implicitDraw.process(json::array({stream[0], start}));
+            const auto state = implicitDraw.legalState(true);
+            check("input: own dealer opening draw matches explicit draw",
+                  actual == expected && state.drawnType == tileIndex(pai) &&
+                  state.liveDraws == 1 && state.callsMade == 0 && state.isDealer &&
+                  implicitDraw.wallLeft == 54 && implicitDraw.pub.info().seats[0].draws == 1);
+            if (winning) {
+                check("input: own dealer complete deal returns hora with the winning tile",
+                      actual == json({{"type", "hora"}, {"actor", 0}, {"target", 0}, {"pai", pai}}));
+            } else {
+                check("input: own dealer non-winning deal returns dahai with correct tsumogiri",
+                      actual.value("type", "") == "dahai" &&
+                      actual.value("tsumogiri", false) == (actual.value("pai", "") == pai));
+            }
+            implicitDraw.process(json::array({actual}));
+            check("input: own dealer opening action is accepted on echo",
+                  implicitDraw.phase == (winning ? InputMachine::Phase::KyokuOver
+                                                 : InputMachine::Phase::ResponseWindow));
+        }
+    }
+}
+
 int main() {
     inputRegressions();
     wallConventionRegressions();
+    dealerOpeningRegressions();
     const std::vector<json> events = makeStream();
     const size_t n = events.size();
 

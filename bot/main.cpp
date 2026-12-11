@@ -163,7 +163,7 @@ struct InputMachine {
     std::array<Seat, 3> seats;
     std::string windowTile;
     std::string latestDraw;
-    bool implicitDealerDraw = false; // Initial draw identity is absent from the deal.
+    bool implicitDealerDraw = false; // Opponent's opening draw has no assigned position.
     bool discardFromLiveDraw = false;
     json supplement; // Call under ron review until dora or the replacement draw.
     int replacements = 0;
@@ -271,7 +271,7 @@ struct InputMachine {
         return totalKans() == 4 && *std::max_element(kansBy, kansBy + 3) < 4;
     }
 
-    bool startKyoku(const json& ev) {
+    bool startKyoku(const json& ev, std::vector<json>& committed) {
         const int dealer = integer(ev, "oya", -1, 0, 2);
         const auto marker = string(ev, "dora_marker");
         const auto wind = string(ev, "bakaze");
@@ -304,14 +304,18 @@ struct InputMachine {
         bakaze = tileIndex(wind);
         jikaze = 27 + (id - oya + 3) % 3;
         exposeIndicator(marker);
+        phase = Phase::AwaitDraw;
+        if (implicitDealerDraw && dealer == id) {
+            // Our 14th tile represents the dealer's first live draw.
+            const auto name = hand.back();
+            hand.pop_back();
+            return draw(dealer, name, committed);
+        }
         if (implicitDealerDraw) {
             --wallLeft;
             latestDraw = "?";
             discardFromLiveDraw = true;
-            if (dealer == id) ++ownDrawCount;
             phase = Phase::AwaitDiscard;
-        } else {
-            phase = Phase::AwaitDraw;
         }
         return true;
     }
@@ -599,7 +603,8 @@ struct InputMachine {
             return id >= 0;
         }
         if (type == "start_kyoku")
-            return (phase == Phase::KyokuIdle || phase == Phase::KyokuOver) && startKyoku(ev);
+            return (phase == Phase::KyokuIdle || phase == Phase::KyokuOver) &&
+                   startKyoku(ev, committed);
         if (type == "end_kyoku") {
             if (phase != Phase::KyokuOver) return false;
             phase = Phase::KyokuIdle;
@@ -674,7 +679,7 @@ struct InputMachine {
         if (!transition(event, committed) || !physical()) return false;
         if (type != "reach_accepted" && type != "ankan" &&
             type != "kakan" && type != "nukidora") committed.push_back(event);
-        if (type == "start_kyoku" && implicitDealerDraw)
+        if (type == "start_kyoku" && phase == Phase::AwaitDiscard)
             committed.push_back({{"type", "tsumo"}, {"actor", oya}});
         return true;
     }
@@ -1441,7 +1446,8 @@ struct Bot : InputMachine {
         if (!response || id < 0 || !seats[id].melds.empty()) return none;
         const auto& event = *response;
         if (phase == Phase::AwaitDiscard && turn == id) {
-            if (event["type"] == "tsumo") return actOnTsumo();
+            if (event["type"] == "tsumo" || event["type"] == "start_kyoku")
+                return actOnTsumo();
             if (event["type"] == "reach" && pendingReach) return actOnReachFollowUp();
         }
         if (phase != Phase::ResponseWindow || turn == id) return none;
