@@ -303,12 +303,20 @@ FileResult runFile(const std::string& path, bool verbose) {
         fr.anomalies += oracle.anomalies;
         i = j;
     }
+    if (fr.prefixes == 0) {
+        std::fprintf(stderr, "%s: no prefixes compared\n", path.c_str());
+        ++fr.anomalies;
+    }
     return fr;
 }
 
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc < 2) {
+        std::fprintf(stderr, "defense_oracle: no input logs\n");
+        return 1;
+    }
     long kyokus = 0, prefixes = 0, mismatches = 0, anomalies = 0;
     int files = 0, filesOk = 0, doubleRonFiles = 0;
     for (int a = 1; a < argc; ++a) {

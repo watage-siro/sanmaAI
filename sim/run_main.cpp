@@ -19,11 +19,14 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <limits>
+#include <string_view>
 #include <string>
 
 #include "engine.h"
@@ -32,6 +35,24 @@
 using namespace sim;
 
 namespace {
+
+template<class Integer>
+bool readInteger(int argc, char** argv, int& i, Integer& value,
+                 Integer min, Integer max) {
+    const char* option = argv[i];
+    if (i + 1 < argc) {
+        std::string_view arg = argv[++i];
+        if (!arg.empty() && arg.front() == '+') arg.remove_prefix(1);
+        const auto end = arg.data() + arg.size();
+        const auto parsed = std::from_chars(arg.data(), end, value);
+        if (parsed.ec == std::errc{} && parsed.ptr == end && value >= min && value <= max)
+            return true;
+    }
+    std::fprintf(stderr, "%s requires an integer in [%llu, %llu]\n", option,
+                 static_cast<unsigned long long>(min),
+                 static_cast<unsigned long long>(max));
+    return false;
+}
 
 struct RoleStats {
     long hanchan = 0;
@@ -97,15 +118,17 @@ int main(int argc, char** argv) {
     std::string tracePath;
     std::string evLatencyPath;
     for (int i = 1; i < argc; ++i) {
-        if (!std::strcmp(argv[i], "--games") && i + 1 < argc)
-            games = std::atol(argv[++i]);
-        else if (!std::strcmp(argv[i], "--seed") && i + 1 < argc)
-            seed = std::strtoull(argv[++i], nullptr, 10);
-        else if (!std::strcmp(argv[i], "--ev-seat-profile") && i + 1 < argc)
+        if (!std::strcmp(argv[i], "--games")) {
+            if (!readInteger(argc, argv, i, games, 1L, std::numeric_limits<long>::max()))
+                return 2;
+        } else if (!std::strcmp(argv[i], "--seed")) {
+            if (!readInteger(argc, argv, i, seed, uint64_t{0}, std::numeric_limits<uint64_t>::max()))
+                return 2;
+        } else if (!std::strcmp(argv[i], "--ev-seat-profile") && i + 1 < argc)
             profile = argv[++i];
-        else if (!std::strcmp(argv[i], "--ev-seat") && i + 1 < argc)
-            evSeat = std::atoi(argv[++i]);
-        else if (!std::strcmp(argv[i], "--crn"))
+        else if (!std::strcmp(argv[i], "--ev-seat")) {
+            if (!readInteger(argc, argv, i, evSeat, 0, 2)) return 2;
+        } else if (!std::strcmp(argv[i], "--crn"))
             crn = true;
         else if (!std::strcmp(argv[i], "--validate"))
             validate = true;
@@ -131,6 +154,10 @@ int main(int argc, char** argv) {
     if (profile != "live" && profile != "sim" && profile != "none") {
         std::fprintf(stderr, "unknown --ev-seat-profile: %s\n",
                      profile.c_str());
+        return 2;
+    }
+    if (crn && profile != "none" && games > std::numeric_limits<long>::max() / 3) {
+        std::fprintf(stderr, "--games is too large for --crn\n");
         return 2;
     }
     std::ofstream logFile;
@@ -256,5 +283,5 @@ int main(int argc, char** argv) {
         std::snprintf(label, sizeof label, "seat %d", s);
         seatStats[s].print(label);
     }
-    return 0;
+    return totalViolations > 0 ? 1 : 0;
 }

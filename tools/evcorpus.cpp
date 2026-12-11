@@ -54,6 +54,7 @@
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <sys/resource.h>
@@ -717,6 +718,10 @@ int main(int argc, char** argv) {
                 rep.onEvent(json::parse(line));
             }
         }
+        if (rep.candidates.empty()) {
+            std::cerr << "capture: no positions captured from logs\n";
+            return 1;
+        }
         std::vector<Position> positions = fixtures();
         // SIM positions: stride samples per root cost class. The
         // wide classes are the evaluator's pathological tail
@@ -783,16 +788,22 @@ int main(int argc, char** argv) {
             std::string a = argv[i];
             if (a == "--pow2" && i + 1 < argc)
                 pow2 = std::stoi(argv[++i]);
-            else if (!dump && a == "--repeat" && i + 1 < argc)
-                repeat = std::stoi(argv[++i]);
-            else if (a == "--shard") {
+            else if (!dump && a == "--repeat" && i + 1 < argc) {
+                const std::string_view value = argv[++i];
+                const char* end = value.data() + value.size();
+                const auto parsed = std::from_chars(value.data(), end, repeat);
+                if (parsed.ec != std::errc{} || parsed.ptr != end || repeat < 1) {
+                    std::cerr << "check: --repeat must be a positive integer\n";
+                    return 1;
+                }
+            } else if (a == "--shard") {
                 if (i + 1 == argc ||
                     !parseShard(argv[++i], shardIndex, shardCount)) {
                     std::cerr << mode << ": expected --shard I/N with 0 <= I < N\n";
                     return 1;
                 }
-            } else if (dump) {
-                std::cerr << "dump: unexpected argument " << a << "\n";
+            } else {
+                std::cerr << mode << ": unexpected argument " << a << "\n";
                 return 1;
             }
         }
@@ -808,57 +819,101 @@ int main(int argc, char** argv) {
                 std::cerr << "cannot open " << inPath << "\n";
                 return 1;
             }
+            size_t lineNumber = 0, posIndex = 0;
+            auto badLine = [&] {
+                std::cerr << inPath << ':' << lineNumber << ": invalid corpus line\n";
+                return 1;
+            };
+            int field = 0;
+            bool inBlock = false, selected = false;
             std::string line;
-            size_t posIndex = 0;
-            long curIdx = -1; // index into stored (pointers would
-                              // dangle on vector growth)
             while (std::getline(in, line)) {
-                if (line.empty() || line[0] == '#') continue;
+                ++lineNumber;
                 std::istringstream is(line);
-                std::string kind;
-                is >> kind;
+                std::string kind, extra;
+                if (!(is >> kind) || kind.front() == '#') continue;
                 if (kind == "POS") {
-                    if (posIndex++ % shardCount != shardIndex) {
-                        curIdx = -1;
-                        continue;
-                    }
-                    stored.push_back(Stored{});
-                    curIdx = (long)stored.size() - 1;
-                    is >> stored[curIdx].pos.id >> stored[curIdx].pos.tag >>
-                        stored[curIdx].pos.turns;
+                    if (inBlock) return badLine();
+                    inBlock = true;
+                    selected = posIndex++ % shardCount == shardIndex;
+                    field = 0;
+                    if (!selected) continue;
+                    stored.emplace_back();
+                    Position& pos = stored.back().pos;
+                    if (!(is >> pos.id >> pos.tag >> pos.turns) ||
+                        pos.turns < 0 || (is >> extra))
+                        return badLine();
                     continue;
                 }
-                if (curIdx < 0) continue;
-                Stored& cur = stored[curIdx];
-                if (kind == "HAND") {
-                    for (int t = 0; t < kTileTypes; ++t)
-                        is >> cur.pos.hand[t];
-                } else if (kind == "VIS") {
-                    for (int t = 0; t < kTileTypes; ++t)
-                        is >> cur.pos.vis[t];
-                } else if (kind == "CTX") {
+                if (!inBlock) return badLine();
+                if (!selected) {
+                    if (kind == "END") inBlock = false;
+                    continue;
+                }
+                Stored& cur = stored.back();
+                auto readCounts = [&](Counts& counts) {
+                    for (int& count : counts)
+                        if (!(is >> count) || count < 0 || count > 4) return false;
+                    return true;
+                };
+                if (field == 0 && kind == "HAND") {
+                    if (!readCounts(cur.pos.hand)) return badLine();
+                } else if (field == 1 && kind == "VIS") {
+                    if (!readCounts(cur.pos.vis)) return badLine();
+                } else if (field == 2 && kind == "CTX") {
+                    auto& ctx = cur.pos.ctx;
                     int ri, fu, op, nd;
-                    is >> cur.pos.ctx.seatWind >> cur.pos.ctx.roundWind >>
-                        cur.pos.ctx.nukidora >> cur.pos.ctx.redFives >>
-                        ri >> fu >> op >> cur.pos.ctx.junme >> nd;
-                    cur.pos.ctx.riichi = ri != 0;
-                    cur.pos.ctx.furiten = fu != 0;
-                    cur.pos.ctx.opponentPressure = op != 0;
+                    if (!(is >> ctx.seatWind >> ctx.roundWind >> ctx.nukidora >>
+                          ctx.redFives >> ri >> fu >> op >> ctx.junme >> nd))
+                        return badLine();
+                    if (ctx.seatWind < 27 || ctx.seatWind >= kNorth ||
+                        ctx.roundWind < 27 || ctx.roundWind > kNorth ||
+                        ctx.nukidora < 0 || ctx.nukidora > 4 ||
+                        ctx.redFives < 0 || ctx.redFives > 2 ||
+                        ri < 0 || ri > 1 || fu < 0 || fu > 1 || op < 0 || op > 1 ||
+                        ctx.junme < 0 || ctx.junme > 55 || nd < 0 || nd > 5)
+                        return badLine();
+                    ctx.riichi = ri != 0;
+                    ctx.furiten = fu != 0;
+                    ctx.opponentPressure = op != 0;
                     for (int k = 0; k < nd; ++k) {
                         int d;
-                        is >> d;
-                        cur.pos.ctx.doraIndicators.push_back(d);
+                        if (!(is >> d) || d < 0 || d >= kTileTypes || isSanmaPhantom(d))
+                            return badLine();
+                        ctx.doraIndicators.push_back(d);
                     }
-                } else if (kind == "OD") {
-                    for (int t = 0; t < kTileTypes; ++t)
-                        is >> cur.pos.ctx.ownDiscards[t];
-                } else if (kind == "CHOOSE" || kind == "DISC" ||
-                           kind == "CMP") {
+                } else if (field == 3 && kind == "OD") {
+                    if (!readCounts(cur.pos.ctx.ownDiscards)) return badLine();
+                } else if ((field == 4 && kind == "CHOOSE") ||
+                           (field >= 5 && (kind == "DISC" || kind == "CMP"))) {
+                    int tile;
+                    if (!(is >> tile) || tile < (kind == "CHOOSE" ? -1 : 0) ||
+                        tile >= kTileTypes)
+                        return badLine();
+                    if (kind != "CHOOSE") {
+                        for (int k = 0; k < 4; ++k) {
+                            std::string bits;
+                            if (!(is >> bits)) return badLine();
+                            uint64_t value;
+                            const char* end = bits.data() + bits.size();
+                            const auto parsed = std::from_chars(bits.data(), end, value, 16);
+                            if (parsed.ec != std::errc{} || parsed.ptr != end) return badLine();
+                        }
+                    }
                     cur.lines.push_back(line);
-                } else if (kind == "END") {
-                    curIdx = -1;
+                } else if (field >= 5 && kind == "END") {
+                    inBlock = false;
+                } else {
+                    return badLine();
                 }
+                if (is >> extra) return badLine();
+                if (field < 5) ++field;
             }
+            if (inBlock || !in.eof()) return badLine();
+        }
+        if (stored.empty()) {
+            std::cerr << mode << ": no positions selected\n";
+            return 1;
         }
         if (dump) {
             EvStats agg;
