@@ -257,6 +257,64 @@ void testCallsAndActionForm() {
           !isLegal(s, draw, {K::Discard, -1}) && !isLegal(s, draw, {K::Discard, 34}));
 }
 
+// Boundary cases added after the chunk-1 Codex verification
+// (should-fix items): furiten via a non-ron wait, adjacent kan
+// thresholds, situational yaku on an incomplete shape, and window
+// rejection for actions that are legal in their own window.
+void testBoundariesExtra() {
+    const WindowContext discard{DecisionWindow::DiscardResponse, nineSou};
+    auto s = state({"5p","6p","7p","3s","4s","5s","6s","7s","8s","9s"});
+    s.melds = {set(MeldKind::Pon, "P")};
+    // Waits are 6s and 9s; discarding the other wait furitens the ron.
+    s.ownDiscardCounts[tileIndex("6s")] = 1;
+    CHECK("furiten via the other wait", !isLegal(s, discard, {K::Ron}));
+
+    s = state({"W","1p","2p","3p","4p","5p","6p","7s","8s","N","N"}, "W");
+    s.melds = {set(MeldKind::Pon, "W")};
+    s.drawable = 0;
+    CHECK("kakan with empty wall", !isLegal(s, draw, {K::Kakan, west}));
+    s.drawable = 1;
+    CHECK("kakan with one live tile", isLegal(s, draw, {K::Kakan, west}));
+
+    s = state({"W","W","W","1p","2p","3p","4p","5p","6p","7s","8s","N","N","E"}, "E");
+    CHECK("ankan needs four copies", !isLegal(s, draw, {K::Ankan, west}));
+
+    s = state({"W","W","W","1p","2p","4p","6p","7p","9p","1s","3s","5s","7s"});
+    s.kansBy = {1, 1, 1};
+    CHECK("daiminkan with three prior kans",
+          isLegal(s, {DecisionWindow::DiscardResponse, west}, {K::Daiminkan}));
+
+    s = state({"5p","6p","7p","3s","4s","5s","6s","7s","8s","1s"});
+    s.melds = {set(MeldKind::Pon, "2p")};
+    s.drawable = 0;
+    CHECK("houtei cannot complete an incomplete shape",
+          !isLegal(s, discard, {K::Ron}));
+
+    // Each action below is legal in the draw window for its state;
+    // the same state in a response window must reject it.
+    s = state({"1m","9m","1p","9p","1s","9s","E","S","2p","3p","4s","6s","7s","N"}, "N");
+    s.liveDraws = 1;
+    CHECK("draw actions legal in draw window",
+          isLegal(s, draw, {K::Kyushu}) && isLegal(s, draw, {K::Nuki}) &&
+          isLegal(s, draw, {K::Discard, kNorth}));
+    CHECK("draw actions rejected in response window",
+          !isLegal(s, discard, {K::Kyushu}) && !isLegal(s, discard, {K::Nuki}) &&
+          !isLegal(s, discard, {K::Discard, kNorth}));
+    s = state({"5p","6p","7p","3s","4s","5s","6s","7s","8s","9s","9s"}, "9s");
+    s.melds = {set(MeldKind::Pon, "P")};
+    CHECK("tsumo legal in draw window", isLegal(s, draw, {K::Tsumo}));
+    CHECK("tsumo rejected in response window", !isLegal(s, discard, {K::Tsumo}));
+    s = state({"W","W","W","1p","2p","3p","4p","5p","6p","7s","8s","N","N","W"}, "W");
+    CHECK("ankan legal in draw window", isLegal(s, draw, {K::Ankan, west}));
+    CHECK("ankan rejected in response window",
+          !isLegal(s, discard, {K::Ankan, west}));
+    s = state({"W","1p","2p","3p","4p","5p","6p","7s","8s","N","N"}, "W");
+    s.melds = {set(MeldKind::Pon, "W")};
+    CHECK("kakan legal in draw window", isLegal(s, draw, {K::Kakan, west}));
+    CHECK("kakan rejected in response window",
+          !isLegal(s, discard, {K::Kakan, west}));
+}
+
 void testEnumeration() {
     std::mt19937 rng(129032);
     std::vector<int> stock;
@@ -315,6 +373,7 @@ int main() {
     testKyushuAndTsumo();
     testRon();
     testCallsAndActionForm();
+    testBoundariesExtra();
     testEnumeration();
     std::cout << passed << " passed, " << failed << " failed\n";
     return failed != 0;
