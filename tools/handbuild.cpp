@@ -900,9 +900,11 @@ int main(int argc, char** argv) {
     }
     Replay rep;
     rep.simParams = EvParams{};
+    rep.simParams.commonTurnCapEnabled = false; // Replay historical logs with pre-cap SIM parameters.
     rep.simParams.tierCapShanten1 = 8;
     rep.simParams.tierCapShanten2 = 5;
     rep.noCapParams = EvParams{};
+    rep.noCapParams.commonTurnCapEnabled = false; // Preserve the full-horizon comparison.
     rep.noCapParams.tierCapsEnabled = false;
     int files = 0;
     for (int fi = 1; fi < argc; ++fi) {

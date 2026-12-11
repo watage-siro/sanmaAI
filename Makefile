@@ -11,6 +11,10 @@ build/test_score: engine/shanten.cpp engine/score.cpp engine/shanten.h engine/sc
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -Iengine engine/shanten.cpp engine/score.cpp tests/test_score.cpp -o $@
 
+build/test_legal: engine/shanten.cpp engine/score.cpp engine/legal.cpp engine/shanten.h engine/score.h engine/legal.h tests/test_legal.cpp
+	mkdir -p build
+	$(CXX) $(CXXFLAGS) -Iengine engine/shanten.cpp engine/score.cpp engine/legal.cpp tests/test_legal.cpp -o $@
+
 build/test_ev: engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/shanten.h engine/score.h engine/ev.h tests/test_ev.cpp
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -Iengine engine/shanten.cpp engine/score.cpp engine/ev.cpp tests/test_ev.cpp -o $@
@@ -19,13 +23,13 @@ build/test_defense: engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/def
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -Iengine engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/defense.cpp engine/defense_select.cpp tests/test_defense.cpp -o $@
 
-build/test_bot_tracker: engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/defense.cpp engine/defense_select.cpp engine/shanten.h engine/score.h engine/ev.h engine/defense.h engine/defense_select.h bot/main.cpp tests/test_bot_tracker.cpp third_party/nlohmann/json.hpp
+build/test_bot_tracker: engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/defense.cpp engine/defense_select.cpp engine/legal.cpp engine/shanten.h engine/score.h engine/ev.h engine/defense.h engine/defense_select.h engine/legal.h bot/main.cpp tests/test_bot_tracker.cpp third_party/nlohmann/json.hpp
 	mkdir -p build
-	$(CXX) $(CXXFLAGS) -Iengine -Ithird_party engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/defense.cpp engine/defense_select.cpp tests/test_bot_tracker.cpp -o $@
+	$(CXX) $(CXXFLAGS) -Iengine -Ithird_party engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/defense.cpp engine/defense_select.cpp engine/legal.cpp tests/test_bot_tracker.cpp -o $@
 
-build/sanma_bot: engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/defense.cpp engine/defense_select.cpp engine/shanten.h engine/score.h engine/ev.h engine/defense.h engine/defense_select.h bot/main.cpp third_party/nlohmann/json.hpp
+build/sanma_bot: engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/defense.cpp engine/defense_select.cpp engine/legal.cpp engine/shanten.h engine/score.h engine/ev.h engine/defense.h engine/defense_select.h engine/legal.h bot/main.cpp third_party/nlohmann/json.hpp
 	mkdir -p build
-	$(CXX) $(CXXFLAGS) -Iengine -Ithird_party engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/defense.cpp engine/defense_select.cpp bot/main.cpp -o $@
+	$(CXX) $(CXXFLAGS) -Iengine -Ithird_party engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/defense.cpp engine/defense_select.cpp engine/legal.cpp bot/main.cpp -o $@
 
 build/bench_bestdiscard: engine/shanten.cpp engine/shanten.h bench/bench_bestdiscard.cpp
 	mkdir -p build
@@ -92,29 +96,30 @@ build/defense_labels: engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/d
 
 # Phase 3 simulator; not built by default.
 # Run: ./build/sim_fuzz --kyoku 1000 / ./build/sim_run --games 30 ...
-SIM_SRCS := engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/defense.cpp engine/defense_select.cpp sim/engine.cpp sim/players.cpp
-build/sim_fuzz: $(SIM_SRCS) engine/shanten.h engine/score.h engine/ev.h engine/defense.h sim/sim_types.h sim/engine.h sim/players.h third_party/nlohmann/json.hpp sim/fuzz_main.cpp
+SIM_SRCS := engine/shanten.cpp engine/score.cpp engine/legal.cpp engine/ev.cpp engine/defense.cpp engine/defense_select.cpp sim/engine.cpp sim/players.cpp
+build/sim_fuzz: $(SIM_SRCS) engine/shanten.h engine/score.h engine/legal.h engine/ev.h engine/defense.h sim/sim_types.h sim/engine.h sim/players.h third_party/nlohmann/json.hpp sim/fuzz_main.cpp
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -Iengine -Isim -Ithird_party $(SIM_SRCS) sim/fuzz_main.cpp -o $@
 
-build/sim_run: $(SIM_SRCS) engine/shanten.h engine/score.h engine/ev.h engine/defense.h sim/sim_types.h sim/engine.h sim/players.h third_party/nlohmann/json.hpp sim/run_main.cpp
+build/sim_run: $(SIM_SRCS) engine/shanten.h engine/score.h engine/legal.h engine/ev.h engine/defense.h sim/sim_types.h sim/engine.h sim/players.h third_party/nlohmann/json.hpp sim/run_main.cpp
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -Iengine -Isim -Ithird_party $(SIM_SRCS) sim/run_main.cpp -o $@
 
 sim_fuzz: build/sim_fuzz
 sim_run: build/sim_run
 
-build/test_sim: $(SIM_SRCS) engine/shanten.h engine/score.h engine/ev.h engine/defense.h sim/sim_types.h sim/engine.h sim/players.h third_party/nlohmann/json.hpp tests/test_sim_engine.cpp
+build/test_sim: $(SIM_SRCS) engine/shanten.h engine/score.h engine/legal.h engine/ev.h engine/defense.h sim/sim_types.h sim/engine.h sim/players.h third_party/nlohmann/json.hpp tests/test_sim_engine.cpp
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -Iengine -Isim -Ithird_party $(SIM_SRCS) tests/test_sim_engine.cpp -o $@
 
-test: build/test_shanten build/test_score build/test_ev build/test_defense build/test_bot_tracker build/test_sim
+test: build/test_shanten build/test_score build/test_ev build/test_defense build/test_bot_tracker build/test_sim build/test_legal
 	./build/test_shanten
 	./build/test_score
 	./build/test_ev
 	./build/test_defense
 	./build/test_bot_tracker
 	./build/test_sim
+	./build/test_legal
 
 smoke: build/sanma_bot
 	./scripts/smoke_test.sh
@@ -146,6 +151,6 @@ build/equiv: engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/shanten.h 
 
 # D01-1 legal-action oracle; engine.cpp is included by the tool for predicate access.
 # Run: ./build/legal_oracle
-build/legal_oracle: $(SIM_SRCS) engine/shanten.h engine/score.h engine/ev.h engine/defense.h engine/defense_select.h sim/sim_types.h sim/engine.h sim/players.h third_party/nlohmann/json.hpp tools/legal_oracle.cpp
+build/legal_oracle: $(SIM_SRCS) engine/shanten.h engine/score.h engine/legal.h engine/ev.h engine/defense.h engine/defense_select.h sim/sim_types.h sim/engine.h sim/players.h third_party/nlohmann/json.hpp tools/legal_oracle.cpp
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -Iengine -Isim -Ithird_party $(filter-out sim/engine.cpp,$(SIM_SRCS)) tools/legal_oracle.cpp -o $@

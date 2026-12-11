@@ -1,4 +1,7 @@
-// D01-1: compare public-view legality, the engine predicates, and replay flow.
+// Layer A and fixtures compare independent derivation, the shared legality API
+// via View, and the engine predicates. Keep Game reconstruction to detect drift
+// between the Game-to-LegalState and View-to-LegalState adapters.
+// Layer B probes replay flow; layer C checks player selections and engine counters.
 #include <bitset>
 #include <charconv>
 #include <iostream>
@@ -8,6 +11,7 @@
 #include <stdexcept>
 #include <string_view>
 
+#include "legal.h"
 #include "../sim/engine.cpp" // layer A only: access to the translation unit's Game
 #include "players.h"
 
@@ -262,6 +266,46 @@ Game reconstruct(const View& v) {
     return game;
 }
 
+// The View-to-LegalState adapter is shared with the simulator players.
+// These adapters only translate inputs to the API. The legality rules in
+// derive() remain independent.
+WindowContext legalWindowFor(const Context& c) {
+    WindowContext window;
+    switch (c.window) {
+        case Window::Draw: window.window = DecisionWindow::Draw; break;
+        case Window::Discard: window.window = DecisionWindow::DiscardResponse; break;
+        case Window::Kan: window.window = DecisionWindow::KanResponse; break;
+        case Window::Nuki: window.window = DecisionWindow::NukiResponse; break;
+    }
+    window.tileType = c.tile.type;
+    window.tileRed = c.tile.red;
+    window.riichiDeclaration = c.riichiDeclaration;
+    window.kan = c.kan == KanWindow::Kakan ? KanKind::Kakan : KanKind::Ankan;
+    return window;
+}
+
+LegalAction legalActionFor(Action a) {
+    switch (a.type) {
+        case ActType::Pass: return {LegalActionKind::Pass};
+        case ActType::Discard: return {LegalActionKind::Discard, a.tileType};
+        case ActType::Riichi: return {LegalActionKind::Riichi, a.tileType};
+        case ActType::Tsumo: return {LegalActionKind::Tsumo};
+        case ActType::Ron: return {LegalActionKind::Ron};
+        case ActType::Pon: return {LegalActionKind::Pon};
+        case ActType::Daiminkan: return {LegalActionKind::Daiminkan};
+        case ActType::Ankan: return {LegalActionKind::Ankan, a.tileType};
+        case ActType::Kakan: return {LegalActionKind::Kakan, a.tileType};
+        case ActType::Nuki: return {LegalActionKind::Nuki};
+        case ActType::Kyushu: return {LegalActionKind::Kyushu};
+        case ActType::None: break;
+    }
+    throw std::logic_error("unknown oracle action type");
+}
+
+bool apiLegal(const LegalState& state, const WindowContext& window, Action a) {
+    return isLegal(state, window, legalActionFor(a));
+}
+
 bool engineLegal(const Game& game, const Decision& d, Action a) {
     const View& v = d.view;
     const Context& c = d.context;
@@ -272,8 +316,9 @@ bool engineLegal(const Game& game, const Decision& d, Action a) {
     if (c.window == Window::Kan) return game.kanRonLegal(self, c.kan, c.tile);
     if (a.type == ActType::Pon) return game.legalPon(self, c.tile);
     if (a.type == ActType::Daiminkan) return game.legalDaiminkan(self, c.tile);
-    const bool houtei = c.window == Window::Discard && game.drawable() == 0;
-    return game.legalRon(self, c.tile, houtei ? Sit::Houtei : Sit::None);
+    return game.legalRon(self, c.tile, c.window == Window::Nuki
+                                         ? DecisionWindow::NukiResponse
+                                         : DecisionWindow::DiscardResponse);
 }
 
 constexpr std::array<std::string_view, 12> categoryNames{
@@ -589,6 +634,7 @@ struct Report {
     size_t samples = 0;
     size_t probes = 0;
     size_t layerA = 0;
+    size_t layerAApi = 0;
     size_t known = 0;
     size_t layerB = 0;
     size_t layerC = 0;
@@ -758,8 +804,11 @@ void checkFixtures(Report& report) {
         const bool candidate = contains(candidates(hand, d.context.window), a);
         const bool independent = contains(derive(hand, d.context), a);
         const bool actual = engineLegal(reconstruct(d.view), d, a);
+        const LegalState state = legalStateFor(d.view);
+        const WindowContext window = legalWindowFor(d.context);
+        const bool api = apiLegal(state, window, a);
         const Outcome predicted = expectedFlow(d, abort, a, independent);
-        if (candidate && independent == expected && actual == expected &&
+        if (candidate && independent == expected && actual == expected && api == expected &&
             (!flow || predicted == *flow))
             return;
 
@@ -769,7 +818,7 @@ void checkFixtures(Report& report) {
             << location(0, -1, report.fixtures, d, categories(d, abort), a)
             << " kans=" << hand.kans[0] << '/' << hand.kans[1] << '/' << hand.kans[2]
             << " candidate_present=" << candidate << " expected=" << expected
-            << " independent=" << independent << " engine=" << actual;
+            << " independent=" << independent << " engine=" << actual << " api=" << api;
         if (flow)
             out << " expected_flow=" << outcomeName(*flow)
                 << " predicted_flow=" << outcomeName(predicted);
@@ -930,6 +979,8 @@ void checkGame(const Options& opt, int gameIndex, Report& report) {
         const auto legal = derive(hand, d.context);
         auto all = candidates(hand, d.context.window);
         const Game engine = reconstruct(d.view);
+        const LegalState state = legalStateFor(d.view);
+        const WindowContext window = legalWindowFor(d.context);
         const Categories tags = categories(d, abort);
         auto describe = [&](Action a) { return location(seed, gameIndex, index, d, tags, a); };
 
@@ -950,10 +1001,15 @@ void checkGame(const Options& opt, int gameIndex, Report& report) {
         for (Action a : all) {
             const bool independent = contains(legal, a);
             const bool actual = engineLegal(engine, d, a);
-            if (independent != actual) {
-                ++report.layerA;
+            const bool api = apiLegal(state, window, a);
+            const bool engineMismatch = independent != actual;
+            const bool apiMismatch = independent != api;
+            report.layerA += engineMismatch;
+            report.layerAApi += apiMismatch;
+            if (engineMismatch || apiMismatch) {
                 report.detail("A " + describe(a) + " independent=" +
-                              std::to_string(independent) + " engine=" + std::to_string(actual));
+                              std::to_string(independent) + " engine=" + std::to_string(actual) +
+                              " api=" + std::to_string(api));
             } else if (actual && callMasked(d.context, abort, a)) {
                 ++report.known;
             }
@@ -1011,14 +1067,15 @@ int run(const Options& opt) {
               << " ron-legal=" << report.ron << " four-kans=" << report.fourKans << '\n'
               << "fixtures=" << report.fixtures << " failures=" << report.fixtureFailures << '\n'
               << "mismatches A-unexplained=" << report.layerA
+              << " A-api-unexplained=" << report.layerAApi
               << " A-known-four-kan-call-masking=" << report.known
               << " B=" << report.layerB << " C=" << report.layerC << '\n'
               << "probe self-check original=" << report.matchedSamples
               << " draw-pass=" << report.illegalPassChecks
               << " failures=" << report.selfFailures << '\n';
     for (const auto& detail : report.details) std::cout << "  " << detail << '\n';
-    return report.fixtureFailures || report.layerA || report.layerB || report.layerC ||
-           report.selfFailures ? 1 : 0;
+    return report.fixtureFailures || report.layerA || report.layerAApi || report.layerB ||
+           report.layerC || report.selfFailures ? 1 : 0;
 }
 
 } // namespace

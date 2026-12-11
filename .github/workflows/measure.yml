@@ -51,9 +51,9 @@ on:
         type: boolean
         default: false
       common_turn_cap:
-        description: "Enable the common root EV turn cap"
+        description: "Common root EV turn cap (shipped default ON, false explicitly opts out)"
         type: boolean
-        default: false
+        default: true
       common_turn:
         description: "Enable a shared root EV horizon across all shanten bands"
         type: boolean

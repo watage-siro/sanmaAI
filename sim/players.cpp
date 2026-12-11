@@ -6,6 +6,7 @@
 #include <cmath>
 #include <numeric>
 
+#include "legal.h"
 #include "score.h"
 #include "shanten.h"
 
@@ -13,6 +14,12 @@ namespace sim {
 namespace {
 
 using namespace sanma;
+
+bool legalRonDiscard(const View& v, PhysTile tile) {
+    return isLegal(legalStateFor(v),
+                   {DecisionWindow::DiscardResponse, tile.type, tile.red},
+                   {LegalActionKind::Ron});
+}
 
 // Score context for player-side win *detection* (the engine re-scores
 // authoritatively for payments). Ura indicators are not exposed to
@@ -31,7 +38,8 @@ ScoreContext playerScoreCtx(const View& v, bool tsumo, int winReds) {
 
 // Tsumo win on the drawn tile, scoreHand-confirmed (mirrors the
 // mjai bot's checkTsumoHora, including tenhou/chiihou on a clean
-// first draw).
+// first draw). This is the declaration policy, not the API legality
+// check: it skips open-hand wins with rinshan or haitei as the sole yaku.
 bool tsumoWin(const View& v) {
     if (!v.hasDrawn) return false;
     const Counts c = countsOf(v.hand);
@@ -47,33 +55,6 @@ bool tsumoWin(const View& v) {
     ScoreResult r = scoreHand(closed, toScoreMelds(v.melds[v.self]),
                               v.drawn.type, ctx);
     return r.win;
-}
-
-// Ron win on `tile` (not yet in hand), scoreHand-confirmed.
-bool ronWin(const View& v, PhysTile tile) {
-    if (static_cast<int>(v.hand.size()) % 3 != 1) return false;
-    ScoreContext ctx = playerScoreCtx(v, false, tile.red ? 1 : 0);
-    ScoreResult r = scoreHand(countsOf(v.hand),
-                              toScoreMelds(v.melds[v.self]), tile.type, ctx);
-    return r.win && !r.yaku.empty();
-}
-
-// Situational ron win (bug 11 / Codex trial finding 3): the
-// engine's evalWin accepts a complete hand whose only yaku is
-// situational -- houtei on the final discard, chankan on a
-// kakan -- through its fuForCompleteHand fallback, but the
-// scoreHand-only ronWin above misses those wins, so the stock
-// players passed on rons the engine would have accepted (and,
-// in the kan window, never set up the engine's pass-furiten
-// bookkeeping either). Mirror the fallback for callers that
-// know their window is situational.
-bool ronWinSituational(const View& v, PhysTile tile) {
-    if (ronWin(v, tile)) return true;
-    if (static_cast<int>(v.hand.size()) % 3 != 1) return false;
-    ScoreContext ctx = playerScoreCtx(v, false, tile.red ? 1 : 0);
-    return fuForCompleteHand(countsOf(v.hand),
-                             toScoreMelds(v.melds[v.self]), tile.type,
-                             ctx) > 0;
 }
 
 Action discardAction(int type, bool red) {
@@ -210,9 +191,12 @@ Action postPonDiscard(const View& v) {
             if (pt.type == t) (pt.red ? red : plain)++;
         if (red > 0 && plain == 0) protectedTypes.push_back(t);
     }
+    const LegalState state = legalStateFor(v);
     std::vector<DiscardEval> evals;
-    for (const auto& e : fastEvaluateDiscards(countsOf(v.hand)))
-        if (e.tile != v.ponCalledType) evals.push_back(e);
+    for (const auto& e : fastEvaluateDiscards(state.hand))
+        if (isLegal(state, {DecisionWindow::Draw},
+                    {LegalActionKind::Discard, e.tile}))
+            evals.push_back(e);
     if (evals.empty()) return heuristicDiscard(v);
     return discardAction(pickDiscardFromEvals(evals, v.seatWind(),
                                               v.roundWind, doraTypes,
@@ -231,10 +215,12 @@ Action HeuristicPlayer::onDraw(const View& v) {
     }
     if (v.riichi[v.self]) return tsumogiriAction(v);
     const Counts c = countsOf(v.hand);
-    // Nuki needs a replacement draw: illegal when the wall is empty.
+    // The postPonDiscard and riichi returns above guarantee a draw
+    // and no riichi here.
     // The policy guard (nukiGuardOk) additionally refuses to nuki
     // a North the hand's live route needs.
-    if (c[kNorth] > 0 && v.drawable > 0 && nukiGuardOk(c)) {
+    if (isLegal(legalStateFor(v), {DecisionWindow::Draw},
+                {LegalActionKind::Nuki}) && nukiGuardOk(c)) {
         Action a;
         a.type = ActType::Nuki;
         return a;
@@ -245,10 +231,12 @@ Action HeuristicPlayer::onDraw(const View& v) {
     // Nukidora preserves menzen (ankan-equivalent), so it does not
     // bar riichi and needs no gate here.
     if (v.scores[v.self] >= 1000 && v.drawable >= 3 && v.menzen()) {
+        const LegalState state = legalStateFor(v);
         const Counts visible = visibleCounts(v);
         int bestType = -1, bestUkeire = -1;
         for (const auto& e : fastEvaluateDiscards(c)) {
-            if (e.shanten != 0) continue;
+            if (!isLegal(state, {DecisionWindow::Draw},
+                         {LegalActionKind::Riichi, e.tile})) continue;
             Counts after = c;
             after[e.tile]--;
             const auto waits = shapeWaits(after, 0);
@@ -289,9 +277,7 @@ Action HeuristicPlayer::onDraw(const View& v) {
 
 Action HeuristicPlayer::onDiscard(const View& v, int, PhysTile tile, bool) {
     Action a;
-    const bool win = (v.drawable == 0) ? ronWinSituational(v, tile)
-                                        : ronWin(v, tile);
-    if (win && !isFuriten(v)) a.type = ActType::Ron;
+    if (legalRonDiscard(v, tile)) a.type = ActType::Ron;
     return a;
 }
 
@@ -431,14 +417,13 @@ Action EvPlayer::onDraw(const View& v) {
         return a;
     }
     const Counts c0 = countsOf(v.hand);
-    // Kyushu kyuhai (batch C1): on the first draw, with no calls
-    // made by anyone, declare the abort when the hand fails the
-    // kokushi root screen badly (ev.h: kyushuKyuhaiPolicy -- 9
-    // yaochu kinds and no competing route within 5 shanten). The
-    // engine re-checks legality; this is the policy decision only.
+    // The legal API allows kyushu kyuhai with at least 9 yaochu kinds
+    // on the first draw before any calls. The policy requires exactly
+    // 9 kinds and no competing route within 5 shanten.
     // Declared before the nuki decision: nukidora is a call and
     // would void the abort.
-    if (v.liveDraws == 1 && v.callsMade == 0 && kyushuKyuhaiPolicy(c0)) {
+    if (isLegal(legalStateFor(v), {DecisionWindow::Draw},
+                {LegalActionKind::Kyushu}) && kyushuKyuhaiPolicy(c0)) {
         Action a;
         a.type = ActType::Kyushu;
         return a;
@@ -451,12 +436,14 @@ Action EvPlayer::onDraw(const View& v) {
         return tsumogiriAction(v);
     }
     const Counts c = c0;
-    // Nuki needs a replacement draw: illegal when the wall is empty.
+    // The postPonDiscard and riichi returns above guarantee a draw
+    // and no riichi here.
     // The policy guard (nukiGuardOk) additionally refuses to nuki
     // a North the hand's live route needs (e.g. kokushi's 13th
     // type) -- the developer review found the unconditional policy
     // nuking every North out of a kokushi hand.
-    if (c[kNorth] > 0 && v.drawable > 0 && nukiGuardOk(c)) {
+    if (isLegal(legalStateFor(v), {DecisionWindow::Draw},
+                {LegalActionKind::Nuki}) && nukiGuardOk(c)) {
         if (defOn) ++defCounters_.nukiDecisions; // counted only (phase 5)
         Action a;
         a.type = ActType::Nuki;
@@ -703,11 +690,14 @@ Action EvPlayer::onDraw(const View& v) {
         RiichiScanResult scan;
         bool scanRan = false;
         if (!sel.fallback && v.scores[v.self] >= 1000 && v.drawable >= 3) {
+            // The API's menzen check is always true here: EvPlayer never opens.
+            const LegalState state = legalStateFor(v);
             std::vector<RiichiCandidateEval> rc;
             for (size_t i = 0; i < evals.size(); ++i) {
+                if (!isLegal(state, {DecisionWindow::Draw},
+                             {LegalActionKind::Riichi, evals[i].tile})) continue;
                 Counts after = c;
                 after[evals[i].tile]--;
-                if (shantenFastGated(after) != 0) continue;
                 RiichiCandidateEval rce;
                 rce.tile = evals[i].tile;
                 rce.actionId = static_cast<int>(i);
@@ -788,7 +778,7 @@ Action EvPlayer::onDraw(const View& v) {
     // guard: the riichi candidate must also beat the best overall
     // discard outcome). Nukidora preserves menzen (ankan-
     // equivalent) and this player never opens otherwise, so
-    // menzen is implied and no nuki gate is needed.
+    // the API's menzen check is always true and no nuki gate is needed.
     // The action is composed into `legacy` (rather than returned
     // inline) so a selector-fallback trace owed from the defense
     // block above can record the actual tile and mode before the
@@ -800,12 +790,14 @@ Action EvPlayer::onDraw(const View& v) {
         const int reachTurns = params.commonTurnEnabled
                                    ? commonRootTurns(c, turns, params)
                                    : turns;
+        const LegalState state = legalStateFor(v);
         int bestReachTile = -1;
         double bestReachEv = 0.0;
         for (const auto& e : evals) {
+            if (!isLegal(state, {DecisionWindow::Draw},
+                         {LegalActionKind::Riichi, e.tile})) continue;
             Counts after = c;
             after[e.tile]--;
-            if (shantenFastGated(after) != 0) continue;
             Counts visAfter = visible;
             visAfter[e.tile]++;
             // The candidate discard joins our river for this
@@ -866,11 +858,8 @@ Action EvPlayer::onDiscard(const View& v, int, PhysTile tile, bool) {
     if (static_cast<int>(v.hand.size()) % 3 == 1) {
         const Counts closed = countsOf(v.hand);
         const auto waits = shapeWaits(closed, (int)v.melds[v.self].size());
-        const bool win = (v.drawable == 0)
-                             ? ronWinSituational(v, tile)
-                             : ronWin(v, tile);
         if (std::find(waits.begin(), waits.end(), tile.type) != waits.end() &&
-            win && !isFuriten(v))
+            legalRonDiscard(v, tile))
             a.type = ActType::Ron;
     }
     return a;
@@ -900,9 +889,12 @@ Action RandomPlayer::onDraw(const View& v) {
         // itself (kuikae would be replaced by an engine fallback).
         std::vector<int> types = handTypes(v);
         if (v.ponCalledType >= 0 && types.size() > 1) {
+            const LegalState state = legalStateFor(v);
             std::vector<int> filtered;
             for (int t : types)
-                if (t != v.ponCalledType) filtered.push_back(t);
+                if (isLegal(state, {DecisionWindow::Draw},
+                            {LegalActionKind::Discard, t}))
+                    filtered.push_back(t);
             if (!filtered.empty()) types = filtered;
         }
         Action a;
@@ -916,18 +908,17 @@ Action RandomPlayer::onDraw(const View& v) {
         return a;
     }
     const Counts c = countsOf(v.hand);
-    if (v.liveDraws == 1 && v.callsMade == 0) {
-        int kinds = 0;
-        for (int t = 0; t < kTileTypes; ++t)
-            if (c[t] > 0 && (t >= 27 || t % 9 == 0 || t % 9 == 8)) ++kinds;
-        if (kinds >= 9 && chance(0.1)) {
-            Action a;
-            a.type = ActType::Kyushu;
-            return a;
-        }
+    if (v.liveDraws == 1 && v.callsMade == 0 &&
+        isLegal(legalStateFor(v), {DecisionWindow::Draw},
+                {LegalActionKind::Kyushu}) && chance(0.1)) {
+        Action a;
+        a.type = ActType::Kyushu;
+        return a;
     }
     if (v.riichi[v.self]) return tsumogiriAction(v);
     if (v.drawable > 0) {
+        // Keep four-kan candidates for the engine fallback. Filtering them
+        // here would change the candidate set and RNG consumption.
         std::vector<int> ankans, kakans;
         for (int t = 0; t < kTileTypes; ++t)
             if (c[t] == 4) ankans.push_back(t);
@@ -946,7 +937,10 @@ Action RandomPlayer::onDraw(const View& v) {
             a.tileType = pick(kakans);
             return a;
         }
-        if (c[kNorth] > 0 && chance(0.5)) {
+        // The early returns guarantee a draw and no riichi, and this
+        // block requires drawable > 0. Only holding North consumes RNG.
+        if (isLegal(legalStateFor(v), {DecisionWindow::Draw},
+                    {LegalActionKind::Nuki}) && chance(0.5)) {
             Action a;
             a.type = ActType::Nuki;
             return a;
@@ -954,9 +948,17 @@ Action RandomPlayer::onDraw(const View& v) {
     }
     if (v.scores[v.self] >= 1000 && v.drawable >= 3 && v.menzen() &&
         chance(0.3)) {
+        const LegalState state = legalStateFor(v);
         std::vector<int> tenpaiDiscards;
-        for (const auto& e : fastEvaluateDiscards(c))
-            if (e.shanten == 0) tenpaiDiscards.push_back(e.tile);
+        // The old scan treated the closed counts as a full hand, so it
+        // yielded no tenpai discards after an ankan. Keep that candidate
+        // set and consume the riichi chance before scanning as before.
+        if (state.melds.empty()) {
+            for (const auto& e : fastEvaluateDiscards(c))
+                if (isLegal(state, {DecisionWindow::Draw},
+                            {LegalActionKind::Riichi, e.tile}))
+                    tenpaiDiscards.push_back(e.tile);
+        }
         if (!tenpaiDiscards.empty()) {
             Action a;
             a.type = ActType::Riichi;
@@ -980,22 +982,23 @@ Action RandomPlayer::onDraw(const View& v) {
 
 Action RandomPlayer::onDiscard(const View& v, int, PhysTile tile, bool) {
     Action a;
-    const bool win = (v.drawable == 0) ? ronWinSituational(v, tile)
-                                        : ronWin(v, tile);
-    if (win && !isFuriten(v) && chance(0.6)) {
+    if (legalRonDiscard(v, tile) && chance(0.6)) {
         a.type = ActType::Ron;
         return a;
     }
     if (!v.riichi[v.self]) {
-        const Counts c = countsOf(v.hand);
-        if (c[tile.type] >= 3 && v.drawable > 0 && chance(0.2)) {
+        const LegalState state = legalStateFor(v);
+        // Keep the daiminkan candidate at four kans for the engine
+        // fallback and preserve its chance before the pon chance.
+        if (state.hand[tile.type] >= 3 && v.drawable > 0 && chance(0.2)) {
             a.type = ActType::Daiminkan;
             return a;
         }
         // No pon on the haitei discard either: responses to the
         // final tile are ron-only, and the engine would replace
         // the call with a fallback.
-        if (c[tile.type] >= 2 && v.drawable > 0 && chance(0.2)) {
+        if (isLegal(state, {DecisionWindow::DiscardResponse, tile.type, tile.red},
+                    {LegalActionKind::Pon}) && chance(0.2)) {
             a.type = ActType::Pon;
             return a;
         }
@@ -1005,31 +1008,22 @@ Action RandomPlayer::onDiscard(const View& v, int, PhysTile tile, bool) {
 
 Action RandomPlayer::onKan(const View& v, int, KanWindow kind, int tileType) {
     Action a;
-    // The kan tile is not in hand; test the win with a synthetic tile.
-    PhysTile t{tileType, false};
-    if (isFuriten(v)) return a;
-    if (kind == KanWindow::Kakan) {
-        if (ronWinSituational(v, t) && chance(0.6))
-            a.type = ActType::Ron;
-    } else {
-        // Ankan: kokushi only.
-        if (static_cast<int>(v.hand.size()) % 3 == 1 && v.melds[v.self].empty()) {
-            ScoreContext ctx = playerScoreCtx(v, false, 0);
-            ScoreResult r = scoreHand(countsOf(v.hand), {}, tileType, ctx);
-            bool kokushi = false;
-            if (r.win && r.yakuman > 0)
-                for (const auto& y : r.yaku)
-                    if (y.name.rfind("kokushi", 0) == 0) kokushi = true;
-            if (kokushi && chance(0.6)) a.type = ActType::Ron;
-        }
-    }
+    const KanKind kan = kind == KanWindow::Ankan ? KanKind::Ankan : KanKind::Kakan;
+    // Keep the old empty-meld guard on the ankan-window kokushi check
+    // (declaration policy and RNG consumption unchanged).
+    if (kind == KanWindow::Ankan && !v.melds[v.self].empty()) return a;
+    // Preserve the synthetic non-red kan tile used by this policy.
+    if (isLegal(legalStateFor(v),
+                {DecisionWindow::KanResponse, tileType, false, false, kan},
+                {LegalActionKind::Ron}) && chance(0.6))
+        a.type = ActType::Ron;
     return a;
 }
 
 Action RandomPlayer::onNuki(const View& v, int) {
     Action a;
-    PhysTile north{kNorth, false};
-    if (ronWin(v, north) && !isFuriten(v) && chance(0.6))
+    if (isLegal(legalStateFor(v), {DecisionWindow::NukiResponse, kNorth},
+                {LegalActionKind::Ron}) && chance(0.6))
         a.type = ActType::Ron;
     return a;
 }

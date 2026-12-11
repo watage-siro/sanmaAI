@@ -54,7 +54,9 @@ struct EvParams {
 
     // Root discard comparison only: use a common T=6 when minSh >= 2
     // and at least one candidate would otherwise use a longer horizon.
-    bool commonTurnCapEnabled = false;
+    // Default ON since 2026-12-11 after the speed and strength gates passed.
+    // Opt out with sim_run --ev-no-common-turn-cap or bot --no-common-turn-cap.
+    bool commonTurnCapEnabled = true;
 
     // Use one root horizon for all discards, based on the best
     // post-discard shanten. The cap above can further limit it.

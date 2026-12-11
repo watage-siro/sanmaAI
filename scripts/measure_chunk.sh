@@ -32,7 +32,8 @@
 #   DEFENSE=1|0    pass --ev-defense + --defense-trace to sim_run
 #                  (default 0; unset/0 keeps the exact pre-defense
 #                  command line, so OFF measurements are unchanged)
-#   COMMON_TURN_CAP=1  pass --ev-common-turn-cap to sim_run (default 0)
+#   COMMON_TURN_CAP=1/true enables the cap, 0/false explicitly disables it.
+#   Unset COMMON_TURN_CAP follows the shipped default (ON).
 #   COMMON_TURN=1      pass --ev-common-turn to sim_run (default 0)
 #   EV_LATENCY=1  pass --ev-latency-log with the chunk's output path (default 0)
 #   TOTAL_SETS=N   if set (and CHUNKS set), the last chunk runs only the
@@ -85,9 +86,10 @@ if [ "${DEFENSE:-0}" = "1" ] || [ "${DEFENSE:-0}" = "true" ]; then
   TRACE="$OUT_DIR/${NAME}.trace.jsonl"
   ARGS="$ARGS --ev-defense --defense-trace $TRACE"
 fi
-if [ "${COMMON_TURN_CAP:-0}" = "1" ]; then
-  ARGS="$ARGS --ev-common-turn-cap"
-fi
+case "${COMMON_TURN_CAP:-}" in
+  1|true) ARGS="$ARGS --ev-common-turn-cap" ;;
+  0|false) ARGS="$ARGS --ev-no-common-turn-cap" ;;
+esac
 if [ "${COMMON_TURN:-0}" = "1" ]; then
   ARGS="$ARGS --ev-common-turn"
 fi

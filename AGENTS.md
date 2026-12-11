@@ -132,20 +132,23 @@ gh workflow run measure.yml -f base_seed=<seed> -f games_per_chunk=28 -f chunks=
 ./build/sanma_bot --defense-trace                             # bot のトレース＋終了時カウンタ（引数なしフラグ、stderr へ出力。sim_run 側とは形が違う）
 ```
 
-共通 T 上限は既定 OFF。sim_run は `--ev-common-turn-cap` / `--ev-no-common-turn-cap`、
-bot は `--common-turn-cap` / `--no-common-turn-cap` で切り替える。
+共通 T 上限は既定 ON（2026-12-11 に速度・強さのゲートを通過）。
+明示的に OFF にするには sim_run で `--ev-no-common-turn-cap`、bot で `--no-common-turn-cap` を指定する。
+測定チャンクでは `COMMON_TURN_CAP=0`、measure ワークフローでは `common_turn_cap=false` で明示的に OFF にする。
+`COMMON_TURN_CAP` が未設定の場合は出荷時の既定値に従う。
+sim_run の `--ev-latency-log <path>` で root 評価の JSONL を記録する。
 全向聴帯の共通Tも既定 OFF。sim_run は `--ev-common-turn` / `--ev-no-common-turn`、
 bot は `--common-turn` / `--no-common-turn` で切り替える。
-sim_run の `--ev-latency-log <path>` で root 評価の JSONL を記録する。
-測定チャンクでは `COMMON_TURN_CAP=1`、`COMMON_TURN=1`、`EV_LATENCY=1`、
-measure ワークフローでは `common_turn_cap`、`common_turn`、`ev_latency` でそれぞれ有効にできる。
+測定チャンクでは `COMMON_TURN=1`、measure ワークフローでは `common_turn` で有効にできる（既定OFF）。
+測定チャンクでは `EV_LATENCY=1`、measure ワークフローでは `ev_latency` で記録を有効にできる。
 
 ゲート系ツールの入口（実行方法の正本は Makefile 内コメント）：
 
 ```sh
 ./build/evcorpus check tools/evcorpus.txt   # 判断コーパスのビット照合（要 make build/evcorpus）
 ./build/defense_oracle <logs...>             # 実ログ照合オラクル（要 make build/defense_oracle）
-./build/legal_oracle                         # D01-1 合法手オラクル（要 make build/legal_oracle。既定60半荘・約1分）
+./build/legal_oracle                         # 合法手の三者比較（独立導出/API/エンジン述語。要 make build/legal_oracle。既定60半荘・チャンク5実測で約2分）
+make build/test_legal && ./build/test_legal  # 合法手APIの単体テスト（make test に含まれる）
 ```
 
 ゲートの正式な構成（実ログ照合オラクル、判断コーパスのビット照合、固定シード比較など）はフェーズごとに仕様書で定める。この付録は入口のコマンド集であり、ゲート定義の正本は仕様書側とする。

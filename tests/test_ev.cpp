@@ -942,7 +942,7 @@ int main() {
               allFull);
     }
 
-    // ---- Opt-in common root horizon --------------------------------
+    // ---- Common root horizon ---------------------------------------
     {
         const Counts root2 = hand({"1p", "4p", "7p", "3s", "3s", "5s", "8s",
                                    "8s", "9s", "9s", "E", "W", "W", "P"});
@@ -970,8 +970,9 @@ int main() {
                    "E", "E", "E", "N", "P"}), 3, 4, false},
             {root2, 2, 5, false, 6}, // legacy max T exactly 6
         };
-        const EvParams off;
-        check("common turn cap: default off", !off.commonTurnCapEnabled);
+        check("common turn cap: default on", EvParams{}.commonTurnCapEnabled);
+        EvParams off;
+        off.commonTurnCapEnabled = false;
         EvParams on = off;
         on.commonTurnCapEnabled = true;
         // SIM's smaller 2-shanten tier also verifies that a triggered
@@ -1058,8 +1059,12 @@ int main() {
         };
         constexpr int turns = 12;
         const int expected[] = {9, 6, 6, 5, 6, 7, 8};
-        const EvParams off;
-        EvParams on = off;
+        // Shipped defaults after the cap6 flip: cap ON, common turn
+        // OFF. The fixtures below name the 2x2 cells explicitly.
+        check("common turn: default off", !EvParams{}.commonTurnEnabled);
+        EvParams off; // A: both off
+        off.commonTurnCapEnabled = false;
+        EvParams on = off; // B: common turn only
         on.commonTurnEnabled = true;
         EvParams combined = on;
         combined.commonTurnCapEnabled = true;
@@ -1079,7 +1084,7 @@ int main() {
             check(name + " fixture shanten", minSh == band);
             check(name + " shared horizon",
                   commonRootTurns(root, turns, on) == expected[band]);
-            check(name + " default off", commonRootTurns(root, turns, off) == -1);
+            check(name + " both off", commonRootTurns(root, turns, off) == -1);
         }
         check("common turn: cap composition at minSh 3, 5 and 1",
               commonRootTurns(roots[3], turns, combined) == 5 &&
@@ -1117,7 +1122,7 @@ int main() {
             if (band == 4) {
                 evaluateDiscardsEv(root, visible, ctx(false), off, turns,
                                    nullptr, &eff, nullptr, &common);
-                check("common turn: default off preserves different horizons",
+                check("common turn: both off preserves different horizons",
                       common == -1 &&
                       std::find(eff.begin(), eff.end(), 6) != eff.end() &&
                       std::find(eff.begin(), eff.end(), 7) != eff.end());
