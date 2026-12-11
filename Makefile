@@ -11,6 +11,10 @@ build/test_score: engine/shanten.cpp engine/score.cpp engine/shanten.h engine/sc
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -Iengine engine/shanten.cpp engine/score.cpp tests/test_score.cpp -o $@
 
+build/test_legal: engine/shanten.cpp engine/score.cpp engine/legal.cpp engine/shanten.h engine/score.h engine/legal.h tests/test_legal.cpp
+	mkdir -p build
+	$(CXX) $(CXXFLAGS) -Iengine engine/shanten.cpp engine/score.cpp engine/legal.cpp tests/test_legal.cpp -o $@
+
 build/test_ev: engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/shanten.h engine/score.h engine/ev.h tests/test_ev.cpp
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -Iengine engine/shanten.cpp engine/score.cpp engine/ev.cpp tests/test_ev.cpp -o $@
@@ -108,13 +112,14 @@ build/test_sim: $(SIM_SRCS) engine/shanten.h engine/score.h engine/ev.h engine/d
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -Iengine -Isim -Ithird_party $(SIM_SRCS) tests/test_sim_engine.cpp -o $@
 
-test: build/test_shanten build/test_score build/test_ev build/test_defense build/test_bot_tracker build/test_sim
+test: build/test_shanten build/test_score build/test_ev build/test_defense build/test_bot_tracker build/test_sim build/test_legal
 	./build/test_shanten
 	./build/test_score
 	./build/test_ev
 	./build/test_defense
 	./build/test_bot_tracker
 	./build/test_sim
+	./build/test_legal
 
 smoke: build/sanma_bot
 	./scripts/smoke_test.sh
