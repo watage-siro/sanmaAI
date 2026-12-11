@@ -1020,9 +1020,8 @@ Action RandomPlayer::onDiscard(const View& v, int, PhysTile tile, bool) {
 Action RandomPlayer::onKan(const View& v, int, KanWindow kind, int tileType) {
     Action a;
     const KanKind kan = kind == KanWindow::Ankan ? KanKind::Ankan : KanKind::Kakan;
-    // The old kokushi check required an empty meld list; the API would
-    // also accept a kokushi-shaped hand behind an ankan meld. Keep the
-    // narrower declaration policy (and its RNG consumption) as-is.
+    // Keep the old empty-meld guard on the ankan-window kokushi check
+    // (declaration policy and RNG consumption unchanged).
     if (kind == KanWindow::Ankan && !v.melds[v.self].empty()) return a;
     // Preserve the synthetic non-red kan tile used by this policy.
     if (isLegal(legalStateFor(v),
