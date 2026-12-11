@@ -108,12 +108,22 @@ bool validTileFields(const json& ev, const std::string& type, int seat) {
         if (!ev.contains(key)) continue;
         const auto& hands = ev[key];
         if (!hands.is_array()) return false;
+        Counts dealt{}, redDealt{};
         for (size_t player = 0; player < hands.size(); ++player) {
             const auto& hand = hands[player];
             if (!hand.is_array()) return false;
             const bool allowHidden = seat < 0 || player != static_cast<size_t>(seat);
-            for (const auto& tile : hand)
-                if (!isTile(tile) && !(allowHidden && tile == "?")) return false;
+            for (const auto& tile : hand) {
+                if (allowHidden && tile == "?") continue;
+                if (!isTile(tile)) return false;
+                // Converters may append a dummy fourth seat. Each alias
+                // represents the same deal and has its own count.
+                if (type != "start_kyoku" || player >= 3) continue;
+                const auto& name = tile.get_ref<const std::string&>();
+                const int index = tileIndex(name);
+                if (++dealt[index] > 4) return false;
+                if (name.size() == 3 && ++redDealt[index] > 1) return false;
+            }
         }
     }
     return true;
@@ -155,16 +165,22 @@ bool validEvent(const json& ev, int seat) {
         return true;
     }
     if (type == "dora") return ev.contains("pai") || ev.contains("dora_marker");
-    if (type == "hora") return hasActor && ev.contains("target");
-    if (type == "tsumo" || type == "dahai" || type == "kakan") {
-        return hasActor && ev.contains("pai");
+    const bool hasPai = ev.contains("pai");
+    const bool hasTarget = ev.contains("target");
+    const size_t consumed = ev.contains("consumed") ? ev["consumed"].size() : 0;
+    if (type == "hora") return hasActor && hasTarget && hasPai;
+    if (type == "tsumo" || type == "dahai") return hasActor && hasPai;
+    if (type == "kakan") {
+        // MJAI lists the original pon. The simulator lists the full kan.
+        return hasActor && hasPai && (consumed == 3 || consumed == 4);
     }
-    if (type == "pon" || type == "chi" || type == "daiminkan" || type == "ankan") {
-        const size_t count = type == "ankan" ? 4 : type == "daiminkan" ? 3 : 2;
-        return hasActor && ev.contains("consumed") && ev["consumed"].size() == count;
+    if (type == "pon" || type == "chi" || type == "daiminkan") {
+        const size_t count = type == "daiminkan" ? 3 : 2;
+        return hasActor && hasTarget && hasPai && consumed == count;
     }
-    if (type == "reach" || type == "reach_accepted" || type == "nukidora")
-        return hasActor;
+    if (type == "ankan") return hasActor && consumed == 4;
+    if (type == "nukidora") return hasActor && (!hasPai || ev["pai"] == "N");
+    if (type == "reach" || type == "reach_accepted") return hasActor;
     return type == "none" || type == "ryukyoku" ||
            type == "end_kyoku" || type == "end_game";
 }

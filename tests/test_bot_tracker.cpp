@@ -169,6 +169,51 @@ int main() {
                       {{"type", "hora"}, {"actor", 1}, {"target", 0}, {"pai", 5}});
         checkRejected("bot-batch: rejects scalar kakan consumed",
                       {{"type", "kakan"}, {"actor", 1}, {"pai", "1p"}, {"consumed", "1p"}});
+        checkRejected("bot-batch: rejects pon without pai",
+                      {{"type", "pon"}, {"actor", 1}, {"target", 0},
+                       {"consumed", {"2p", "2p"}}});
+        checkRejected("bot-batch: rejects hora without pai",
+                      {{"type", "hora"}, {"actor", 1}, {"target", 0}});
+        checkRejected("bot-batch: rejects kakan without consumed",
+                      {{"type", "kakan"}, {"actor", 1}, {"pai", "1p"}});
+        checkRejected("bot-batch: rejects kakan with empty consumed",
+                      {{"type", "kakan"}, {"actor", 1}, {"pai", "1p"},
+                       {"consumed", json::array()}});
+        checkRejected("bot-batch: rejects non-N nukidora",
+                      {{"type", "nukidora"}, {"actor", 1}, {"pai", "1p"}});
+
+        json badDeal = start;
+        badDeal["tehai"][0][0] = "5pr";
+        checkRejected("bot-batch: rejects two red 5p in a hand", badDeal);
+        badDeal = start;
+        for (int i = 0; i < 5; ++i) badDeal["tehai"][0][i] = "1p";
+        checkRejected("bot-batch: rejects five 1p in a hand", badDeal);
+        badDeal = start;
+        for (int i = 0; i < 4; ++i) badDeal["tehai"][1][i] = "5p";
+        checkRejected("bot-batch: counts normal and red 5p across seats", badDeal);
+        badDeal = start;
+        badDeal["tehais"] = badDeal["tehai"];
+        badDeal["tehais"][1][0] = "5sr";
+        badDeal["tehais"][2][0] = "5sr";
+        checkRejected("bot-batch: rejects two dealt red 5s in secondary alias", badDeal);
+
+        for (const auto& consumed : {json{"1p", "1p", "1p"},
+                                     json{"1p", "1p", "1p", "1p"}}) {
+            Bot bot;
+            processBatch(bot, json::array({events[0], start}));
+            processBatch(bot, json::array({{{"type", "kakan"}, {"actor", 1},
+                                          {"pai", "1p"}, {"consumed", consumed}}}));
+            check("bot-batch: applies kakan with three or four consumed tiles",
+                  bot.kansBy[1] == 1 && bot.visible[tileIndex("1p")] == 1);
+        }
+        for (const auto& nuki : {json{{"type", "nukidora"}, {"actor", 1}},
+                                 json{{"type", "nukidora"}, {"actor", 1}, {"pai", "N"}}}) {
+            Bot bot;
+            processBatch(bot, json::array({events[0], start, nuki}));
+            check("bot-batch: applies nukidora with implicit or explicit North",
+                  bot.visible[tileIndex("N")] == 1);
+        }
+
         checkRejected("bot-batch: rejects malformed secondary dora alias",
                       {{"type", "dora"}, {"pai", "1p"}, {"dora_marker", nullptr}});
         json badAlias = start;
