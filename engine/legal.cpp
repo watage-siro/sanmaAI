@@ -44,8 +44,17 @@ std::vector<int> shapeWaits(const Counts& closed, int meldSets) {
 
 bool furiten(const LegalState& s) {
     if (s.tempFuriten || s.riichiFuriten) return true;
-    for (int t : shapeWaits(s.hand, static_cast<int>(s.melds.size())))
-        if (s.ownDiscardCounts[t] > 0) return true;
+    // Only discarded types can furiten, so test those as waits
+    // directly instead of enumerating the whole wait set: this is
+    // the hot path (every ron window), and shanten() here is the
+    // unmemoized DFS, unlike the sim's shantenFast-based helper.
+    const int meldSets = static_cast<int>(s.melds.size());
+    for (int t = 0; t < kTileTypes; ++t) {
+        if (s.ownDiscardCounts[t] == 0 || s.hand[t] >= 4) continue;
+        Counts withTile = s.hand;
+        ++withTile[t];
+        if (closedShanten(withTile, meldSets) == -1) return true;
+    }
     return false;
 }
 
@@ -135,14 +144,18 @@ bool drawLegal(const LegalState& s, LegalAction a) {
 }
 
 bool ronLegal(const LegalState& s, const WindowContext& w) {
+    // Win first, furiten second: most response tiles do not complete
+    // the hand, and the furiten wait scan is the expensive part.
     if (w.window == DecisionWindow::NukiResponse)
-        return !furiten(s) && winLegal(s, kNorth, false, false, false);
-    if (!validTile(w.tileType) || furiten(s)) return false;
+        return winLegal(s, kNorth, false, false, false) && !furiten(s);
+    if (!validTile(w.tileType)) return false;
     if (w.window == DecisionWindow::KanResponse) {
-        if (w.kan == KanKind::Ankan) return ankanRonLegal(s, w.tileType, w.tileRed);
-        return winLegal(s, w.tileType, w.tileRed, false, true);
+        if (w.kan == KanKind::Ankan)
+            return ankanRonLegal(s, w.tileType, w.tileRed) && !furiten(s);
+        return winLegal(s, w.tileType, w.tileRed, false, true) && !furiten(s);
     }
-    return winLegal(s, w.tileType, w.tileRed, false, s.drawable == 0);
+    return winLegal(s, w.tileType, w.tileRed, false, s.drawable == 0) &&
+           !furiten(s);
 }
 
 } // namespace

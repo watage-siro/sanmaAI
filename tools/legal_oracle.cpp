@@ -272,8 +272,9 @@ bool engineLegal(const Game& game, const Decision& d, Action a) {
     if (c.window == Window::Kan) return game.kanRonLegal(self, c.kan, c.tile);
     if (a.type == ActType::Pon) return game.legalPon(self, c.tile);
     if (a.type == ActType::Daiminkan) return game.legalDaiminkan(self, c.tile);
-    const bool houtei = c.window == Window::Discard && game.drawable() == 0;
-    return game.legalRon(self, c.tile, houtei ? Sit::Houtei : Sit::None);
+    return game.legalRon(self, c.tile, c.window == Window::Nuki
+                                         ? DecisionWindow::NukiResponse
+                                         : DecisionWindow::DiscardResponse);
 }
 
 constexpr std::array<std::string_view, 12> categoryNames{

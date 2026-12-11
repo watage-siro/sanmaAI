@@ -6,6 +6,7 @@
 #include <nlohmann/json.hpp>
 
 #include "ev.h"
+#include "legal.h"
 #include "score.h"
 #include "shanten.h"
 
@@ -75,7 +76,7 @@ struct PState {
 struct Game {
     std::array<Player*, 3> players{};
     EngineOptions opt;
-    long violations = 0;
+    mutable long violations = 0;
     long fallbacks = 0;
 
     // Hanchan-level state.
@@ -140,7 +141,7 @@ struct Game {
     }
 
     // ---- invariants ----
-    void violate(const std::string& msg) {
+    void violate(const std::string& msg) const {
         ++violations;
         if (opt.onViolation && violations <= 20) opt.onViolation(msg);
     }
@@ -275,15 +276,6 @@ struct Game {
         return v;
     }
 
-    // ---- furiten ----
-    bool furiten(int p) const {
-        if (st[p].tempFuriten || st[p].riichiFuriten) return true;
-        const Counts closed = countsOf(st[p].hand);
-        for (int t : shapeWaits(closed, (int)st[p].melds.size()))
-            if (st[p].discardCounts[t] > 0) return true;
-        return false;
-    }
-
     // ---- win evaluation (authoritative) ----
     // `full` already includes the meld tiles (fullCounts), so dora
     // are counted from `full` alone. (Counting the melds again on top
@@ -384,156 +376,118 @@ struct Game {
     }
 
     // ---- legality ----
-    bool legalDrawAction(int p, const Action& a, bool hasDrawn,
-                         PhysTile drawn, bool fromRinshan) const {
+    // Delegate action acceptance to the shared rules API.
+    LegalState legalStateFor(int p, bool hasDrawn, PhysTile drawn,
+                             bool fromRinshan) const {
         const PState& s = st[p];
-        const Counts hc = countsOf(s.hand);
+        LegalState state;
+        state.hand = countsOf(s.hand);
+        state.melds = toScoreMelds(s.melds);
+        state.kansBy = kansBy;
+        state.seatWind = seatWindOf(p, dealer);
+        state.roundWind = 27 + roundWindIdx;
+        state.riichi = s.riichi;
+        state.dblRiichi = s.dblRiichi;
+        state.score = scores[p];
+        state.drawable = drawable();
+        state.ownDiscardCounts = s.discardCounts;
+        state.tempFuriten = s.tempFuriten;
+        state.riichiFuriten = s.riichiFuriten;
+        state.doraIndicators = indicatorTypes();
+        state.nukidora = s.nuki();
+        state.redFives = redsOf(s.hand) + redsOfMelds(s.melds);
+        state.hasDrawn = hasDrawn;
+        state.drawnType = drawn.type;
+        state.drawnRed = drawn.red;
+        state.drawnFromRinshan = fromRinshan;
+        state.liveDraws = s.liveDraws;
+        state.callsMade = callsMade;
+        state.ponCalledType = s.ponCalledType;
+        state.isDealer = (p == dealer);
+        return state;
+    }
+
+    static LegalAction toLegalAction(const Action& a) {
         switch (a.type) {
-            case ActType::Tsumo:
-                return hasDrawn &&
-                       evalWin(p, drawn, true, drawSituational(fromRinshan),
-                               s.ippatsuOpen)
-                           .win;
-            case ActType::Discard: {
-                if (a.tileType < 0 || hc[a.tileType] == 0) return false;
-                // Kuikae: on the discard right after a pon, the
-                // ponned tile type itself must not be thrown (a pon
-                // made from three copies in hand leaves a fourth).
-                if (!hasDrawn && s.ponCalledType >= 0 &&
-                    a.tileType == s.ponCalledType)
-                    return false;
-                if (s.riichi) return hasDrawn && a.tileType == drawn.type;
-                return true;
-            }
-            case ActType::Riichi: {
-                // Riichi requires a fully closed hand (menzen).
-                // Nukidora does not open the hand -- it is exactly
-                // an ankan for menzen purposes (user-confirmed
-                // 2026-12-07) -- so any number of prior nukis is
-                // fine.
-                if (s.riichi || !s.menzen() ||
-                    scores[p] < 1000 || drawable() < 3 || a.tileType < 0 ||
-                    hc[a.tileType] == 0)
-                    return false;
-                Counts after = countsOf(s.hand);
-                after[a.tileType]--;
-                // Tenpai of the closed part with melds fixed (an
-                // ankan is the only meld a riichi hand can have).
-                return s.melds.empty()
-                           ? shantenFast(after) == 0
-                           : sanma::shantenStandardFor(
-                                 after, 4 - (int)s.melds.size()) == 0;
-            }
-            case ActType::Ankan: {
-                // Kan is a draw-turn action: in the post-pon
-                // window (hasDrawn == false) the ponner must
-                // discard, so a kan there is illegal (bug 8 /
-                // GPT P2-1 -- this check used to be missing).
-                if (!hasDrawn) return false;
-                // No kan at all once 4 kans exist (rinshan
-                // exhausted).
-                if (totalKans >= 4 || a.tileType < 0 ||
-                    hc[a.tileType] != 4 || drawable() <= 0)
-                    return false;
-                if (!s.riichi) return true;
-                // Riichi (rules-notes): the kan must preserve the
-                // wait set exactly -- the same shapeWaits check as
-                // the riichi nuki below, with the kan moving four
-                // tiles into a new fixed meld (before: hand minus
-                // the drawn tile, melds unchanged; after: hand
-                // minus the four kan tiles, one more meld) -- and
-                // it must be made with the tile just drawn:
-                // okurikikan (a kan of four copies already held,
-                // declared on an unrelated draw) is prohibited.
-                // A sampling pass over ~1M tenpai shapes holding
-                // four of a kind found no case where wait
-                // preservation alone would accept an other-draw
-                // kan, so the two conditions coincide in practice;
-                // both are enforced to match the stated rule.
-                // Chiitoi / kokushi waits enter through the
-                // meldSets == 0 branch of shapeWaits (full
-                // shanten); with melds fixed, only the standard
-                // form counts -- exactly as in the nuki check.
-                if (!hasDrawn || drawn.type != a.tileType) return false;
-                Counts before = hc;
-                before[drawn.type]--;
-                Counts after = hc;
-                after[a.tileType] -= 4;
-                const int meldSets = static_cast<int>(s.melds.size());
-                return shapeWaits(before, meldSets) ==
-                       shapeWaits(after, meldSets + 1);
-            }
-            case ActType::Kakan: {
-                // Draw-turn action, like ankan: illegal in the
-                // post-pon window (bug 8 / GPT P2-1).
-                if (!hasDrawn) return false;
-                if (totalKans >= 4 || drawable() <= 0 || a.tileType < 0 ||
-                    hc[a.tileType] == 0)
-                    return false;
-                for (const auto& m : s.melds)
-                    if (m.kind == MeldKind::Pon &&
-                        m.tiles[0].type == a.tileType)
-                        return true;
-                return false;
-            }
-            case ActType::Nuki: {
-                // Nukidora never opens the hand (ankan-equivalent
-                // for menzen). Developer ruling, 2026-12-10
-                // (rules-notes): off riichi, any North in hand --
-                // held or just drawn -- may be nukied. Under
-                // riichi the hand is locked, so only the
-                // just-drawn North may be nukied (unrestricted:
-                // it is not part of the locked hand, so the waits
-                // cannot change); a North that is part of the
-                // locked hand may not be nukied at all, regardless
-                // of wait preservation. This supersedes the former
-                // wait-preservation check, which mirrored the
-                // riichi-kan rule; a shape analysis found no
-                // reachable tenpai shape where wait preservation
-                // would accept a held-North nuki on another draw,
-                // but the drawn-only form is the stated rule and
-                // is enforced directly, exactly as the ankan case
-                // enforces its drawn-tile condition.
-                // Draw-turn action, like the kans: illegal in
-                // the post-pon window, where the ponner must
-                // discard (bug 8 / GPT P2-1 -- hasDrawn used to
-                // appear here only inside the riichi condition,
-                // which let a post-pon nuki through).
-                if (!hasDrawn) return false;
-                if (hc[kNorth] == 0 || drawable() <= 0) return false;
-                if (!s.riichi) return true;
-                return drawn.type == kNorth;
-            }
-            case ActType::Kyushu: {
-                if (!hasDrawn || s.liveDraws != 1 || callsMade != 0)
-                    return false;
-                int kinds = 0;
-                for (int t = 0; t < kTileTypes; ++t)
-                    if (hc[t] > 0 && isTermOrHonor(t)) ++kinds;
-                return kinds >= 9;
-            }
-            default:
-                return false;
+            case ActType::Discard:    return {LegalActionKind::Discard, a.tileType};
+            case ActType::Riichi:     return {LegalActionKind::Riichi, a.tileType};
+            case ActType::Ankan:      return {LegalActionKind::Ankan, a.tileType};
+            case ActType::Kakan:      return {LegalActionKind::Kakan, a.tileType};
+            case ActType::Tsumo:      return {LegalActionKind::Tsumo};
+            case ActType::Ron:        return {LegalActionKind::Ron};
+            case ActType::Pon:        return {LegalActionKind::Pon};
+            case ActType::Daiminkan:  return {LegalActionKind::Daiminkan};
+            case ActType::Nuki:       return {LegalActionKind::Nuki};
+            case ActType::Kyushu:     return {LegalActionKind::Kyushu};
+            case ActType::None:
+            case ActType::Pass:       return {LegalActionKind::Pass};
+        }
+        return {LegalActionKind::Pass};
+    }
+
+    void validateWinLegal(int p, LegalState state, const WindowContext& window,
+                          PhysTile tile, Sit sit, LegalActionKind kind) const {
+        // Compare win eligibility independently of furiten, which evalWin
+        // does not check. Ippatsu and ura affect scoring only.
+        // Shape pre-check: neither side can win on an incomplete shape,
+        // so the expensive double scoring only runs on completions
+        // (this is called for every ron window in validate mode).
+        {
+            Counts full = state.hand;
+            if (kind != LegalActionKind::Tsumo) ++full[tile.type];
+            const int meldSets = static_cast<int>(state.melds.size());
+            const int sh = meldSets == 0
+                               ? shanten(full)
+                               : shantenStandardFor(full, 4 - meldSets);
+            if (sh != -1) return;
+        }
+        state.ownDiscardCounts.fill(0);
+        state.tempFuriten = false;
+        state.riichiFuriten = false;
+        const bool tsumo = kind == LegalActionKind::Tsumo;
+        const bool win = (!tsumo || state.hasDrawn) &&
+                         evalWin(p, tile, tsumo, sit, st[p].ippatsuOpen).win;
+        if (isLegal(state, window, {kind}) != win) {
+            violate("win legality disagrees with evalWin for seat " +
+                    std::to_string(p) + ", window " +
+                    std::to_string(static_cast<int>(window.window)) +
+                    ", tile " + std::to_string(tile.type));
         }
     }
 
-    bool legalRon(int p, PhysTile tile, Sit sit) const {
-        if (furiten(p)) return false;
-        return evalWin(p, tile, false, sit, st[p].ippatsuOpen).win;
+    bool legalDrawAction(int p, const Action& a, bool hasDrawn,
+                         PhysTile drawn, bool fromRinshan) const {
+        const LegalState state = legalStateFor(p, hasDrawn, drawn, fromRinshan);
+        const WindowContext window{DecisionWindow::Draw};
+        if (opt.validate && a.type == ActType::Tsumo)
+            validateWinLegal(p, state, window, drawn, drawSituational(fromRinshan),
+                             LegalActionKind::Tsumo);
+        return isLegal(state, window, toLegalAction(a));
+    }
+
+    // Use the response window explicitly since nuki ron has no houtei,
+    // even when no live tiles remain.
+    bool legalRon(int p, PhysTile tile, DecisionWindow window) const {
+        const LegalState state = legalStateFor(p, false, {-1, false}, false);
+        const WindowContext context{window, tile.type, tile.red};
+        if (opt.validate) {
+            const Sit sit = (window == DecisionWindow::DiscardResponse && drawable() == 0)
+                                ? Sit::Houtei : Sit::None;
+            validateWinLegal(p, state, context, tile, sit, LegalActionKind::Ron);
+        }
+        return isLegal(state, context, {LegalActionKind::Ron});
     }
 
     bool legalPon(int p, PhysTile tile) const {
-        // Haitei: responses to the final discard are ron-only --
-        // no calls once the wall is empty (user-confirmed rule).
-        if (st[p].riichi || drawable() <= 0) return false;
-        return countsOf(st[p].hand)[tile.type] >= 2;
+        return isLegal(legalStateFor(p, false, {-1, false}, false),
+                       {DecisionWindow::DiscardResponse, tile.type, tile.red},
+                       {LegalActionKind::Pon});
     }
+
     bool legalDaiminkan(int p, PhysTile tile) const {
-        // The drawable() check does double duty: a daiminkan needs
-        // a rinshan tile, and at drawable() == 0 the discard is the
-        // haitei tile, where calls are barred (ron only).
-        if (st[p].riichi || totalKans >= 4 || drawable() <= 0) return false;
-        return countsOf(st[p].hand)[tile.type] >= 3;
+        return isLegal(legalStateFor(p, false, {-1, false}, false),
+                       {DecisionWindow::DiscardResponse, tile.type, tile.red},
+                       {LegalActionKind::Daiminkan});
     }
 
     // ---- tile manipulation ----
@@ -767,7 +721,7 @@ struct Game {
             Action a = players[q]->onNuki(v, actor);
             if (a.type == ActType::Ron) {
                 declared[q] = true;
-                if (legalRon(q, north, Sit::None)) {
+                if (legalRon(q, north, DecisionWindow::NukiResponse)) {
                     winners.push_back(q);
                 } else {
                     ++fallbacks;
@@ -783,7 +737,7 @@ struct Game {
         if (winners.empty())
             for (int k = 1; k <= 2; ++k) {
                 const int q = (actor + k) % 3;
-                if (!declared[q] && legalRon(q, north, Sit::None)) {
+                if (!declared[q] && legalRon(q, north, DecisionWindow::NukiResponse)) {
                     if (st[q].riichi) st[q].riichiFuriten = true;
                     else st[q].tempFuriten = true;
                 }
@@ -794,18 +748,13 @@ struct Game {
     // Could seat q legally ron the kan tile of a kan window?
     // Kakan: any winning hand (+chankan han). Ankan: kokushi only.
     bool kanRonLegal(int q, KanWindow kind, PhysTile tile) const {
-        if (furiten(q)) return false;
-        if (kind == KanWindow::Kakan)
-            return evalWin(q, tile, false, Sit::Chankan,
-                           st[q].ippatsuOpen)
-                .win;
-        // Kokushi on an ankan: scoreHand reports the yakuman;
-        // ippatsu never applies to a yakuman.
-        const WinEval we = evalWin(q, tile, false, Sit::None, false);
-        if (we.win && we.sr.yakuman > 0)
-            for (const auto& y : we.sr.yaku)
-                if (y.name.rfind("kokushi", 0) == 0) return true;
-        return false;
+        const LegalState state = legalStateFor(q, false, {-1, false}, false);
+        const WindowContext window{DecisionWindow::KanResponse, tile.type, tile.red,
+                                   false, kind == KanWindow::Ankan
+                                              ? KanKind::Ankan : KanKind::Kakan};
+        if (opt.validate && kind == KanWindow::Kakan)
+            validateWinLegal(q, state, window, tile, Sit::Chankan, LegalActionKind::Ron);
+        return isLegal(state, window, {LegalActionKind::Ron});
     }
 
     // Chankan window on actor's kan of tileType. Ankan can only be
@@ -848,10 +797,10 @@ struct Game {
     // (bug 4 / GPT P1-6). The old shape-based check also flagged
     // yaku-less tenpai passes, which are not ron passes at all;
     // the bogus flag then refused later legitimate rons.
-    void notePassFuriten(int discarder, PhysTile tile, Sit sit) {
+    void notePassFuriten(int discarder, PhysTile tile) {
         for (int k = 1; k <= 2; ++k) {
             const int q = (discarder + k) % 3;
-            if (legalRon(q, tile, sit)) {
+            if (legalRon(q, tile, DecisionWindow::DiscardResponse)) {
                 if (st[q].riichi) st[q].riichiFuriten = true;
                 else st[q].tempFuriten = true;
             }
@@ -1025,7 +974,7 @@ Game::Flow Game::handleResponses(int discarder, PhysTile disc,
     for (int k = 1; k <= 2; ++k) {
         const int q = (discarder + k) % 3;
         if (acts[q].type != ActType::Ron) continue;
-        if (legalRon(q, disc, sit)) {
+        if (legalRon(q, disc, DecisionWindow::DiscardResponse)) {
             winners.push_back(q);
         } else {
             ++fallbacks;
@@ -1081,7 +1030,7 @@ Game::Flow Game::handleResponses(int discarder, PhysTile disc,
         const int q = (discarder + k) % 3;
         if (st[q].riichi) st[q].passedAfterRiichi[disc.type] = true;
     }
-    notePassFuriten(discarder, disc, sit);
+    notePassFuriten(discarder, disc);
     // A pending suukaikan abort fires right after this discard;
     // calls on it are not processed (ron above took precedence).
     if (suukaikanPending) {
