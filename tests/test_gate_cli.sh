@@ -35,6 +35,12 @@ for repeat in 0 -1 1junk; do
     expect_error '--repeat must be a positive integer' \
         ./build/evcorpus check "$tmp/one" --repeat "$repeat"
 done
+# A typo in a LIVE position used to silently use the LIVE defaults.
+awk '$1 == "POS" {$3 = "livv"} {print}' "$tmp/one" > "$tmp/unknown-profile"
+expect_error 'unknown profile: livv' ./build/evcorpus check "$tmp/unknown-profile"
+cat "$tmp/one" "$tmp/unknown-profile" > "$tmp/unknown-profile-other-shard"
+expect_error 'unknown profile: livv' \
+    ./build/evcorpus check "$tmp/unknown-profile-other-shard" --shard 0/2
 for mode in check dump; do
     for pow2 in 4junk 3 31 -1 2147483648; do
         expect_error '--pow2 requires an integer' \
@@ -92,6 +98,8 @@ test ! -e "$tmp/out"
 
 expect_error 'no input logs' ./build/defense_oracle
 expect_error 'no prefixes compared' ./build/defense_oracle "$tmp/empty"
+printf '{"type":"start_kyoku"}\n{"type":"end_kyoku"}\n' > "$tmp/boundary-only"
+expect_error 'no play events compared' ./build/defense_oracle "$tmp/boundary-only"
 expect_error '--games must be positive' ./build/legal_oracle --games 0
 ./build/legal_oracle --games 1 --probe-per-category 0 > "$tmp/output"
 grep -Fq 'A-enumeration-unexplained=0' "$tmp/output"
@@ -116,11 +124,25 @@ for seed in -1 1junk 18446744073709551616; do
 done
 expect_error '--seed requires an integer' ./build/sim_run --seed
 
+expect_error 'unknown option: --validte' ./build/sim_run --games 1 \
+    --ev-seat-profile none --log "$tmp/not-started" --validte
+test ! -e "$tmp/not-started"
+expect_error '--ev-seat-profile requires a profile' ./build/sim_run --ev-seat-profile
+for option in --log --defense-trace --ev-latency-log; do
+    expect_error "$option requires a path" ./build/sim_run "$option"
+    expect_error "$option requires a path" ./build/sim_run "$option" --validate
+    expect_error "$option requires a path" ./build/sim_run "$option" ""
+done
+expect_error 'cannot open match log' ./build/sim_run --log "$tmp/missing/match.jsonl"
+expect_error 'cannot open defense trace' ./build/sim_run --defense-trace "$tmp/missing/trace.jsonl"
+expect_error 'cannot open EV latency log' ./build/sim_run --ev-latency-log "$tmp/missing/latency.jsonl"
+
 ./build/sim_run --games 1 --seed 18446744073709551615 --ev-seat 2 \
     --ev-seat-profile none --validate --log "$tmp/sim.jsonl" > "$tmp/output"
 grep -Fq 'violations=0' "$tmp/output"
 ./build/defense_oracle "$tmp/sim.jsonl" > "$tmp/output"
 expect_error 'no prefixes compared' ./build/defense_oracle "$tmp/sim.jsonl" "$tmp/empty"
+expect_error 'no play events compared' ./build/defense_oracle "$tmp/sim.jsonl" "$tmp/boundary-only"
 
 expect_error 'violations=1' ./build/test_sim_run_violation --games 1 --ev-seat-profile none --validate
 grep -Fq 'seat 2' "$tmp/output"

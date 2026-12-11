@@ -56,6 +56,7 @@
 #include <iostream>
 #include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 using nlohmann::json;
@@ -83,8 +84,7 @@ bool isTile(const json& value) {
     return index >= 0 && !isSanmaPhantom(index);
 }
 
-bool countDealtTile(const json& tile, Counts& normal, Counts& red) {
-    const auto& name = tile.get_ref<const std::string&>();
+bool countPhysicalTile(const std::string& name, Counts& normal, Counts& red) {
     const int index = tileIndex(name);
     if (isRedFive(name)) return ++red[index] <= 1;
     const int limit = (name == "5p" || name == "5s") ? 3 : 4;
@@ -98,7 +98,7 @@ bool initialMarkerFits(const json& marker, Counts& normal, Counts& red) {
         const int index = tileIndex(name);
         return normal[index] < 3 || red[index] < 1;
     }
-    return countDealtTile(marker, normal, red);
+    return countPhysicalTile(name, normal, red);
 }
 
 bool validTileFields(const json& ev, const std::string& type, int seat) {
@@ -137,7 +137,7 @@ bool validTileFields(const json& ev, const std::string& type, int seat) {
                 // Converters may append a dummy fourth seat. Each alias
                 // represents the same deal and has its own count.
                 if (type == "start_kyoku" && player < 3 &&
-                    !countDealtTile(tile, normal, red))
+                    !countPhysicalTile(tile.get_ref<const std::string&>(), normal, red))
                     return false;
             }
         }
@@ -218,6 +218,48 @@ bool validEvent(const json& ev, int seat) {
            type == "end_kyoku" || type == "end_game";
 }
 
+enum class KyokuPhase { BetweenRounds, Playing, Settling };
+
+bool removeHeldTile(std::vector<std::string>& hand, const std::string& tile) {
+    // Some replay streams omit the red suffix on a discard.
+    auto it = std::find(hand.begin(), hand.end(), tile);
+    if (it == hand.end()) {
+        const int index = tileIndex(tile);
+        it = std::find_if(hand.begin(), hand.end(), [index](const std::string& held) {
+            return tileIndex(held) == index;
+        });
+    }
+    if (it == hand.end()) return false;
+    hand.erase(it);
+    return true;
+}
+
+// Mutates only the provisional hand until the full batch is accepted.
+bool updateOwnHand(std::vector<std::string>& hand, const json& ev) {
+    const auto& type = ev["type"];
+    const bool readyToDraw = hand.size() % 3 == 1;
+    const bool readyToDiscard = hand.size() % 3 == 2;
+    if (type == "tsumo") {
+        if (!readyToDraw) return false;
+        const auto& tile = ev["pai"].get_ref<const std::string&>();
+        Counts normal{}, red{};
+        for (const auto& held : hand)
+            if (!countPhysicalTile(held, normal, red)) return false;
+        if (!countPhysicalTile(tile, normal, red)) return false;
+        hand.push_back(tile);
+    } else if (type == "dahai" || type == "kakan") {
+        return readyToDiscard && removeHeldTile(hand, ev["pai"].get_ref<const std::string&>());
+    } else if (type == "nukidora") {
+        return readyToDiscard && removeHeldTile(hand, "N");
+    } else if (type == "pon" || type == "chi" || type == "daiminkan" ||
+               type == "ankan") {
+        if (type == "ankan" ? !readyToDiscard : !readyToDraw) return false;
+        for (const auto& tile : ev["consumed"])
+            if (!removeHeldTile(hand, tile.get_ref<const std::string&>())) return false;
+    }
+    return true;
+}
+
 // Nukidora policy guard (developer review, close-out pack section
 // 6): the old policy nukied any held North, which destroyed live
 // routes -- most fatally kokushi, whose 13th tile type the North
@@ -255,6 +297,7 @@ struct Bot {
     DefenseCounters defCounters;
     long defDecisionIndex = 0;
 
+    KyokuPhase phase = KyokuPhase::BetweenRounds;
     int id = -1;                       // our seat, from start_game
     std::vector<std::string> hand;     // our tiles, mjai strings (red kept)
     std::string drawn;                 // tile from the latest own tsumo
@@ -386,19 +429,6 @@ struct Bot {
         state.ponCalledType = -1;
         state.isDealer = (id == oya);
         return state;
-    }
-
-    void removeFromHand(const std::string& tile) {
-        // Prefer removing the exact string; fall back to same type
-        // (e.g. event says "5p" but we hold "5pr").
-        auto it = std::find(hand.begin(), hand.end(), tile);
-        if (it == hand.end()) {
-            int idx = tileIndex(tile);
-            it = std::find_if(hand.begin(), hand.end(), [&](const std::string& t) {
-                return tileIndex(t) == idx;
-            });
-        }
-        if (it != hand.end()) hand.erase(it);
     }
 
     // Pick the concrete tile string to discard for a chosen tile type.
@@ -1023,8 +1053,9 @@ struct Bot {
         const int actor = ev.value("actor", -1);
         if (type == "start_game") {
             id = ev.value("id", -1);
+        } else if (type == "end_game") {
+            id = -1;
         } else if (type == "start_kyoku") {
-            hand.clear();
             drawn.clear();
             riichi = riichiDeclared = pendingReach = false;
             kita = 0;
@@ -1067,11 +1098,6 @@ struct Bot {
                 doraIndicators.push_back(mi);
                 visible[mi]++;
             }
-            const auto& tehai = aliasedField(ev, "tehai", "tehais");
-            if (tehai.is_array() && id >= 0 && id < (int)tehai.size() &&
-                tehai[id].is_array()) {
-                for (const auto& t : tehai[id]) hand.push_back(t.get<std::string>());
-            }
         } else if (type == "tsumo") {
             // Every draw consumes the shared wall pool: rinshan
             // draws are carved out of the live wall's tail (the
@@ -1084,7 +1110,6 @@ struct Bot {
             if (wallLeft > 0) wallLeft--;
             if (actor == id) {
                 drawn = ev.value("pai", "");
-                hand.push_back(drawn);
                 ownDrawCount++;
                 lastDrawRinshan = wasRinshan;
                 tempFuriten = false; // temporary furiten ends at our draw
@@ -1092,7 +1117,6 @@ struct Bot {
         } else if (type == "dahai") {
             addVisible(ev.value("pai", ""));
             if (actor == id) {
-                removeFromHand(ev.value("pai", ""));
                 int idx = tileIndex(ev.value("pai", ""));
                 if (idx >= 0) ownDiscards[idx]++;
                 ownDahaiCount++;
@@ -1107,7 +1131,6 @@ struct Bot {
             pendingRinshan = true;
             firstTurnClean = false;
             if (actor == id) {
-                removeFromHand("N");
                 kita++;
             }
         } else if (type == "pon" || type == "chi") {
@@ -1214,14 +1237,47 @@ struct Bot {
         return {{"type", "none"}};
     }
 
-    json processBatch(const json& events) {
-        if (!events.is_array()) return {{"type", "none"}};
-        // Validate the entire line before updating either state tracker.
+    bool validateBatch(const json& events, KyokuPhase& nextPhase,
+                       std::vector<std::string>& nextHand) const {
         int seat = id;
         for (const auto& ev : events) {
-            if (!validEvent(ev, seat)) return {{"type", "none"}};
-            if (ev["type"] == "start_game") seat = ev["id"].get<int>();
+            if (!validEvent(ev, seat)) return false;
+            const auto& type = ev["type"];
+            if (type == "none" || type == "hora_scores") continue;
+            if (type == "start_game") {
+                seat = ev["id"].get<int>();
+                nextPhase = KyokuPhase::BetweenRounds;
+            } else if (type == "start_kyoku") {
+                // A new deal also resets replays that omit end_kyoku.
+                const auto& hands = aliasedField(ev, "tehai", "tehais");
+                nextHand = hands[seat].get<std::vector<std::string>>();
+                nextPhase = KyokuPhase::Playing;
+            } else if (type == "end_game" || type == "end_kyoku") {
+                if (type == "end_kyoku" && nextPhase == KyokuPhase::BetweenRounds)
+                    return false;
+                if (type == "end_game") seat = -1;
+                nextPhase = KyokuPhase::BetweenRounds;
+            } else if (type == "hora") {
+                // Multiple ron records can settle the same round.
+                if (nextPhase == KyokuPhase::BetweenRounds) return false;
+                nextPhase = KyokuPhase::Settling;
+            } else {
+                if (nextPhase != KyokuPhase::Playing) return false;
+                if (type == "ryukyoku") nextPhase = KyokuPhase::Settling;
+                if (ev.contains("actor") && ev["actor"] == seat &&
+                    !updateOwnHand(nextHand, ev)) return false;
+            }
         }
+        return true;
+    }
+
+    json processBatch(const json& events) {
+        auto nextPhase = phase;
+        auto nextHand = hand;
+        if (!events.is_array() || !validateBatch(events, nextPhase, nextHand))
+            return {{"type", "none"}};
+        phase = nextPhase;
+        hand = std::move(nextHand);
         for (const auto& ev : events) {
             if (ev["type"] == "hora_scores") continue;
             apply(ev);

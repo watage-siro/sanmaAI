@@ -768,6 +768,44 @@ def scenario_invalid_events():
           str(replies[-1]))
 
 
+def scenario_batch_validation():
+    hand = ["3p", "4p", "5p", "6p", "7p", "8p", "2s",
+            "3s", "4s", "F", "F", "9m", "9m"]
+    game = start_game()
+    deal = start_kyoku(hand, oya=1)
+    draw = {"type": "tsumo", "actor": 0, "pai": "F"}
+    discard = ev({"type": "dahai", "actor": 2, "pai": "F"})
+    control = run_bot([game, deal, discard])[-1]
+    check("batch control receives ron",
+          control == {"type": "hora", "actor": 0, "target": 2, "pai": "F"},
+          str(control))
+
+    cases = [
+        ("draw before deal", [game], [draw], [deal]),
+        ("draw after round end", [game, deal, ev({"type": "end_kyoku"})],
+         [draw], [deal]),
+        ("duplicate draw", [game, deal], [draw, draw, {"type": "none"}], []),
+        ("discard absent tile", [game, deal],
+         [draw, {"type": "dahai", "actor": 0, "pai": "C"}], []),
+        ("nuki absent North", [game, deal],
+         [draw, {"type": "nukidora", "actor": 0}], []),
+        ("draw after end within batch", [game, deal],
+         [{"type": "end_kyoku"}, draw], []),
+    ]
+    for name, prefix, invalid, recovery in cases:
+        replies = run_bot(prefix + [json.dumps(invalid)] + recovery + [discard])
+        check(f"{name}: invalid batch returns none",
+              replies[len(prefix)] == {"type": "none"}, str(replies[len(prefix)]))
+        check(f"{name}: next legal response matches control",
+              replies[-1] == control, str(replies[-1]))
+
+    legal = [{"type": "tsumo", "actor": 0, "pai": "C"},
+             {"type": "dahai", "actor": 0, "pai": "C", "tsumogiri": True}]
+    result = run_bot([game, deal, json.dumps(legal), discard])
+    check("valid own draw and discard batch preserves ron",
+          result[-1] == control, str(result[-1]))
+
+
 def scenario_defense_trace_flag():
     lines = [start_game(), start_kyoku(PINFU, oya=0),
              ev({"type": "tsumo", "actor": 0, "pai": "C"})]
@@ -781,6 +819,10 @@ def scenario_defense_trace_flag():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--batch-validation"]:
+        scenario_batch_validation()
+        print(f"bot batch validation: {PASS} passed, {FAIL} failed")
+        sys.exit(1 if FAIL else 0)
     scenario_heuristic_smoke()
     scenario_valid_and_legal()
     scenario_riichi_and_riichi_ron()

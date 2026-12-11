@@ -117,7 +117,7 @@ build/test_sim_run_violation: build/sim_run tests/sim_run_violation_stub.cpp
 	$(CXX) $(CXXFLAGS) -Iengine -Isim -Ithird_party $(filter-out sim/engine.cpp,$(SIM_SRCS)) sim/run_main.cpp tests/sim_run_violation_stub.cpp -o $@
 
 test: build/test_shanten build/test_score build/test_ev build/test_defense build/test_bot_tracker build/test_sim build/test_legal \
-      build/evcorpus build/equiv build/defense_oracle build/legal_oracle build/test_sim_run_violation
+      build/evcorpus build/equiv build/defense_oracle build/legal_oracle build/test_sim_run_violation build/sanma_bot
 	./build/test_shanten
 	./build/test_score
 	./build/test_ev
@@ -126,6 +126,7 @@ test: build/test_shanten build/test_score build/test_ev build/test_defense build
 	./build/test_sim
 	./build/test_legal
 	sh tests/test_gate_cli.sh
+	python3 scripts/bot_test.py --batch-validation
 
 smoke: build/sanma_bot
 	./scripts/smoke_test.sh

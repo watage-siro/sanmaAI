@@ -55,6 +55,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <sys/resource.h>
@@ -858,12 +859,20 @@ int main(int argc, char** argv) {
                     inBlock = true;
                     selected = posIndex++ % shardCount == shardIndex;
                     field = 0;
-                    if (!selected) continue;
-                    stored.emplace_back();
-                    Position& pos = stored.back().pos;
+                    Position pos;
                     if (!(is >> pos.id >> pos.tag >> pos.turns) ||
                         pos.turns < 0 || (is >> extra))
                         return badLine();
+                    if (pos.tag != "sim" && pos.tag != "live" && pos.tag != "nocap" &&
+                        pos.tag != "plain" && pos.tag != "neutral") {
+                        std::cerr << inPath << ':' << lineNumber
+                                  << ": unknown profile: " << pos.tag << '\n';
+                        return 1;
+                    }
+                    if (selected) {
+                        stored.emplace_back();
+                        stored.back().pos = std::move(pos);
+                    }
                     continue;
                 }
                 if (!inBlock) return badLine();

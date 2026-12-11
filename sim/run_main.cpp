@@ -54,6 +54,26 @@ bool readInteger(int argc, char** argv, int& i, Integer& value,
     return false;
 }
 
+bool readArgument(int argc, char** argv, int& i, std::string& value,
+                  const char* description) {
+    if (i + 1 < argc) {
+        const std::string_view arg = argv[i + 1];
+        if (!arg.empty() && arg.substr(0, 2) != "--") {
+            value = argv[++i];
+            return true;
+        }
+    }
+    std::fprintf(stderr, "%s requires %s\n", argv[i], description);
+    return false;
+}
+
+bool openOutput(std::ofstream& out, const std::string& path, const char* label) {
+    out.open(path);
+    if (out) return true;
+    std::fprintf(stderr, "cannot open %s: %s\n", label, path.c_str());
+    return false;
+}
+
 struct RoleStats {
     long hanchan = 0;
     long placeCount[4] = {0, 0, 0, 0};
@@ -124,30 +144,29 @@ int main(int argc, char** argv) {
         } else if (!std::strcmp(argv[i], "--seed")) {
             if (!readInteger(argc, argv, i, seed, uint64_t{0}, std::numeric_limits<uint64_t>::max()))
                 return 2;
-        } else if (!std::strcmp(argv[i], "--ev-seat-profile") && i + 1 < argc)
-            profile = argv[++i];
-        else if (!std::strcmp(argv[i], "--ev-seat")) {
+        } else if (!std::strcmp(argv[i], "--ev-seat-profile")) {
+            if (!readArgument(argc, argv, i, profile, "a profile")) return 2;
+        } else if (!std::strcmp(argv[i], "--ev-seat")) {
             if (!readInteger(argc, argv, i, evSeat, 0, 2)) return 2;
         } else if (!std::strcmp(argv[i], "--crn"))
             crn = true;
         else if (!std::strcmp(argv[i], "--validate"))
             validate = true;
-        else if (!std::strcmp(argv[i], "--log") && i + 1 < argc)
-            logPath = argv[++i];
-        else if (!std::strcmp(argv[i], "--ev-defense"))
+        else if (!std::strcmp(argv[i], "--log")) {
+            if (!readArgument(argc, argv, i, logPath, "a path")) return 2;
+        } else if (!std::strcmp(argv[i], "--ev-defense"))
             evDefense = true;
         else if (!std::strcmp(argv[i], "--ev-common-turn-cap"))
             commonTurnCapEnabled = true;
         else if (!std::strcmp(argv[i], "--ev-no-common-turn-cap"))
             commonTurnCapEnabled = false;
-        else if (!std::strcmp(argv[i], "--defense-trace") && i + 1 < argc)
-            tracePath = argv[++i];
-        else if (!std::strcmp(argv[i], "--ev-latency-log")) {
-            if (i + 1 == argc || argv[i + 1][0] == '\0') {
-                std::fprintf(stderr, "--ev-latency-log requires a path\n");
-                return 2;
-            }
-            evLatencyPath = argv[++i];
+        else if (!std::strcmp(argv[i], "--defense-trace")) {
+            if (!readArgument(argc, argv, i, tracePath, "a path")) return 2;
+        } else if (!std::strcmp(argv[i], "--ev-latency-log")) {
+            if (!readArgument(argc, argv, i, evLatencyPath, "a path")) return 2;
+        } else {
+            std::fprintf(stderr, "unknown option: %s\n", argv[i]);
+            return 2;
         }
     }
     if (!tracePath.empty()) evDefense = true; // trace implies ON
@@ -164,7 +183,7 @@ int main(int argc, char** argv) {
     EngineOptions opt;
     opt.validate = validate;
     if (!logPath.empty()) {
-        logFile.open(logPath);
+        if (!openOutput(logFile, logPath, "match log")) return 2;
         opt.log = &logFile;
     }
     std::ofstream traceFile;
@@ -174,12 +193,7 @@ int main(int argc, char** argv) {
     liveProfile.params.commonTurnCapEnabled = commonTurnCapEnabled;
     simProfile.params.commonTurnCapEnabled = commonTurnCapEnabled;
     if (!evLatencyPath.empty()) {
-        evLatencyFile.open(evLatencyPath);
-        if (!evLatencyFile) {
-            std::fprintf(stderr, "cannot open EV latency log: %s\n",
-                         evLatencyPath.c_str());
-            return 2;
-        }
+        if (!openOutput(evLatencyFile, evLatencyPath, "EV latency log")) return 2;
         liveProfile.evLatencyOut = &evLatencyFile;
         simProfile.evLatencyOut = &evLatencyFile;
     }
@@ -189,7 +203,7 @@ int main(int argc, char** argv) {
         liveProfile.defense = true;
         simProfile.defense = true;
         if (!tracePath.empty()) {
-            traceFile.open(tracePath);
+            if (!openOutput(traceFile, tracePath, "defense trace")) return 2;
             liveProfile.defenseTrace = true;
             liveProfile.defenseTraceOut = &traceFile;
             simProfile.defenseTrace = true;

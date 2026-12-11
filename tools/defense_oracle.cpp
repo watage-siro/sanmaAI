@@ -224,6 +224,7 @@ struct FileResult {
     long kyokus = 0;
     long prefixes = 0;
     long windows = 0;
+    long playEvents = 0;
     long mismatches = 0;
     long anomalies = 0;
     bool doubleRon = false;
@@ -279,6 +280,12 @@ FileResult runFile(const std::string& path, bool verbose) {
         for (int k = 0; k < static_cast<int>(kev.size()); ++k) {
             feedTracker(tr, kev[k]);
             oracle.step(kev, k, dr);
+            const auto type = kev[k].value("type", "");
+            if (type == "tsumo" || type == "dahai" || type == "reach" ||
+                type == "reach_accepted" || type == "nukidora" || type == "pon" ||
+                type == "chi" || type == "daiminkan" || type == "ankan" ||
+                type == "kakan" || type == "hora")
+                ++fr.playEvents;
             ++fr.prefixes;
             if (oracle.wOpen && oracle.wDecisiveIdx == k + 1)
                 ++fr.windows; // informational only
@@ -305,6 +312,9 @@ FileResult runFile(const std::string& path, bool verbose) {
     }
     if (fr.prefixes == 0) {
         std::fprintf(stderr, "%s: no prefixes compared\n", path.c_str());
+        ++fr.anomalies;
+    } else if (fr.playEvents == 0) {
+        std::fprintf(stderr, "%s: no play events compared\n", path.c_str());
         ++fr.anomalies;
     }
     return fr;
