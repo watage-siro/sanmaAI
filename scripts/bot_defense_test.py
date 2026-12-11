@@ -55,6 +55,10 @@ def stream(honba):
     return [ev({"type": "start_game", "id": 0,
                 "names": ["bot", "B", "C"]}),
             ev(kyoku),
+            ev({"type": "tsumo", "actor": 1, "pai": "?"}),
+            ev({"type": "dahai", "actor": 1, "pai": "W"}),
+            ev({"type": "tsumo", "actor": 2, "pai": "?"}),
+            ev({"type": "dahai", "actor": 2, "pai": "P"}),
             ev({"type": "tsumo", "actor": 0, "pai": "9p"})]
 
 

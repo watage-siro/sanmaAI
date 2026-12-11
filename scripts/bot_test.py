@@ -98,6 +98,14 @@ def start_kyoku(tehai, oya, marker="9m"):
         "dora_marker": marker, "tehai": [tehai, others, others]})
 
 
+def opponent_draw(actor):
+    return ev({"type": "tsumo", "actor": actor, "pai": "?"})
+
+
+def opponent_turn(actor, tile):
+    return [opponent_draw(actor), ev({"type": "dahai", "actor": actor, "pai": tile})]
+
+
 PINFU = ["2p", "3p", "4p", "4p", "5p", "6p",
          "3s", "4s", "5s", "6s", "7s", "9s", "9s"]  # waits 5s/8s
 
@@ -115,9 +123,10 @@ def scenario_valid_and_legal():
              "6s", "7s", "E", "E", "S", "2p"]
     lines = [
         start_game(),
-        start_kyoku(tehai, oya=1),
+        start_kyoku(tehai, oya=0),
         ev({"type": "tsumo", "actor": 0, "pai": "9p"}),
-        ev({"type": "tsumo", "actor": 1, "pai": "?"}),
+        ev({"type": "dahai", "actor": 0, "pai": "9p"}),
+        opponent_draw(1),
         ev({"type": "dahai", "actor": 1, "pai": "1p", "tsumogiri": True}),
     ]
     replies = run_bot(lines)
@@ -128,7 +137,7 @@ def scenario_valid_and_legal():
     check("1 EV dahai is a held tile",
           r.get("type") == "dahai" and r.get("pai") in legal, str(r))
     check("1 non-winning discard not ronned",
-          replies[4].get("type") == "none", str(replies[4]))
+          replies[-1].get("type") == "none", str(replies[-1]))
 
 
 def scenario_riichi_and_riichi_ron():
@@ -139,6 +148,7 @@ def scenario_riichi_and_riichi_ron():
         ev({"type": "reach", "actor": 0}),
         ev({"type": "dahai", "actor": 0, "pai": "W", "tsumogiri": True}),
         ev({"type": "reach_accepted", "actor": 0}),
+        opponent_draw(1),
         ev({"type": "dahai", "actor": 1, "pai": "8s", "tsumogiri": False}),
     ]
     replies = run_bot(lines)
@@ -148,8 +158,8 @@ def scenario_riichi_and_riichi_ron():
           replies[3].get("type") == "dahai" and replies[3].get("pai") == "W",
           str(replies[3]))
     check("5 riichi ron fires",
-          replies[6].get("type") == "hora" and replies[6].get("target") == 1
-          and replies[6].get("pai") == "8s", str(replies[6]))
+          replies[-1].get("type") == "hora" and replies[-1].get("target") == 1
+          and replies[-1].get("pai") == "8s", str(replies[-1]))
 
 
 def scenario_dama_ron():
@@ -186,12 +196,13 @@ def scenario_furiten():
     control = [
         start_game(),
         start_kyoku(FURITEN_FINAL_HAND, oya=1),
+        opponent_draw(1),
         ev({"type": "dahai", "actor": 1, "pai": "1s", "tsumogiri": False}),
     ]
     replies = run_bot(control)
     check("4 control: same hand rons 1s when not furiten",
-          replies[2].get("type") == "hora" and replies[2].get("pai") == "1s",
-          str(replies[2]))
+          replies[-1].get("type") == "hora" and replies[-1].get("pai") == "1s",
+          str(replies[-1]))
 
 
 def scenario_heuristic_furiten():
@@ -215,6 +226,7 @@ def scenario_heuristic_furiten():
         ev({"type": "reach", "actor": 0}),
         ev({"type": "dahai", "actor": 0, "pai": "W", "tsumogiri": True}),
         ev({"type": "reach_accepted", "actor": 0}),
+        opponent_draw(1),
         ev({"type": "dahai", "actor": 1, "pai": "8s", "tsumogiri": False}),
     ]
     replies = run_bot(lines, args=("--heuristic",))
@@ -232,9 +244,9 @@ def scenario_nuki_wall_end():
     # draws, then the bot draws 2s as the 55th and last tile.
     hand = ["2p", "3p", "4p", "4p", "5p", "6p",
             "3s", "4s", "5s", "6s", "7s", "9s", "N"]
-    lines = [start_game(), start_kyoku(hand, oya=1)]
+    lines = [start_game(), start_kyoku(hand, oya=0)]
     for n in range(54):
-        a = (1, 2, 0)[n % 3]
+        a = n % 3
         if a == 0:
             lines.append(ev({"type": "tsumo", "actor": 0, "pai": "1p"}))
             lines.append(ev({"type": "dahai", "actor": 0, "pai": "1p",
@@ -268,9 +280,10 @@ def scenario_riichi_wall_guard():
             "3s", "4s", "5s", "6s", "7s", "9s", "E"]
 
     def stream(filler):
-        lines = [start_game(), start_kyoku(hand, oya=1)]
+        dealer = -filler % 3
+        lines = [start_game(), start_kyoku(hand, oya=dealer)]
         for n in range(filler):
-            a = (1, 2, 0)[n % 3]
+            a = (dealer + n) % 3
             if a == 0:
                 lines.append(ev({"type": "tsumo", "actor": 0,
                                  "pai": "W"}))
@@ -358,7 +371,7 @@ def scenario_nuki_guard():
                "E", "S", "W", "N", "P", "F"]  # tenpai, waits C
     lines = [
         start_game(),
-        start_kyoku(kokushi, oya=1),
+        start_kyoku(kokushi, oya=0),
         ev({"type": "tsumo", "actor": 0, "pai": "F"}),
     ]
     for args in ((), ("--heuristic",)):
@@ -369,7 +382,7 @@ def scenario_nuki_guard():
                "4s", "5s", "6s", "7s", "9s", "N"]
     lines = [
         start_game(),
-        start_kyoku(control, oya=1),
+        start_kyoku(control, oya=0),
         ev({"type": "tsumo", "actor": 0, "pai": "2s"}),
     ]
     for args in ((), ("--heuristic",)):
@@ -388,7 +401,7 @@ def scenario_kyushu_kyuhai():
                 "2p", "3p", "4p", "5s"]  # + drawn 6s = the fixture
     lines = [
         start_game(),
-        start_kyoku(stranded, oya=1),
+        start_kyoku(stranded, oya=0),
         ev({"type": "tsumo", "actor": 0, "pai": "6s"}),
     ]
     r = run_bot(lines)[2]
@@ -402,7 +415,7 @@ def scenario_kyushu_kyuhai():
            "N", "2p", "4p", "6p"]  # + drawn 3s
     lines = [
         start_game(),
-        start_kyoku(ten, oya=1),
+        start_kyoku(ten, oya=0),
         ev({"type": "tsumo", "actor": 0, "pai": "3s"}),
     ]
     r = run_bot(lines)[2]
@@ -438,8 +451,10 @@ def scenario_pass_furiten_yakuless(with_dora=False):
     lines = [
         start_game(),
         start_kyoku(tehai, oya=1),
+        opponent_draw(1),
         ev({"type": "dahai", "actor": 1, "pai": "9m",
             "tsumogiri": False}),
+        opponent_draw(2),
         ev({"type": "dahai", "actor": 2, "pai": "F",
             "tsumogiri": False}),
     ]
@@ -453,10 +468,10 @@ def scenario_pass_furiten_yakuless(with_dora=False):
               str(replies[-1]))
         return
     check("10 yakuless 9m pass is a plain none",
-          replies[2].get("type") == "none", str(replies[2]))
+          replies[3].get("type") == "none", str(replies[3]))
     check("10 no furiten from yakuless pass: F ron fires",
-          replies[3].get("type") == "hora" and replies[3].get("target") == 2
-          and replies[3].get("pai") == "F", str(replies[3]))
+          replies[-1].get("type") == "hora" and replies[-1].get("target") == 2
+          and replies[-1].get("pai") == "F", str(replies[-1]))
 
 
 def scenario_chankan_ron():
@@ -468,11 +483,12 @@ def scenario_chankan_ron():
     lines = [
         start_game(),
         start_kyoku(tehai, oya=1),
+        opponent_draw(1),
         ev({"type": "kakan", "actor": 1, "pai": "F",
             "consumed": ["F", "F", "F", "F"]}),
     ]
     replies = run_bot(lines)
-    r = replies[2]
+    r = replies[-1]
     check("11 chankan ron fires on kakan",
           r.get("type") == "hora" and r.get("target") == 1
           and r.get("pai") == "F", str(r))
@@ -486,12 +502,13 @@ def scenario_chankan_only_ron():
              "7p", "8p", "2s", "3s", "4s", "5s"]
     lines = [
         start_game(),
-        start_kyoku(tehai, oya=1),
+        start_kyoku(tehai, oya=2),
+        opponent_draw(2),
         ev({"type": "kakan", "actor": 2, "pai": "5s",
             "consumed": ["5s", "5s", "5s", "5s"]}),
     ]
     replies = run_bot(lines)
-    r = replies[2]
+    r = replies[-1]
     check("12 chankan-only ron fires",
           r.get("type") == "hora" and r.get("target") == 2
           and r.get("pai") == "5s", str(r))
@@ -505,11 +522,12 @@ def scenario_ankan_kokushi_ron():
     lines = [
         start_game(),
         start_kyoku(kokushi, oya=1),
+        opponent_draw(1),
         ev({"type": "ankan", "actor": 1,
             "consumed": ["C", "C", "C", "C"]}),
     ]
     replies = run_bot(lines)
-    r = replies[2]
+    r = replies[-1]
     check("13 kokushi ron on ankan fires",
           r.get("type") == "hora" and r.get("target") == 1
           and r.get("pai") == "C", str(r))
@@ -518,13 +536,14 @@ def scenario_ankan_kokushi_ron():
     # wait tile (ankan is ron-proof except for kokushi).
     lines = [
         start_game(),
-        start_kyoku(PINFU, oya=0),
+        start_kyoku(PINFU, oya=1),
+        opponent_draw(1),
         ev({"type": "ankan", "actor": 1,
             "consumed": ["8s", "8s", "8s", "8s"]}),
     ]
     replies = run_bot(lines)
     check("13 non-kokushi hand passes ankan",
-          replies[2].get("type") == "none", str(replies[2]))
+          replies[-1].get("type") == "none", str(replies[-1]))
 
 
 def scenario_nukidora_ron():
@@ -534,11 +553,12 @@ def scenario_nukidora_ron():
                "S", "W", "P", "F", "C", "C"]  # waits N
     lines = [
         start_game(),
-        start_kyoku(kokushi, oya=1),
+        start_kyoku(kokushi, oya=2),
+        opponent_draw(2),
         ev({"type": "nukidora", "actor": 2, "pai": "N"}),
     ]
     replies = run_bot(lines)
-    r = replies[2]
+    r = replies[-1]
     check("14 kokushi ron on nukied North fires",
           r.get("type") == "hora" and r.get("target") == 2
           and r.get("pai") == "N", str(r))
@@ -549,10 +569,11 @@ def scenario_nukidora_ron():
     lines = [
         start_game(),
         start_kyoku(tehai, oya=1),
+        opponent_draw(1),
         ev({"type": "nukidora", "actor": 1, "pai": "N"}),
     ]
     replies = run_bot(lines)
-    r = replies[2]
+    r = replies[-1]
     check("14 yakuhai tanki ron on nukied North fires",
           r.get("type") == "hora" and r.get("target") == 1
           and r.get("pai") == "N", str(r))
@@ -604,12 +625,13 @@ def scenario_houtei_ron():
     lines = [
         start_game(),
         start_kyoku(tehai, oya=1),
+        opponent_draw(1),
         ev({"type": "dahai", "actor": 1, "pai": "5s",
             "tsumogiri": False}),
     ]
     replies = run_bot(lines)
     check("15 control: yakuless discard mid-kyoku passed",
-          replies[2].get("type") == "none", str(replies[2]))
+          replies[-1].get("type") == "none", str(replies[-1]))
 
 
 def scenario_window_furiten_control():
@@ -623,15 +645,18 @@ def scenario_window_furiten_control():
     lines = [
         start_game(),
         ev({"type": "start_kyoku", "bakaze": "E", "kyoku": 1,
-            "honba": 0, "kyotaku": 0, "oya": 1,
+            "honba": 0, "kyotaku": 0, "oya": 0,
             "scores": [500, 35000, 35000], "dora_marker": "9m",
             "tehai": [tehai, ["?"] * 13, ["?"] * 13]}),
         ev({"type": "tsumo", "actor": 0, "pai": "E"}),
         ev({"type": "dahai", "actor": 0, "pai": "F",
             "tsumogiri": False}),  # F enters the bot's pond
+        *opponent_turn(1, "W"),
+        *opponent_turn(2, "S"),
         ev({"type": "tsumo", "actor": 0, "pai": "9m"}),
         ev({"type": "dahai", "actor": 0, "pai": "E",
             "tsumogiri": False}),  # tenpai: shanpon F/9m, F furiten
+        opponent_draw(1),
         ev({"type": "kakan", "actor": 1, "pai": "F",
             "consumed": ["F", "F", "F", "F"]}),
     ]
@@ -650,7 +675,7 @@ def scenario_rinshan_draw_win():
              "7p", "8p", "2s", "3s", "4s", "N"]  # 1-shanten + N
     lines = [
         start_game(),
-        start_kyoku(tehai, oya=1),
+        start_kyoku(tehai, oya=0),
         ev({"type": "tsumo", "actor": 0, "pai": "5s"}),
         ev({"type": "nukidora", "actor": 0, "pai": "N"}),
         ev({"type": "tsumo", "actor": 0, "pai": "5s"}),  # rinshan
@@ -682,7 +707,7 @@ FURITEN_FINAL_HAND = ["6s", "5s", "7s", "2p", "3p", "2p", "5s",
                       "2s", "2p", "3s", "7s", "6s", "4p"]
 FURITEN_STREAM = [ln for ln in """
 [{"type": "start_game", "id": 0, "names": ["bot", "B", "C"]}]
-[{"type": "start_kyoku", "bakaze": "E", "kyoku": 1, "honba": 0, "kyotaku": 0, "oya": 1, "scores": [35000, 35000, 35000], "dora_marker": "9m", "tehai": [["9s", "6s", "5s", "7s", "6p", "2p", "S", "8s", "F", "E", "1s", "3p", "2p"], ["?", "?", "?", "?", "?", "?", "?", "?", "?", "?", "?", "?", "?"], ["?", "?", "?", "?", "?", "?", "?", "?", "?", "?", "?", "?", "?"]]}]
+[{"type": "start_kyoku", "bakaze": "E", "kyoku": 1, "honba": 0, "kyotaku": 0, "oya": 1, "scores": [35000, 35000, 35000], "dora_marker": "9m", "tehai": [["9s", "6s", "5s", "7s", "6p", "2p", "S", "8s", "F", "E", "1s", "3p", "2p"], ["?", "?", "?", "?", "?", "?", "?", "?", "?", "?", "?", "?", "?"], ["?", "?", "?", "?", "?", "?", "?", "?", "?", "?", "?", "?", "?"]]}, {"type": "tsumo", "actor": 1, "pai": "?"}, {"type": "dahai", "actor": 1, "pai": "W"}, {"type": "tsumo", "actor": 2, "pai": "?"}, {"type": "dahai", "actor": 2, "pai": "P"}]
 [{"type": "tsumo", "actor": 0, "pai": "5s"}]
 [{"type": "dahai", "actor": 0, "pai": "S", "tsumogiri": false}]
 [{"type": "tsumo", "actor": 1, "pai": "?"}]
@@ -757,11 +782,11 @@ def scenario_invalid_events():
         {"type": "hora", "actor": 1, "target": None},
         {"type": "start_kyoku", "oya": 1},
     ]
-    lines = [start_game(), start_kyoku(hand, oya=1)]
+    lines = [start_game(), start_kyoku(hand, oya=2), opponent_draw(2)]
     lines += [ev(bad) for bad in bad_events]
     lines += [json.dumps([discard, None]), ev(discard)]
     replies = run_bot(lines)
-    for bad, reply in zip(bad_events + [[discard, None]], replies[2:-1]):
+    for bad, reply in zip(bad_events + [[discard, None]], replies[3:-1]):
         check(f"invalid event returns none: {bad}", reply == {"type": "none"}, str(reply))
     check("valid discard after invalid input still receives ron",
           replies[-1] == {"type": "hora", "actor": 0, "target": 2, "pai": "F"},
@@ -772,10 +797,12 @@ def scenario_batch_validation():
     hand = ["3p", "4p", "5p", "6p", "7p", "8p", "2s",
             "3s", "4s", "F", "F", "9m", "9m"]
     game = start_game()
-    deal = start_kyoku(hand, oya=1)
+    deal = start_kyoku(hand, oya=0)
     draw = {"type": "tsumo", "actor": 0, "pai": "F"}
     discard = ev({"type": "dahai", "actor": 2, "pai": "F"})
-    control = run_bot([game, deal, discard])[-1]
+    own_turn = [{**draw, "pai": "C"}, {"type": "dahai", "actor": 0, "pai": "C"}]
+    continuation = opponent_turn(1, "W") + [opponent_draw(2), discard]
+    control = run_bot([game, deal, json.dumps(own_turn)] + continuation)[-1]
     check("batch control receives ron",
           control == {"type": "hora", "actor": 0, "target": 2, "pai": "F"},
           str(control))
@@ -793,17 +820,71 @@ def scenario_batch_validation():
          [{"type": "end_kyoku"}, draw], []),
     ]
     for name, prefix, invalid, recovery in cases:
-        replies = run_bot(prefix + [json.dumps(invalid)] + recovery + [discard])
+        replies = run_bot(prefix + [json.dumps(invalid)] + recovery + [json.dumps(own_turn)] + continuation)
         check(f"{name}: invalid batch returns none",
               replies[len(prefix)] == {"type": "none"}, str(replies[len(prefix)]))
         check(f"{name}: next legal response matches control",
               replies[-1] == control, str(replies[-1]))
 
-    legal = [{"type": "tsumo", "actor": 0, "pai": "C"},
-             {"type": "dahai", "actor": 0, "pai": "C", "tsumogiri": True}]
-    result = run_bot([game, deal, json.dumps(legal), discard])
-    check("valid own draw and discard batch preserves ron",
+    late_prefix = _houtei_stream("5s")[:2 + 2 * 52]
+    late_prefix += [opponent_draw(2), ev({"type": "nukidora", "actor": 2})]
+    # Apply the filler history without running a policy search on every own draw.
+    late_prefix = [json.dumps([json.loads(line)[0] for line in late_prefix])]
+    replacement = {"type": "tsumo", "actor": 2, "pai": "?"}
+    late_discard = {"type": "dahai", "actor": 2, "pai": "5s"}
+    suffix = [json.dumps([replacement, late_discard]),
+              ev({"type": "tsumo", "actor": 0, "pai": "5s"})]
+    expected = run_bot(late_prefix + suffix)[-2:]
+    check("late control passes before haitei and wins on last draw",
+          [r["type"] for r in expected] == ["none", "hora"], str(expected))
+
+    for name, invalid in (
+        ("duplicate opponent replacement draw", [replacement, replacement, late_discard]),
+        ("wrong replacement actor", [{**replacement, "actor": 0, "pai": "5s"}]),
+    ):
+        result = run_bot(late_prefix + [json.dumps(invalid)] + suffix)
+        check(f"{name}: invalid batch returns none",
+              result[-3] == {"type": "none"}, str(result[-3]))
+        check(f"{name}: subsequent legal replies match control",
+              result[-2:] == expected, str(result[-2:]))
+
+    # A pon skips seat 2, a daiminkan transfers the draw to seat 2,
+    # and dora announcements can appear within response windows.
+    calls = [
+        {"type": "tsumo", "actor": 1, "pai": "?"},
+        {"type": "dahai", "actor": 1, "pai": "1s"},
+        {"type": "pon", "actor": 0, "target": 1, "pai": "1s",
+         "consumed": ["1s", "1s"]},
+        {"type": "dahai", "actor": 0, "pai": "W"},
+        {"type": "daiminkan", "actor": 2, "target": 0, "pai": "W",
+         "consumed": ["W"] * 3},
+        {"type": "dora", "dora_marker": "S"},
+        {"type": "tsumo", "actor": 2, "pai": "?"},
+        {"type": "ankan", "actor": 2, "consumed": ["E"] * 4},
+        {"type": "tsumo", "actor": 2, "pai": "?"},
+        {"type": "nukidora", "actor": 2},
+        {"type": "tsumo", "actor": 2, "pai": "?"},
+        {"type": "dahai", "actor": 2, "pai": "F"},
+        {"type": "dora", "pai": "C"},
+    ]
+    open_hand = ["1s", "1s", "W", "3p", "4p", "5p", "6p",
+                 "7p", "8p", "F", "F", "9m", "9m"]
+    result = run_bot([game, start_kyoku(open_hand, oya=1), json.dumps(calls)])
+    check("pon, daiminkan, ankan, nuki and dora preserve the final ron response",
           result[-1] == control, str(result[-1]))
+
+    settlement = [
+        {"type": "hora", "actor": 0, "target": 2},
+        {"type": "hora", "actor": 1, "target": 2},
+        {"type": "end_kyoku"},
+        json.loads(deal)[0],
+        draw,
+    ]
+    result = run_bot([game, start_kyoku(open_hand, oya=1), json.dumps(calls),
+                      json.dumps(settlement)])
+    check("double ron allows the next round in the same batch",
+          result[-1] == {"type": "hora", "actor": 0, "target": 0, "pai": "F"},
+          str(result[-1]))
 
 
 def scenario_defense_trace_flag():

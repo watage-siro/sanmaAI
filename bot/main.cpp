@@ -220,6 +220,47 @@ bool validEvent(const json& ev, int seat) {
 
 enum class KyokuPhase { BetweenRounds, Playing, Settling };
 
+// Public turn order, independent of the bot's private hand and response.
+struct TurnOrder {
+    enum class Step { Draw, AfterDraw, AfterCall, DiscardWindow, Replacement };
+    int actor = -1; // active player, or discarder while the call window is open
+    Step step = Step::Draw;
+
+    bool advance(const json& ev) {
+        const auto& type = ev["type"];
+        const int seat = ev.value("actor", -1);
+        if (type == "tsumo") {
+            const int expected = step == Step::DiscardWindow ? (actor + 1) % 3 : actor;
+            if (seat != expected || (step != Step::Draw && step != Step::Replacement &&
+                                     step != Step::DiscardWindow))
+                return false;
+            actor = seat;
+            step = Step::AfterDraw;
+        } else if (type == "dahai") {
+            if (seat != actor || (step != Step::AfterDraw && step != Step::AfterCall))
+                return false;
+            step = Step::DiscardWindow;
+        } else if (type == "pon" || type == "chi" || type == "daiminkan") {
+            if (step != Step::DiscardWindow || ev["target"] != actor || seat == actor)
+                return false;
+            actor = seat;
+            step = type == "daiminkan" ? Step::Replacement : Step::AfterCall;
+        } else if (type == "ankan" || type == "kakan" || type == "nukidora") {
+            if (step != Step::AfterDraw || seat != actor) return false;
+            step = Step::Replacement;
+        } else if (type == "reach") {
+            return step == Step::AfterDraw && seat == actor;
+        } else if (type == "hora") {
+            // A win may close a discard or kan/nuki window, or follow a draw.
+            const bool selfDraw = seat == actor;
+            return ev["target"] == actor &&
+                   (selfDraw ? step == Step::AfterDraw :
+                    step == Step::DiscardWindow || step == Step::Replacement);
+        }
+        return true;
+    }
+};
+
 bool removeHeldTile(std::vector<std::string>& hand, const std::string& tile) {
     // Some replay streams omit the red suffix on a discard.
     auto it = std::find(hand.begin(), hand.end(), tile);
@@ -298,6 +339,7 @@ struct Bot {
     long defDecisionIndex = 0;
 
     KyokuPhase phase = KyokuPhase::BetweenRounds;
+    TurnOrder turn;
     int id = -1;                       // our seat, from start_game
     std::vector<std::string> hand;     // our tiles, mjai strings (red kept)
     std::string drawn;                 // tile from the latest own tsumo
@@ -1238,7 +1280,7 @@ struct Bot {
     }
 
     bool validateBatch(const json& events, KyokuPhase& nextPhase,
-                       std::vector<std::string>& nextHand) const {
+                       std::vector<std::string>& nextHand, TurnOrder& nextTurn) const {
         int seat = id;
         for (const auto& ev : events) {
             if (!validEvent(ev, seat)) return false;
@@ -1252,6 +1294,7 @@ struct Bot {
                 const auto& hands = aliasedField(ev, "tehai", "tehais");
                 nextHand = hands[seat].get<std::vector<std::string>>();
                 nextPhase = KyokuPhase::Playing;
+                nextTurn = {ev["oya"].get<int>(), TurnOrder::Step::Draw};
             } else if (type == "end_game" || type == "end_kyoku") {
                 if (type == "end_kyoku" && nextPhase == KyokuPhase::BetweenRounds)
                     return false;
@@ -1259,10 +1302,11 @@ struct Bot {
                 nextPhase = KyokuPhase::BetweenRounds;
             } else if (type == "hora") {
                 // Multiple ron records can settle the same round.
-                if (nextPhase == KyokuPhase::BetweenRounds) return false;
+                if (nextPhase == KyokuPhase::BetweenRounds || !nextTurn.advance(ev))
+                    return false;
                 nextPhase = KyokuPhase::Settling;
             } else {
-                if (nextPhase != KyokuPhase::Playing) return false;
+                if (nextPhase != KyokuPhase::Playing || !nextTurn.advance(ev)) return false;
                 if (type == "ryukyoku") nextPhase = KyokuPhase::Settling;
                 if (ev.contains("actor") && ev["actor"] == seat &&
                     !updateOwnHand(nextHand, ev)) return false;
@@ -1274,9 +1318,11 @@ struct Bot {
     json processBatch(const json& events) {
         auto nextPhase = phase;
         auto nextHand = hand;
-        if (!events.is_array() || !validateBatch(events, nextPhase, nextHand))
+        auto nextTurn = turn;
+        if (!events.is_array() || !validateBatch(events, nextPhase, nextHand, nextTurn))
             return {{"type", "none"}};
         phase = nextPhase;
+        turn = nextTurn;
         hand = std::move(nextHand);
         for (const auto& ev : events) {
             if (ev["type"] == "hora_scores") continue;

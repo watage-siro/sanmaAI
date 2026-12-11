@@ -100,6 +100,16 @@ expect_error 'no input logs' ./build/defense_oracle
 expect_error 'no prefixes compared' ./build/defense_oracle "$tmp/empty"
 printf '{"type":"start_kyoku"}\n{"type":"end_kyoku"}\n' > "$tmp/boundary-only"
 expect_error 'no play events compared' ./build/defense_oracle "$tmp/boundary-only"
+printf '{"type":"start_kyoku"}\n{"type":"tsumo"}\n{"type":"end_kyoku"}\n' > "$tmp/actorless"
+expect_error 'malformed event (tsumo)' ./build/defense_oracle "$tmp/actorless"
+grep -Fq 'no play events compared' "$tmp/output"
+for event in '{"type":"tsumo","actor":0}' '{"type":"dahai","actor":0}' \
+             '{"type":"hora","actor":0}' '{"type":"pon","actor":1,"pai":"E","consumed":["E","E"]}' \
+             '{"type":"ankan","actor":1}' '{"type":"nukidora","actor":3}'; do
+    printf '%s\n' '{"type":"start_kyoku"}' '{"type":"tsumo","actor":0,"pai":"?"}' \
+        "$event" '{"type":"end_kyoku"}' > "$tmp/malformed"
+    expect_error 'malformed event' ./build/defense_oracle "$tmp/malformed"
+done
 expect_error '--games must be positive' ./build/legal_oracle --games 0
 ./build/legal_oracle --games 1 --probe-per-category 0 > "$tmp/output"
 grep -Fq 'A-enumeration-unexplained=0' "$tmp/output"

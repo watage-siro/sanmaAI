@@ -49,7 +49,8 @@ static json makeBatch(const std::vector<json>& events, size_t from,
 // The fixed stream (bot = seat 0, observing):
 //   seat 1 declares riichi (declaration discard E), accepted;
 //   a dora event follows the acceptance; seat 2 sheds 5p, which
-//   seat 1 lets pass; seat 1 sheds 2s; seat 2 sheds 8s and BOTH
+//   seat 1 lets pass when seat 0 draws; seat 0 sheds P,
+//   seat 1 sheds 2s; seat 2 sheds 8s and BOTH
 //   seat 1 and the bot ron it (double ron).
 static std::vector<json> makeStream() {
     json hidden = json::array();
@@ -80,6 +81,8 @@ static std::vector<json> makeStream() {
                   {"actor", 2},
                   {"pai", "5p"},
                   {"tsumogiri", true}}); // 8: pass window for seat 1
+    ev.push_back({{"type", "tsumo"}, {"actor", 0}, {"pai", "P"}});
+    ev.push_back({{"type", "dahai"}, {"actor", 0}, {"pai", "P"}});
     ev.push_back({{"type", "tsumo"}, {"actor", 1}, {"pai", "?"}});
     ev.push_back({{"type", "dahai"},
                   {"actor", 1},
@@ -89,22 +92,22 @@ static std::vector<json> makeStream() {
     ev.push_back({{"type", "dahai"},
                   {"actor", 2},
                   {"pai", "8s"},
-                  {"tsumogiri", true}}); // 12: ronned discard
+                  {"tsumogiri", true}}); // 14: ronned discard
     ev.push_back({{"type", "hora"},
                   {"actor", 1},
                   {"target", 2},
-                  {"pai", "8s"}}); // 13: first ron record
+                  {"pai", "8s"}}); // 15: first ron record
     ev.push_back({{"type", "hora"},
                   {"actor", 0},
                   {"target", 2},
-                  {"pai", "8s"}}); // 14: second ron record
+                  {"pai", "8s"}}); // 16: second ron record
     ev.push_back({{"type", "end_kyoku"}});
     return ev;
 }
 
 int main() {
     const std::vector<json> events = makeStream();
-    const size_t n = events.size(); // 16
+    const size_t n = events.size();
 
     {
         Bot bot;
@@ -137,22 +140,37 @@ int main() {
         start["tehai"][0] = {"3p", "4p", "5pr", "6p", "7p", "8p",
                              "2s", "3s", "4s", "F", "F", "9m", "9m"};
         start["dora_marker"] = "5sr";
-        const json selfDiscard = {{"type", "dahai"}, {"actor", 0}, {"pai", "F"}};
+        json ownDeal = start;
+        ownDeal["oya"] = 0;
+        const json selfDraw = {{"type", "tsumo"}, {"actor", 0}, {"pai", "C"}};
+        const json selfDiscard = {{"type", "dahai"}, {"actor", 0}, {"pai", "C"}};
+        const json firstDiscard = {{"type", "dahai"}, {"actor", 1}, {"pai", "W"}};
+        const json secondDraw = {{"type", "tsumo"}, {"actor", 2}, {"pai", "?"}};
         const json ronDiscard = {{"type", "dahai"}, {"actor", 2}, {"pai", "F"}};
         const json ron = {{"type", "hora"}, {"actor", 0}, {"target", 2}, {"pai", "F"}};
 
         auto checkRejected = [&](const std::string& name, const json& invalid) {
             Bot bot;
-            processBatch(bot, json::array({events[0], start, events[2]}));
+            const json none = {{"type", "none"}};
+            processBatch(bot, json::array({events[0], ownDeal, selfDraw, none}));
+            const auto priorHand = bot.hand;
             const auto priorInfo = bot.pub.info();
-            const auto reply = bot.processBatch(json::array({selfDiscard, invalid}));
+            auto batch = json::array({selfDiscard});
+            const auto type = invalid.value("type", "");
+            if (type == "kakan" || type == "ankan" || type == "nukidora" || type == "dahai")
+                batch.push_back(events[2]); // seat 1 must draw before its action
+            if (type == "tsumo")
+                batch.insert(batch.end(), {events[2], firstDiscard, secondDraw, ronDiscard});
+            batch.push_back(invalid);
+            const auto reply = bot.processBatch(batch);
             check(name.c_str(),
                   reply == json{{"type", "none"}} &&
-                      json(bot.hand) == start["tehai"][0] &&
+                      bot.hand == priorHand &&
                       bot.doraIndicators == std::vector<int>{tileIndex("5sr")} &&
-                      bot.ownDiscards[tileIndex("F")] == 0 &&
+                      bot.ownDiscards[tileIndex("C")] == 0 &&
                       bot.pub.info() == priorInfo &&
-                      bot.processBatch(json::array({ronDiscard})) == ron);
+                      bot.processBatch(json::array({selfDiscard, events[2], firstDiscard,
+                                                    secondDraw, ronDiscard})) == ron);
         };
 
         checkRejected("bot-batch: unknown event rejects preceding self discard",
@@ -161,9 +179,10 @@ int main() {
             Bot bot;
             const json summary = {{"type", "hora_scores"}, {"scores", {35000, 35000, 35000}}};
             const auto reply = bot.processBatch(json::array(
-                {events[0], start, events[2], summary, ronDiscard, summary}));
+                {events[0], start, events[2], firstDiscard, secondDraw, summary,
+                 ronDiscard, summary}));
             check("bot-batch: skips hora_scores and responds to the discard",
-                  bot.wallLeft == 54 && reply == ron);
+                  bot.wallLeft == 53 && reply == ron);
         }
         checkRejected("bot-batch: rejects mismatched pon tiles",
                       {{"type", "pon"}, {"actor", 1}, {"target", 0},
@@ -211,8 +230,8 @@ int main() {
         {
             Bot bot;
             bot.useEv = false;
-            processBatch(bot, makeBatch(events, 0, 13));
-            json win = events[13];
+            processBatch(bot, makeBatch(events, 0, 15));
+            json win = events[15];
             win.erase("pai"); // Real replay hora records omit the winning tile.
             json next = start;
             next["kyoku"] = 2;
@@ -297,7 +316,7 @@ int main() {
                                      json{"5pr", "5p", "5p", "5p"}}) {
             const std::string pai = consumed.back();
             Bot bot;
-            processBatch(bot, json::array({events[0], start}));
+            processBatch(bot, json::array({events[0], start, events[2]}));
             processBatch(bot, json::array({{{"type", "kakan"}, {"actor", 1},
                                           {"pai", pai}, {"consumed", consumed}}}));
             check("bot-batch: applies kakan with three or four consumed tiles",
@@ -306,7 +325,7 @@ int main() {
         for (const auto& nuki : {json{{"type", "nukidora"}, {"actor", 1}},
                                  json{{"type", "nukidora"}, {"actor", 1}, {"pai", "N"}}}) {
             Bot bot;
-            processBatch(bot, json::array({events[0], start, nuki}));
+            processBatch(bot, json::array({events[0], start, events[2], nuki}));
             check("bot-batch: applies nukidora with implicit or explicit North",
                   bot.visible[tileIndex("N")] == 1);
         }
@@ -372,9 +391,9 @@ int main() {
           ref[10].seats[1].passedAfterRiichi[13] &&
               fin.seats[1].passedAfterRiichi[13]);
     check("bot-batch: no pass at first hora of the double ron",
-          !ref[14].seats[1].passedAfterRiichi[25]);
+          !ref[16].seats[1].passedAfterRiichi[25]);
     check("bot-batch: no pass after second hora either",
-          !ref[15].seats[1].passedAfterRiichi[25] &&
+          !ref[17].seats[1].passedAfterRiichi[25] &&
               !fin.seats[1].passedAfterRiichi[25]);
     check("bot-batch: discard histories complete",
           fin.seats[1].dahaiCount == 2 &&
@@ -383,13 +402,10 @@ int main() {
               fin.seats[2].dahaiCount == 2 &&
               fin.seats[2].discardCounts[13] == 1 &&
               fin.seats[2].discardCounts[25] == 1);
-    check("bot-batch: bot seat untouched",
-          fin.seats[0] == SeatPublicInfo{});
-    // Phase 4.1a supply: per-seat draw counts through the bot's
-    // own trackEvent forwarding (tsumo events at stream indices
-    // 2/9 for seat 1, 7/11 for seat 2; the bot never draws).
+    check("bot-batch: bot seat tracks its own discard",
+          fin.seats[0].dahaiCount == 1 && fin.seats[0].discardCounts[tileIndex("P")] == 1);
     check("bot-batch: draw counts tracked per seat",
-          fin.seats[0].draws == 0 && fin.seats[1].draws == 2 &&
+          fin.seats[0].draws == 1 && fin.seats[1].draws == 2 &&
               fin.seats[2].draws == 2);
     // Phase 4.1a supply: honba read from start_kyoku, reset by
     // the next kyoku's start_kyoku.
@@ -436,13 +452,13 @@ int main() {
         std::vector<size_t> sizes;
     };
     const std::vector<Split> splits = {
-        {"unsplit", {16}},
-        {"split after dahai (declaration)", {5, 11}},
-        {"split after reach_accepted", {6, 10}},
-        {"split after dora", {7, 9}},
-        {"split after dahai (pass window)", {9, 7}},
-        {"split between the two hora records", {14, 2}},
-        {"all flagged boundaries at once", {5, 1, 1, 2, 5, 2}},
+        {"unsplit", {n}},
+        {"split after dahai (declaration)", {5, n - 5}},
+        {"split after reach_accepted", {6, n - 6}},
+        {"split after dora", {7, n - 7}},
+        {"split after dahai (pass window)", {9, n - 9}},
+        {"split between the two hora records", {16, n - 16}},
+        {"all flagged boundaries at once", {5, 1, 1, 2, 7, n - 16}},
     };
     for (const auto& sp : splits) {
         Bot bot;

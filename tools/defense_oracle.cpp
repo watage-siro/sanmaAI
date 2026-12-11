@@ -22,6 +22,7 @@
 // Run: ./build/defense_oracle ../gokujan/logs/*.jsonl
 // Exit status is nonzero on any mismatch or stream anomaly.
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -37,6 +38,53 @@ using nlohmann::json;
 using namespace sanma;
 
 namespace {
+
+bool isPlayEvent(const std::string& type) {
+    return type == "tsumo" || type == "dahai" || type == "reach" ||
+           type == "reach_accepted" || type == "nukidora" || type == "pon" ||
+           type == "chi" || type == "daiminkan" || type == "ankan" ||
+           type == "kakan" || type == "hora";
+}
+
+bool hasSeat(const json& e, const char* key) {
+    const auto field = e.find(key);
+    return field != e.end() && field->is_number_integer() &&
+           (*field == 0 || *field == 1 || *field == 2);
+}
+
+bool isTile(const json& field) {
+    return field.is_string() && tileIndex(field.get_ref<const std::string&>()) >= 0;
+}
+
+bool hasTile(const json& e, const char* key, bool allowHidden = false) {
+    const auto field = e.find(key);
+    return field != e.end() && (isTile(*field) || (allowHidden && *field == "?"));
+}
+
+// Validate before either implementation sees the event, including lookahead.
+bool validEvent(const json& e, const std::string& type) {
+    if (e.contains("actor") && !hasSeat(e, "actor")) return false;
+    if (type == "dora") return hasTile(e, "pai") || hasTile(e, "dora_marker");
+    if (!isPlayEvent(type)) return true;
+    if (!hasSeat(e, "actor")) return false;
+    if (type == "tsumo") return hasTile(e, "pai", true);
+    if (type == "dahai") return hasTile(e, "pai");
+    if (type == "hora") return hasSeat(e, "target"); // replay hora may omit pai
+    if (type == "nukidora") return !e.contains("pai") || e["pai"] == "N";
+    if (type == "reach" || type == "reach_accepted") return true;
+
+    const bool open = type == "pon" || type == "chi" || type == "daiminkan";
+    if (open && !hasSeat(e, "target")) return false;
+    if (type != "ankan" && !hasTile(e, "pai")) return false;
+    const auto consumed = e.find("consumed");
+    if (consumed == e.end() || !consumed->is_array() ||
+        !std::all_of(consumed->begin(), consumed->end(), isTile))
+        return false;
+    const auto count = consumed->size();
+    if (type == "ankan") return count == 4;
+    if (type == "kakan") return count == 3 || count == 4;
+    return count == (type == "daiminkan" ? 3 : 2);
+}
 
 // Feeds one event to the tracker; mirrors the bot's trackEvent.
 void feedTracker(PublicTracker& tr, const json& e) {
@@ -101,12 +149,7 @@ struct Oracle {
         // A window whose resolving event is THIS event closes
         // before the event itself is processed.
         if (wOpen && i == wDecisiveIdx) resolveWindow();
-        if (actor < 0 || actor >= 3) {
-            if (t == "dahai" || t == "reach" || t == "hora" ||
-                t == "nukidora")
-                ++anomalies; // sanma streams never act from seat 3+
-            return;
-        }
+        if (actor < 0 || actor >= 3) return;
         if (t == "tsumo") {
             // Phase 4.1a: per-seat draw counts (labeler
             // SeatSt::draws semantics; rinshan draws are tsumo
@@ -240,22 +283,33 @@ FileResult runFile(const std::string& path, bool verbose) {
     }
     std::vector<json> events;
     std::string line;
+    size_t lineNumber = 0;
     while (std::getline(in, line)) {
+        ++lineNumber;
         if (line.empty()) continue;
-        try {
-            json e = json::parse(line);
-            if (e.value("type", "") == "review_meta") continue;
-            events.push_back(e);
-        } catch (const std::exception&) {
-            fr.anomalies++;
+        const json e = json::parse(line, nullptr, false);
+        const std::string type = e.is_object() && e.contains("type") && e["type"].is_string()
+                                     ? e["type"].get<std::string>() : "";
+        if (type == "review_meta") continue;
+        if (type.empty() || !validEvent(e, type)) {
+            std::fprintf(stderr, "%s:%zu: malformed event (%s)\n",
+                         path.c_str(), lineNumber, type.c_str());
+            ++fr.anomalies;
+            continue;
         }
+        events.push_back(e);
     }
     // Split into kyokus: start_kyoku .. end_kyoku inclusive.
     PublicTracker tr;
     size_t i = 0;
     while (i < events.size()) {
         if (events[i].value("type", "") != "start_kyoku") {
-            feedTracker(tr, events[i]);
+            const auto type = events[i].value("type", "");
+            if (isPlayEvent(type)) {
+                std::fprintf(stderr, "%s: play event outside kyoku (%s)\n",
+                             path.c_str(), type.c_str());
+                ++fr.anomalies;
+            }
             ++i;
             continue;
         }
@@ -279,13 +333,8 @@ FileResult runFile(const std::string& path, bool verbose) {
         bool dr = false;
         for (int k = 0; k < static_cast<int>(kev.size()); ++k) {
             feedTracker(tr, kev[k]);
+            const int anomaliesBefore = oracle.anomalies;
             oracle.step(kev, k, dr);
-            const auto type = kev[k].value("type", "");
-            if (type == "tsumo" || type == "dahai" || type == "reach" ||
-                type == "reach_accepted" || type == "nukidora" || type == "pon" ||
-                type == "chi" || type == "daiminkan" || type == "ankan" ||
-                type == "kakan" || type == "hora")
-                ++fr.playEvents;
             ++fr.prefixes;
             if (oracle.wOpen && oracle.wDecisiveIdx == k + 1)
                 ++fr.windows; // informational only
@@ -297,6 +346,9 @@ FileResult runFile(const std::string& path, bool verbose) {
                         kev[k].value("type", "").c_str(),
                         diffInfo(tr.info(), oracle.info).c_str());
                 fr.mismatches++;
+            } else if (oracle.anomalies == anomaliesBefore &&
+                       isPlayEvent(kev[k].value("type", ""))) {
+                ++fr.playEvents;
             }
         }
         oracle.finish();
