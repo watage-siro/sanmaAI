@@ -91,6 +91,16 @@ bool countDealtTile(const json& tile, Counts& normal, Counts& red) {
     return ++normal[index] <= limit;
 }
 
+bool initialMarkerFits(const json& marker, Counts& normal, Counts& red) {
+    const auto& name = marker.get_ref<const std::string&>();
+    // Simulator logs can omit the red suffix on the initial marker.
+    if (name == "5p" || name == "5s") {
+        const int index = tileIndex(name);
+        return normal[index] < 3 || red[index] < 1;
+    }
+    return countDealtTile(marker, normal, red);
+}
+
 bool validTileFields(const json& ev, const std::string& type, int seat) {
     if (ev.contains("pai") && !isTile(ev["pai"])) {
         // Opponent draws may hide the physical tile.
@@ -117,9 +127,6 @@ bool validTileFields(const json& ev, const std::string& type, int seat) {
         const auto& hands = ev[key];
         if (!hands.is_array()) return false;
         Counts normal{}, red{};
-        if (type == "start_kyoku" && ev.contains("dora_marker") &&
-            !countDealtTile(ev["dora_marker"], normal, red))
-            return false;
         for (size_t player = 0; player < hands.size(); ++player) {
             const auto& hand = hands[player];
             if (!hand.is_array()) return false;
@@ -134,6 +141,9 @@ bool validTileFields(const json& ev, const std::string& type, int seat) {
                     return false;
             }
         }
+        if (type == "start_kyoku" && ev.contains("dora_marker") &&
+            !initialMarkerFits(ev["dora_marker"], normal, red))
+            return false;
     }
     return true;
 }

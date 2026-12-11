@@ -241,11 +241,29 @@ int main() {
                 badDeal[alias][2][1] = five;
                 checkRejected(std::string(alias) + ": rejects four normal " + five, badDeal);
                 badDeal = deal;
-                badDeal["dora_marker"] = five;
-                checkRejected(std::string(alias) + ": counts normal marker " + five, badDeal);
-                badDeal = deal;
                 badDeal[alias][0][0] = five + "r";
                 checkRejected(std::string(alias) + ": counts red marker " + five, badDeal);
+
+                deal["dora_marker"] = five;
+                for (int i = 0; i < 3; ++i) deal[alias][0][i] = five;
+                deal[alias][1][0] = "?";
+                deal[alias][2][0] = "?";
+                Bot ambiguousMarkerBot;
+                processBatch(ambiguousMarkerBot, json::array({events[0], deal}));
+                check((std::string(alias) + ": accepts three normal " + five +
+                       " with an ambiguous initial marker").c_str(),
+                      json(ambiguousMarkerBot.hand) == deal[alias][0] &&
+                          ambiguousMarkerBot.doraIndicators == std::vector<int>{tileIndex(five)});
+
+                badDeal = deal;
+                badDeal.erase("dora_marker");
+                badDeal[alias][0][3] = five;
+                checkRejected(std::string(alias) + ": rejects four normal " + five +
+                              " without an initial marker", badDeal);
+                badDeal = deal;
+                badDeal[alias][0][3] = five + "r";
+                checkRejected(std::string(alias) + ": rejects all four " + five +
+                              " with an ambiguous initial marker", badDeal);
             }
             badDeal = start;
             badDeal.erase("tehai");
