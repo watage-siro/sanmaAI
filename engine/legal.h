@@ -51,6 +51,7 @@ struct WindowContext {
     bool tileRed = false;
     bool riichiDeclaration = false;   // Context only; does not affect legality.
     KanKind kan = KanKind::Kakan;      // Used only in KanResponse.
+    bool discardFromLiveDraw = true;   // DiscardResponse: eligible for houtei.
 };
 
 // The caller supplies a consistent snapshot (tile counts for the window,

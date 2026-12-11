@@ -54,6 +54,8 @@
 #include <cmath>
 #include <cstdio>
 #include <iostream>
+#include <iterator>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -84,21 +86,7 @@ bool nukiGuardOk(const Counts& hand) {
     return shantenGated(after) <= shantenGated(hand);
 }
 
-struct Bot {
-    bool useEv = true;
-    // Defense D1 phase 4 (experimental, default OFF; --defense):
-    // the EV discard/riichi decisions run through the shared
-    // selector / riichi V scan (engine/defense_select.h), the
-    // same code as the sim's EvPlayer. --defense-trace writes
-    // the JSONL decision traces to stderr (stdout is the mjai
-    // channel). Counters accumulate regardless of tracing and
-    // are dumped to stderr at EOF.
-    bool defense = false;
-    bool defenseTrace = false;
-    EvParams evParams;
-    DefenseCounters defCounters;
-    long defDecisionIndex = 0;
-
+struct InputMachine {
     int id = -1;                       // our seat, from start_game
     std::vector<std::string> hand;     // our tiles, mjai strings (red kept)
     std::string drawn;                 // tile from the latest own tsumo
@@ -131,11 +119,6 @@ struct Bot {
     std::vector<int> doraIndicators;   // tile indices, grows on kan dora
     Counts visible{};                  // face-up tiles (ponds, melds, nuki, indicators)
     Counts ownDiscards{};              // our discarded tile types
-    // Defense D1 phase 1: per-seat public information (discard
-    // histories, riichi declaration + acceptance, passed tiles),
-    // tracked from the same event stream via the shared tracker
-    // (engine/defense.h). NOT consulted by any decision yet.
-    PublicTracker pub;
     int wallLeft = 55;                 // estimated drawable tiles left
     bool pendingRinshan = false;       // next tsumo is a dead-wall draw
     bool lastDrawRinshan = false;      // our latest draw was a rinshan draw
@@ -148,6 +131,522 @@ struct Bot {
     int ownDrawCount = 0;
     bool firstTurnClean = true;        // no calls yet this kyoku
     bool daburi = false;               // our riichi was a double riichi
+
+    enum class Phase { NoGame, KyokuIdle, AwaitDraw, AwaitDiscard, ResponseWindow, KyokuOver };
+    enum class Window { Discard, Ankan, Kakan, Nuki };
+
+    struct Discard {
+        std::string tile;
+        bool called = false;
+    };
+    struct Meld {
+        std::string kind;
+        int source;
+        std::string called;
+        std::vector<std::string> tiles;
+    };
+    struct Seat {
+        std::vector<std::string> concealed; // Opponents only; '?' occupies a slot.
+        std::vector<Discard> river;
+        std::vector<Meld> melds;
+        int norths = 0;
+        bool declaring = false;
+        bool accepted = false;
+        bool ippatsu = false;
+        bool acceptanceSeen = false;
+    };
+
+    Phase phase = Phase::NoGame;
+    Window window = Window::Discard;
+    int turn = -1; // Current seat, or source of the response window.
+    std::array<Seat, 3> seats;
+    std::string windowTile;
+    std::string latestDraw;
+    bool discardFromLiveDraw = false;
+    json supplement; // Call under ron review until dora or the replacement draw.
+    int replacements = 0;
+    int immediateDora = 0;
+    int delayedDora = 0;
+    int discardDora = 0;
+    Counts visibleRed{};
+    std::array<bool, 3> winners{};
+    bool ronResult = false;
+
+    static int integer(const json& event, const char* key, int fallback,
+                       int lo, int hi) {
+        const auto it = event.find(key);
+        if (it == event.end() || !it->is_number_integer()) return fallback;
+        // Check unsigned values before conversion, including uint64 max.
+        if (it->is_number_unsigned() && it->get<unsigned long long>() >
+            static_cast<unsigned long long>(hi)) return fallback;
+        const auto value = it->get<long long>();
+        return value >= lo && value <= hi ? static_cast<int>(value) : fallback;
+    }
+
+    static std::string string(const json& event, const char* key) {
+        const auto it = event.find(key);
+        return it != event.end() && it->is_string() ? it->get<std::string>() : "";
+    }
+
+    static bool tile(const std::string& name) {
+        const int idx = tileIndex(name);
+        return idx >= 0 && (idx == 0 || idx >= 8) &&
+               (name == tileName(idx) || name == "5pr" || name == "5sr");
+    }
+
+    static bool tiles(const json& list, size_t count, bool hidden,
+                      std::vector<std::string>& out) {
+        if (!list.is_array() || list.size() != count) return false;
+        for (const auto& value : list) {
+            if (!value.is_string()) return false;
+            auto name = value.get<std::string>();
+            if (!tile(name) && !(hidden && name == "?")) return false;
+            out.push_back(std::move(name));
+        }
+        return true;
+    }
+
+    bool physical() const {
+        Counts total = visible;
+        Counts red = visibleRed;
+        auto count = [&](const auto& holding) {
+            for (const auto& name : holding) {
+                if (name == "?") continue;
+                const int idx = tileIndex(name);
+                ++total[idx];
+                if (isRedFive(name)) ++red[idx];
+            }
+        };
+        count(hand);
+        for (const auto& seat : seats) count(seat.concealed);
+        for (int i = 0; i < kTileTypes; ++i) {
+            if (total[i] > 4 || red[i] > 1) return false;
+            if ((i == 13 || i == 22) && total[i] - red[i] > 3) return false;
+        }
+        return true;
+    }
+
+    void expose(const std::string& name) {
+        const int idx = tileIndex(name);
+        ++visible[idx];
+        if (isRedFive(name)) ++visibleRed[idx];
+    }
+
+    std::vector<std::string>& holding(int actor) {
+        return actor == id ? hand : seats[actor].concealed;
+    }
+
+    bool take(int actor, const std::string& name, bool drawnOnly = false,
+              bool excludeDraw = false) {
+        auto& held = holding(actor);
+        if (held.empty()) return false;
+        if (drawnOnly) {
+            if (held.back() != name && held.back() != "?") return false;
+            held.pop_back();
+        } else {
+            const auto end = excludeDraw ? std::prev(held.end()) : held.end();
+            auto it = std::find(held.begin(), end, name);
+            if (it == end) it = std::find(held.begin(), end, "?");
+            if (it == end) return false;
+            held.erase(it);
+        }
+        expose(name);
+        return true;
+    }
+
+    int totalKans() const { return kansBy[0] + kansBy[1] + kansBy[2]; }
+
+    bool fourKanAbort() const {
+        return totalKans() == 4 && *std::max_element(kansBy, kansBy + 3) < 4;
+    }
+
+    bool startKyoku(const json& ev) {
+        const int dealer = integer(ev, "oya", -1, 0, 2);
+        const auto marker = string(ev, "dora_marker");
+        const auto wind = string(ev, "bakaze");
+        if (dealer < 0 || !tile(marker) || (wind != "E" && wind != "S" && wind != "W") ||
+            !ev.contains("tehai") || !ev["tehai"].is_array() || ev["tehai"].size() != 3 ||
+            !ev.contains("scores") || !ev["scores"].is_array() || ev["scores"].size() != 3)
+            return false;
+        std::vector<int> startingScores;
+        for (const auto& score : ev["scores"]) {
+            if (!score.is_number_integer() ||
+                (score.is_number_unsigned() && score.get<unsigned long long>() > 1000000))
+                return false;
+            const auto value = score.get<long long>();
+            if (value < -1000000 || value > 1000000) return false;
+            startingScores.push_back(static_cast<int>(value));
+        }
+        const int mySeat = id;
+        *this = InputMachine{};
+        id = mySeat;
+        for (int p = 0; p < 3; ++p)
+            if (!tiles(ev["tehai"][p], 13, p != id, holding(p))) return false;
+        scores = std::move(startingScores);
+        oya = turn = dealer;
+        honba = integer(ev, "honba", -1, 0, 1000000);
+        honbaValid = honba >= 0;
+        honba = std::max(0, honba);
+        bakaze = tileIndex(wind);
+        jikaze = 27 + (id - oya + 3) % 3;
+        doraIndicators.push_back(tileIndex(marker));
+        expose(marker);
+        phase = Phase::AwaitDraw;
+        return true;
+    }
+
+    void acceptReach(std::vector<json>& committed) {
+        auto& seat = seats[turn];
+        if (!seat.declaring || seat.accepted) return;
+        seat.accepted = true;
+        seat.ippatsu = true;
+        if (turn == id) riichi = true;
+        committed.push_back({{"type", "reach_accepted"}, {"actor", turn}});
+    }
+
+    bool installSupplement(const json& event) {
+        auto& seat = seats[turn];
+        if (window == Window::Ankan) {
+            const auto consumed = event["consumed"].get<std::vector<std::string>>();
+            for (const auto& name : consumed)
+                if (!take(turn, name)) return false;
+            seat.melds.push_back({"ankan", turn, "", consumed});
+            ++immediateDora;
+        } else {
+            if (!take(turn, windowTile, window == Window::Nuki && seat.accepted))
+                return false;
+            if (window == Window::Nuki) {
+                ++seat.norths;
+                if (turn == id) ++kita;
+            } else {
+                auto meld = std::find_if(seat.melds.begin(), seat.melds.end(), [&](const Meld& m) {
+                    return m.kind == "pon" && tileIndex(m.called) == tileIndex(windowTile);
+                });
+                if (meld == seat.melds.end()) return false;
+                auto consumed = event["consumed"].get<std::vector<std::string>>();
+                std::sort(consumed.begin(), consumed.end());
+                auto ponTiles = meld->tiles;
+                std::sort(ponTiles.begin(), ponTiles.end());
+                if (consumed != ponTiles) return false;
+                meld->kind = "kakan";
+                meld->tiles.push_back(windowTile);
+                ++delayedDora;
+            }
+        }
+        if (window != Window::Nuki) ++kansBy[turn];
+        ++replacements;
+        pendingRinshan = true;
+        firstTurnClean = false;
+        for (auto& player : seats) player.ippatsu = false;
+        phase = Phase::AwaitDraw;
+        return physical();
+    }
+
+    bool openSupplement(const json& ev, const std::string& type, int actor,
+                        std::string name) {
+        if (phase != Phase::AwaitDiscard || actor != turn || latestDraw.empty() ||
+            (seats[actor].declaring && !seats[actor].accepted) ||
+            wallLeft == 0 || replacements == 8 || fourKanAbort()) return false;
+        json call = ev;
+        if (type == "nukidora") {
+            if (name != "N") return false;
+            window = Window::Nuki;
+        } else {
+            if (totalKans() == 4) return false;
+            window = type == "ankan" ? Window::Ankan : Window::Kakan;
+            if (window == Window::Kakan && seats[actor].accepted) return false;
+            std::vector<std::string> consumed;
+            if (!ev.contains("consumed")) return false;
+            const size_t count = ev["consumed"].size();
+            if ((window == Window::Ankan ? count != 4 : count != 3 && count != 4) ||
+                !tiles(ev["consumed"], count, false, consumed)) return false;
+            if (window == Window::Ankan) name = consumed.front();
+            if (!tile(name)) return false;
+            for (const auto& part : consumed)
+                if (tileIndex(part) != tileIndex(name)) return false;
+
+            // The simulator reports the full four-tile meld. Canonicalize
+            // that form against the old pon before validating the addition.
+            if (window == Window::Kakan && count == 4) {
+                const auto& melds = seats[actor].melds;
+                const auto pon = std::find_if(melds.begin(), melds.end(), [&](const Meld& meld) {
+                    return meld.kind == "pon" && tileIndex(meld.called) == tileIndex(name);
+                });
+                if (pon == melds.end()) return false;
+                for (const auto& old : pon->tiles) {
+                    auto it = std::find(consumed.begin(), consumed.end(), old);
+                    if (it == consumed.end()) return false;
+                    consumed.erase(it);
+                }
+                if (isRedFive(name) && consumed.front() != name) return false;
+                name = consumed.front();
+                call["pai"] = name;
+                call["consumed"] = pon->tiles;
+            }
+        }
+        windowTile = std::move(name);
+        // Validate the proposed move without revealing a dora, spending a
+        // replacement, or changing the closed hand before ron is resolved.
+        InputMachine preview = *this;
+        if (!preview.installSupplement(call)) return false;
+        supplement = std::move(call);
+        phase = Phase::ResponseWindow;
+        return true;
+    }
+
+    bool settleSupplement(std::vector<json>& committed) {
+        if (!installSupplement(supplement)) return false;
+        committed.push_back(std::move(supplement));
+        supplement = nullptr;
+        return true;
+    }
+
+    bool draw(int actor, const std::string& name, std::vector<json>& committed) {
+        if (wallLeft == 0 || (!tile(name) && !(actor != id && name == "?"))) return false;
+        if (phase == Phase::ResponseWindow) {
+            if (window == Window::Discard) {
+                if (actor != (turn + 1) % 3 || fourKanAbort() || discardDora) return false;
+                acceptReach(committed);
+                turn = actor;
+                phase = Phase::AwaitDraw;
+            } else if (actor != turn || !settleSupplement(committed)) {
+                return false;
+            }
+        }
+        if (phase != Phase::AwaitDraw || actor != turn || immediateDora || discardDora)
+            return false;
+        --wallLeft;
+        latestDraw = name;
+        discardFromLiveDraw = !pendingRinshan;
+        holding(actor).push_back(name);
+        if (actor == id) {
+            drawn = name;
+            ++ownDrawCount;
+            lastDrawRinshan = pendingRinshan;
+            tempFuriten = false;
+        }
+        pendingRinshan = false;
+        phase = Phase::AwaitDiscard;
+        return true;
+    }
+
+    bool discard(const json& ev, int actor, const std::string& name) {
+        if (phase != Phase::AwaitDiscard || turn != actor || !tile(name) ||
+            !ev.contains("tsumogiri") || !ev["tsumogiri"].is_boolean()) return false;
+        const bool tsumogiri = ev["tsumogiri"].get<bool>();
+        if ((tsumogiri && latestDraw.empty()) || (seats[actor].accepted && !tsumogiri) ||
+            !take(actor, name, tsumogiri, !tsumogiri && !latestDraw.empty()))
+            return false;
+        seats[actor].river.push_back({name});
+        seats[actor].ippatsu = false;
+        if (actor == id) {
+            ++ownDiscards[tileIndex(name)];
+            ++ownDahaiCount;
+            pendingReach = false;
+            // A reach proposal only takes effect on the stream's reach echo.
+            riichiDeclared = seats[actor].declaring;
+            if (!riichiDeclared) daburi = false;
+        }
+        window = Window::Discard;
+        windowTile = name;
+        discardDora += delayedDora;
+        delayedDora = 0;
+        phase = Phase::ResponseWindow;
+        return true;
+    }
+
+    bool openCall(const json& ev, const std::string& type, int actor,
+                  const std::string& name, std::vector<json>& committed) {
+        if (phase != Phase::ResponseWindow || window != Window::Discard ||
+            actor == turn || integer(ev, "target", -1, 0, 2) != turn ||
+            name != windowTile || wallLeft == 0 || fourKanAbort() ||
+            seats[actor].declaring || seats[actor].melds.size() >= 4) return false;
+        const bool kan = type == "daiminkan";
+        if (kan && (totalKans() == 4 || replacements == 8)) return false;
+        std::vector<std::string> consumed;
+        if (!ev.contains("consumed") || !tiles(ev["consumed"], kan ? 3 : 2, false, consumed))
+            return false;
+        for (const auto& part : consumed)
+            if (tileIndex(part) != tileIndex(name) || !take(actor, part)) return false;
+
+        acceptReach(committed);
+        seats[turn].river.back().called = true;
+        const int source = turn;
+        consumed.push_back(name); // Already present in the public physical tally.
+        seats[actor].melds.push_back({type, source, name, std::move(consumed)});
+        turn = actor;
+        latestDraw.clear();
+        discardFromLiveDraw = false;
+        firstTurnClean = false;
+        for (auto& player : seats) player.ippatsu = false;
+        if (actor != id) ++oppMelds[actor];
+        if (kan) {
+            ++kansBy[actor];
+            ++replacements;
+            ++delayedDora;
+            pendingRinshan = true;
+        }
+        phase = kan ? Phase::AwaitDraw : Phase::AwaitDiscard;
+        return true;
+    }
+
+    bool addDora(const std::string& name, std::vector<json>& committed) {
+        if (!tile(name)) return false;
+        if (!discardDora && phase == Phase::ResponseWindow && window == Window::Ankan &&
+            !settleSupplement(committed)) return false;
+        if (immediateDora) --immediateDora;
+        else if (discardDora) --discardDora;
+        else return false;
+        doraIndicators.push_back(tileIndex(name));
+        expose(name);
+        return true;
+    }
+
+    bool finishHora(const json& ev, int actor, const std::string& name) {
+        const int source = integer(ev, "target", -1, 0, 2);
+        if (source != turn || (ev.contains("pai") && !tile(name))) return false;
+        if (phase == Phase::KyokuOver) {
+            if (!ronResult || actor == source || winners[actor] ||
+                (!name.empty() && name != windowTile)) return false;
+        } else if (phase == Phase::ResponseWindow) {
+            if (actor == source || (!name.empty() && name != windowTile)) return false;
+            if (window == Window::Discard && !seats[source].accepted) {
+                seats[source].declaring = false;
+                if (source == id) riichiDeclared = false;
+                else oppRiichi[source] = false;
+            }
+            ronResult = true;
+        } else if (phase != Phase::AwaitDiscard || actor != source || latestDraw.empty() ||
+                   (latestDraw != "?" && !name.empty() && name != latestDraw)) {
+            return false;
+        }
+        if (phase == Phase::AwaitDiscard && latestDraw == "?" && !name.empty())
+            holding(actor).back() = name;
+        winners[actor] = true;
+        supplement = nullptr;
+        phase = Phase::KyokuOver;
+        return true;
+    }
+
+    bool finishDraw(const json& ev, std::vector<json>& committed) {
+        const auto reason = string(ev, "reason");
+        if (ev.contains("reason") && !ev["reason"].is_string()) return false;
+        const bool kyushu = reason == "kyushukyuhai" || reason == "kyushu kyuhai";
+        if (phase == Phase::AwaitDiscard) {
+            if ((!reason.empty() && !kyushu) || latestDraw.empty() ||
+                !firstTurnClean || !seats[turn].river.empty() || seats[turn].declaring ||
+                (ev.contains("actor") && integer(ev, "actor", -1, 0, 2) != turn))
+                return false;
+            if (turn == id) {
+                const Counts c = countsFromTiles(hand);
+                int kinds = 0;
+                for (int idx : {0, 8, 9, 17, 18, 26, 27, 28, 29, 30, 31, 32, 33})
+                    kinds += c[idx] > 0;
+                if (kinds < 9) return false;
+            }
+        } else if (phase == Phase::ResponseWindow && window == Window::Discard) {
+            if (discardDora || (!fourKanAbort() && wallLeft != 0)) return false;
+            if (fourKanAbort() ? (!reason.empty() && reason != "suukaikan")
+                               : reason == "suukaikan" || kyushu)
+                return false;
+            acceptReach(committed);
+        } else {
+            return false;
+        }
+        phase = Phase::KyokuOver;
+        return true;
+    }
+
+    bool transition(const json& ev, std::vector<json>& committed) {
+        const auto type = string(ev, "type");
+        const int actor = integer(ev, "actor", -1, 0, 2);
+        const auto name = string(ev, "pai");
+        if (type == "start_game") {
+            if (phase != Phase::NoGame) return false;
+            id = integer(ev, "id", -1, 0, 2);
+            phase = Phase::KyokuIdle;
+            return id >= 0;
+        }
+        if (type == "start_kyoku")
+            return (phase == Phase::KyokuIdle || phase == Phase::KyokuOver) && startKyoku(ev);
+        if (type == "end_kyoku") {
+            if (phase != Phase::KyokuOver) return false;
+            phase = Phase::KyokuIdle;
+            return true;
+        }
+        if (type == "end_game") {
+            if (phase != Phase::KyokuIdle) return false;
+            *this = InputMachine{};
+            return true;
+        }
+        if (type == "hora_scores")
+            return phase == Phase::KyokuOver && ev.contains("scores") &&
+                   ev["scores"].is_array() && ev["scores"].size() == 3 &&
+                   std::all_of(ev["scores"].begin(), ev["scores"].end(),
+                               [](const json& score) { return score.is_number_integer(); }) &&
+                   std::any_of(winners.begin(), winners.end(), [](bool won) { return won; });
+        if (type == "ryukyoku") return finishDraw(ev, committed);
+        if (type == "dora") return addDora(name, committed);
+        if (actor < 0) return false;
+        if (type == "tsumo") return draw(actor, name, committed);
+        if (type == "dahai") return discard(ev, actor, name);
+        if (type == "hora") return finishHora(ev, actor, name);
+        if (type == "pon" || type == "daiminkan") return openCall(ev, type, actor, name, committed);
+        if (type == "ankan" || type == "kakan" || type == "nukidora")
+            return openSupplement(ev, type, actor, name);
+        auto& seat = seats[actor];
+        if (type == "reach") {
+            if (phase != Phase::AwaitDiscard || turn != actor || latestDraw.empty() ||
+                seat.declaring || wallLeft < 3 || scores[actor] < 1000 ||
+                std::any_of(seat.melds.begin(), seat.melds.end(),
+                            [](const Meld& meld) { return meld.kind != "ankan"; }))
+                return false;
+            seat.declaring = true;
+            if (actor == id) {
+                riichiDeclared = true;
+                daburi = firstTurnClean && ownDahaiCount == 0;
+            } else {
+                oppRiichi[actor] = true;
+            }
+            return true;
+        }
+        if (type == "reach_accepted") {
+            const bool declarationWindow = phase == Phase::ResponseWindow &&
+                                           window == Window::Discard && turn == actor;
+            if (!seat.declaring || seat.acceptanceSeen ||
+                (!declarationWindow && !seat.accepted) ||
+                phase == Phase::KyokuOver || phase == Phase::KyokuIdle) return false;
+            seat.acceptanceSeen = true;
+            return true;
+        }
+        return false;
+    }
+
+    bool apply(const json& event, std::vector<json>& committed) {
+        if (!event.is_object() || !transition(event, committed) || !physical()) return false;
+        const auto type = string(event, "type");
+        if (type != "reach_accepted" && type != "ankan" &&
+            type != "kakan" && type != "nukidora") committed.push_back(event);
+        return true;
+    }
+};
+
+struct Bot : InputMachine {
+    bool useEv = true;
+    // Defense D1 phase 4 (experimental, default OFF; --defense):
+    // the EV discard/riichi decisions run through the shared
+    // selector / riichi V scan (engine/defense_select.h), the
+    // same code as the sim's EvPlayer. --defense-trace writes
+    // the JSONL decision traces to stderr (stdout is the mjai
+    // channel). Counters accumulate regardless of tracing and
+    // are dumped to stderr at EOF.
+    bool defense = false;
+    bool defenseTrace = false;
+    EvParams evParams;
+    DefenseCounters defCounters;
+    long defDecisionIndex = 0;
+
+    PublicTracker pub;
 
     Counts counts() const { return countsFromTiles(hand); }
 
@@ -230,19 +729,6 @@ struct Bot {
         state.ponCalledType = -1;
         state.isDealer = (id == oya);
         return state;
-    }
-
-    void removeFromHand(const std::string& tile) {
-        // Prefer removing the exact string; fall back to same type
-        // (e.g. event says "5p" but we hold "5pr").
-        auto it = std::find(hand.begin(), hand.end(), tile);
-        if (it == hand.end()) {
-            int idx = tileIndex(tile);
-            it = std::find_if(hand.begin(), hand.end(), [&](const std::string& t) {
-                return tileIndex(t) == idx;
-            });
-        }
-        if (it != hand.end()) hand.erase(it);
     }
 
     // Pick the concrete tile string to discard for a chosen tile type.
@@ -740,6 +1226,7 @@ struct Bot {
         // with the bot's previous input of red fives in hand only.
         WindowContext w{window, idx, false};
         w.kan = kan;
+        w.discardFromLiveDraw = discardFromLiveDraw;
         const LegalState state = legalState(false);
         LegalState withoutFuriten = state;
         withoutFuriten.tempFuriten = withoutFuriten.riichiFuriten = false;
@@ -752,9 +1239,6 @@ struct Bot {
         std::string pai = ev.value("pai", "");
         int idx = tileIndex(pai);
         if (idx < 0) return {{"type", "none"}};
-        // A discard made from the last drawable tile is the haitei
-        // discard: a ron on it carries houtei (the sim's
-        // handleResponses picks the same Sit from drawable() == 0).
         bool wasRonnable = false;
         if (evalRon(idx, DecisionWindow::DiscardResponse, KanKind::Kakan, wasRonnable)) {
             return {{"type", "hora"},
@@ -858,157 +1342,12 @@ struct Bot {
         return useEv ? actOnOthersDahaiEv(ev) : actOnOthersDahaiHeuristic(ev);
     }
 
-    // ---- event application ----
-
-    void addVisible(const std::string& tile) {
-        int idx = tileIndex(tile);
-        if (idx >= 0) visible[idx]++;
-    }
-
-    void apply(const json& ev) {
-        const std::string type = ev.value("type", "");
-        const int actor = ev.value("actor", -1);
-        if (type == "start_game") {
-            id = ev.value("id", -1);
-        } else if (type == "start_kyoku") {
-            hand.clear();
-            drawn.clear();
-            riichi = riichiDeclared = pendingReach = false;
-            kita = 0;
-            oya = ev.value("oya", -1);
-            // Defensive honba read (must-fix 1): json::value
-            // would throw on a null field and abort the bot
-            // before it could respond, where the baseline
-            // ignored the field. Parse only a present,
-            // non-negative integer; anything else leaves the
-            // supply invalid (tracked, not fatal).
-            honba = 0;
-            honbaValid = false;
-            if (ev.contains("honba") && ev["honba"].is_number_integer()) {
-                const long long h = ev["honba"].get<long long>();
-                if (h >= 0 && h <= 1000000) {
-                    honba = static_cast<int>(h);
-                    honbaValid = true;
-                }
-            }
-            bakaze = tileIndex(ev.value("bakaze", "E"));
-            jikaze = (id >= 0 && oya >= 0) ? 27 + ((id - oya + 3) % 3) : 27;
-            scores.clear();
-            if (ev.contains("scores") && ev["scores"].is_array())
-                for (const auto& s : ev["scores"]) scores.push_back(s.get<int>());
-            doraIndicators.clear();
-            visible.fill(0);
-            ownDiscards.fill(0);
-            wallLeft = 55;
-            pendingRinshan = false;
-            lastDrawRinshan = false;
-            tempFuriten = riichiFuriten = false;
-            for (int p = 0; p < 3; ++p) oppRiichi[p] = false, oppMelds[p] = 0;
-            for (int& kans : kansBy) kans = 0;
-            ownDahaiCount = ownDrawCount = 0;
-            firstTurnClean = true;
-            daburi = false;
-            std::string marker = ev.value("dora_marker", "");
-            int mi = tileIndex(marker);
-            if (mi >= 0) {
-                doraIndicators.push_back(mi);
-                visible[mi]++;
-            }
-            const auto& tehai = ev["tehai"];
-            if (tehai.is_array() && id >= 0 && id < (int)tehai.size() &&
-                tehai[id].is_array()) {
-                for (const auto& t : tehai[id]) hand.push_back(t.get<std::string>());
-            }
-        } else if (type == "tsumo") {
-            // Every draw consumes the shared wall pool: rinshan
-            // draws are carved out of the live wall's tail (the
-            // sim's drawable() shrinks on them too), so they
-            // decrement wallLeft as well -- otherwise the
-            // haitei/houtei boundary drifts one tile per kan or
-            // nukidora (GPT P1-7, bot side).
-            const bool wasRinshan = pendingRinshan;
-            pendingRinshan = false;
-            if (wallLeft > 0) wallLeft--;
-            if (actor == id) {
-                drawn = ev.value("pai", "");
-                hand.push_back(drawn);
-                ownDrawCount++;
-                lastDrawRinshan = wasRinshan;
-                tempFuriten = false; // temporary furiten ends at our draw
-            }
-        } else if (type == "dahai") {
-            addVisible(ev.value("pai", ""));
-            if (actor == id) {
-                removeFromHand(ev.value("pai", ""));
-                int idx = tileIndex(ev.value("pai", ""));
-                if (idx >= 0) ownDiscards[idx]++;
-                ownDahaiCount++;
-            }
-        } else if (type == "reach") {
-            if (actor == id) riichiDeclared = true;
-            else if (actor >= 0 && actor < 3) oppRiichi[actor] = true;
-        } else if (type == "reach_accepted") {
-            if (actor == id) riichi = true;
-        } else if (type == "nukidora") {
-            addVisible("N");
-            pendingRinshan = true;
-            firstTurnClean = false;
-            if (actor == id) {
-                removeFromHand("N");
-                kita++;
-            }
-        } else if (type == "pon" || type == "chi") {
-            // The called tile was already counted in `visible` at
-            // its dahai event; counting it again here would count
-            // one physical tile twice. Only the consumed tiles (from
-            // the caller's closed hand) are newly visible.
-            if (ev.contains("consumed"))
-                for (const auto& t : ev["consumed"]) addVisible(t.get<std::string>());
-            if (actor >= 0 && actor < 3 && actor != id) oppMelds[actor]++;
-            firstTurnClean = false;
-        } else if (type == "daiminkan") {
-            if (actor >= 0 && actor < 3) ++kansBy[actor];
-            // Same as pon: the called tile is already in `visible`
-            // from its dahai event; only consumed tiles are new.
-            if (ev.contains("consumed"))
-                for (const auto& t : ev["consumed"]) addVisible(t.get<std::string>());
-            if (actor >= 0 && actor < 3 && actor != id) oppMelds[actor]++;
-            pendingRinshan = true;
-            firstTurnClean = false;
-        } else if (type == "ankan") {
-            if (actor >= 0 && actor < 3) ++kansBy[actor];
-            if (ev.contains("consumed"))
-                for (const auto& t : ev["consumed"]) addVisible(t.get<std::string>());
-            pendingRinshan = true;
-            firstTurnClean = false;
-        } else if (type == "kakan") {
-            if (actor >= 0 && actor < 3) ++kansBy[actor];
-            addVisible(ev.value("pai", ""));
-            pendingRinshan = true;
-            firstTurnClean = false;
-        } else if (type == "dora") {
-            std::string pai = ev.value("pai", "");
-            int idx = tileIndex(pai);
-            if (idx >= 0) {
-                doraIndicators.push_back(idx);
-                visible[idx]++;
-            }
-        }
-    }
-
     // Forward one event to the phase-1 public-information tracker.
-    // Runs after apply() has consumed the event for the bot's own
-    // state; the tracker is a pure observer in this phase. The
-    // simulator emits reach_accepted only after the declaration
-    // discard's ron window resolves without a ron (Majsoul order;
-    // GPT audit P1-01), the same point at which a stream consumer
-    // learns acceptance; either way the tracker never closes a
-    // dahai window on reach_accepted, so a ron recorded later in
-    // the stream still suppresses the pass. `dora` events are
-    // transparent to the tracker and are not forwarded.
+    // Replay the committed transitions in order. Acceptance and
+    // supplement calls enter this stream once their windows resolve.
     void trackEvent(const json& ev) {
         const std::string type = ev.value("type", "");
-        const int actor = ev.value("actor", -1);
+        const int actor = integer(ev, "actor", -1, 0, 2);
         if (type == "start_kyoku") {
             pub.resetKyoku();
         } else if (type == "tsumo") {
@@ -1021,8 +1360,7 @@ struct Bot {
             pub.onReachAccepted(actor);
         } else if (type == "nukidora") {
             pub.onNukidora(actor);
-        } else if (type == "pon" || type == "chi" ||
-                   type == "daiminkan") {
+        } else if (type == "pon" || type == "daiminkan") {
             pub.onCall(actor, CallKind::Open);
         } else if (type == "ankan") {
             pub.onCall(actor, CallKind::Ankan);
@@ -1035,20 +1373,34 @@ struct Bot {
         }
     }
 
-    // Decide the response for a batch, based on its last event.
-    json respond(const json& events) {
-        if (!events.is_array() || events.empty()) return {{"type", "none"}};
-        const json& last = events.back();
-        const std::string type = last.value("type", "");
-        const int actor = last.value("actor", -1);
-        if (type == "tsumo" && actor == id) return actOnTsumo();
-        if (type == "reach" && actor == id && pendingReach) return actOnReachFollowUp();
-        if (type == "dahai" && actor != id) return actOnOthersDahai(last);
-        if (type == "kakan" && actor != id) return actOnKanRon(last, true);
-        if (type == "ankan" && actor != id) return actOnKanRon(last, false);
-        if (type == "nukidora" && actor != id) return actOnNukiRon(last);
-        return {{"type", "none"}};
+    json process(const json& events) {
+        const json none = {{"type", "none"}};
+        if (!events.is_array() || events.empty()) return none;
+
+        InputMachine next = *this;
+        std::vector<json> committed;
+        const json* response = nullptr;
+        for (const auto& event : events) {
+            if (!next.apply(event, committed)) return none;
+            const auto& type = event["type"];
+            if (type != "dora" && type != "reach_accepted" && type != "hora_scores")
+                response = &event;
+        }
+
+        static_cast<InputMachine&>(*this) = std::move(next);
+        for (const auto& event : committed) trackEvent(event);
+        if (!response || id < 0 || !seats[id].melds.empty()) return none;
+        const auto& event = *response;
+        if (phase == Phase::AwaitDiscard && turn == id) {
+            if (event["type"] == "tsumo") return actOnTsumo();
+            if (event["type"] == "reach" && pendingReach) return actOnReachFollowUp();
+        }
+        if (phase != Phase::ResponseWindow || turn == id) return none;
+        if (window == Window::Discard) return actOnOthersDahai(event);
+        if (window == Window::Nuki) return actOnNukiRon(event);
+        return actOnKanRon(supplement, window == Window::Kakan);
     }
+
 };
 
 } // namespace
@@ -1073,7 +1425,6 @@ int main(int argc, char** argv) {
     }
     std::string line;
     while (std::getline(std::cin, line)) {
-        if (line.empty()) continue;
         json events;
         try {
             events = json::parse(line);
@@ -1081,13 +1432,7 @@ int main(int argc, char** argv) {
             std::cout << "{\"type\":\"none\"}" << std::endl;
             continue;
         }
-        if (events.is_array()) {
-            for (const auto& ev : events) {
-                bot.apply(ev);
-                bot.trackEvent(ev);
-            }
-        }
-        std::cout << bot.respond(events).dump() << std::endl;
+        std::cout << bot.process(events).dump() << std::endl;
     }
     if (bot.defense) {
         const DefenseCounters& dc = bot.defCounters;

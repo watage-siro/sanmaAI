@@ -168,6 +168,10 @@ void testRon() {
     CHECK("ordinary ron without yaku", !isLegal(s, discard, {K::Ron}));
     s.drawable = 0;
     CHECK("houtei-only ron", isLegal(s, discard, {K::Ron}));
+    auto afterRinshan = discard;
+    afterRinshan.discardFromLiveDraw = false;
+    CHECK("last replacement discard gives no houtei",
+          !isLegal(s, afterRinshan, {K::Ron}));
     s.drawable = 1;
     CHECK("chankan-only ron on kakan", isLegal(s, kakan, {K::Ron}));
     s.tempFuriten = true;

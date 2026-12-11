@@ -1,12 +1,12 @@
 // Production bot batch-path tests for the defense D1 phase-1
 // tracker (Codex verify must-fix 1): the bot's OWN event loop --
-// Bot::apply + Bot::trackEvent + Bot::respond from bot/main.cpp,
+// Bot::process from bot/main.cpp,
 // included below with its main() renamed out of the way -- is
 // driven with one fixed mjai stream, split into batches at the
 // boundaries the verify flagged:
 //
 //   * after a dahai,
-//   * after reach_accepted (and after the following dora event),
+//   * after reach_accepted and after an immediate dora event,
 //   * between the two hora records of a double ron.
 //
 // The tracked public state (PublicInfo) must be a pure function
@@ -35,18 +35,6 @@ static void check(const char* name, bool ok) {
     }
 }
 
-// One batch through the bot exactly as main() processes one
-// input line: apply + track every event, then respond once.
-static void processBatch(Bot& bot, const json& batch) {
-    if (batch.is_array()) {
-        for (const auto& ev : batch) {
-            bot.apply(ev);
-            bot.trackEvent(ev);
-        }
-    }
-    (void)bot.respond(batch);
-}
-
 static json makeBatch(const std::vector<json>& events, size_t from,
                       size_t to) {
     json batch = json::array();
@@ -54,16 +42,13 @@ static json makeBatch(const std::vector<json>& events, size_t from,
     return batch;
 }
 
-// The fixed stream (bot = seat 0, observing):
-//   seat 1 declares riichi (declaration discard E), accepted;
-//   a dora event follows the acceptance; seat 2 sheds 5p, which
-//   seat 1 lets pass; seat 1 sheds 2s; seat 2 sheds 8s and BOTH
-//   seat 1 and the bot ron it (double ron).
+// Seat 1 completes an ankan, declares riichi, and passes a discard
+// by seat 2. On seat 2's next turn both other seats ron.
 static std::vector<json> makeStream() {
     json hidden = json::array();
     for (int i = 0; i < 13; ++i) hidden.push_back("?");
-    json tehai0 = {"1p", "2p", "3p", "4p", "6p", "7p", "8p",
-                   "9p", "2s", "3s", "4s", "6s", "8s"};
+    json tehai0 = {"2p", "3p", "4p", "4p", "5p", "6p",
+                   "3s", "4s", "5s", "6s", "7s", "9s", "9s"};
     std::vector<json> ev;
     ev.push_back({{"type", "start_game"}, {"id", 0}});
     ev.push_back({{"type", "start_kyoku"},
@@ -76,18 +61,22 @@ static std::vector<json> makeStream() {
                   {"dora_marker", "9p"},
                   {"tehai", {tehai0, hidden, hidden}}});
     ev.push_back({{"type", "tsumo"}, {"actor", 1}, {"pai", "?"}});
+    ev.push_back({{"type", "ankan"}, {"actor", 1}, {"consumed", {"P", "P", "P", "P"}}});
+    ev.push_back({{"type", "dora"}, {"pai", "3s"}});
+    ev.push_back({{"type", "tsumo"}, {"actor", 1}, {"pai", "?"}});
     ev.push_back({{"type", "reach"}, {"actor", 1}});
     ev.push_back({{"type", "dahai"},
                   {"actor", 1},
                   {"pai", "E"},
-                  {"tsumogiri", false}}); // 4: declaration discard
+                  {"tsumogiri", false}}); // declaration discard
     ev.push_back({{"type", "reach_accepted"}, {"actor", 1}}); // 5
-    ev.push_back({{"type", "dora"}, {"pai", "3s"}});          // 6
     ev.push_back({{"type", "tsumo"}, {"actor", 2}, {"pai", "?"}});
     ev.push_back({{"type", "dahai"},
                   {"actor", 2},
                   {"pai", "5p"},
-                  {"tsumogiri", true}}); // 8: pass window for seat 1
+                  {"tsumogiri", true}}); // Pass window for seat 1.
+    ev.push_back({{"type", "tsumo"}, {"actor", 0}, {"pai", "1m"}});
+    ev.push_back({{"type", "dahai"}, {"actor", 0}, {"pai", "1m"}, {"tsumogiri", true}});
     ev.push_back({{"type", "tsumo"}, {"actor", 1}, {"pai", "?"}});
     ev.push_back({{"type", "dahai"},
                   {"actor", 1},
@@ -97,22 +86,237 @@ static std::vector<json> makeStream() {
     ev.push_back({{"type", "dahai"},
                   {"actor", 2},
                   {"pai", "8s"},
-                  {"tsumogiri", true}}); // 12: ronned discard
+                  {"tsumogiri", true}}); // ronned discard
     ev.push_back({{"type", "hora"},
                   {"actor", 1},
                   {"target", 2},
-                  {"pai", "8s"}}); // 13: first ron record
+                  {"pai", "8s"}}); // first ron record
     ev.push_back({{"type", "hora"},
                   {"actor", 0},
                   {"target", 2},
-                  {"pai", "8s"}}); // 14: second ron record
+                  {"pai", "8s"}}); // second ron record
     ev.push_back({{"type", "end_kyoku"}});
     return ev;
 }
 
+static json event(const char* type, int actor, const char* pai) {
+    return {{"type", type}, {"actor", actor}, {"pai", pai}};
+}
+
+static json dahai(int actor, const char* pai) {
+    auto ev = event("dahai", actor, pai);
+    ev["tsumogiri"] = true;
+    return ev;
+}
+
+static void inputRegressions() {
+    const json none = {{"type", "none"}};
+    const auto draw1 = event("tsumo", 1, "?");
+    auto feed = [](Bot& bot, const json& ev) {
+        return bot.process(json::array({ev}));
+    };
+    auto init = [&](Bot& bot, int dealer = 1) {
+        bot.useEv = false;
+        auto stream = makeStream();
+        stream[1]["oya"] = dealer;
+        bot.process(makeBatch(stream, 0, 2));
+    };
+
+    Bot bot;
+    init(bot);
+    auto rejected = [&](const char* label, const json& bad, bool withPrefix = true) {
+        const auto tracker = bot.pub.info();
+        const auto hand = bot.hand;
+        const auto visible = bot.visible;
+        const auto phase = bot.phase;
+        const int wall = bot.wallLeft;
+        const int seat = bot.turn;
+        const json batch = withPrefix ? json::array({draw1, bad}) : json::array({bad});
+        check(label, bot.process(batch) == none && bot.pub.info() == tracker &&
+              bot.hand == hand && bot.visible == visible && bot.wallLeft == wall &&
+              bot.phase == phase && bot.turn == seat && !bot.pendingReach &&
+              bot.replacements == 0 && bot.totalKans() == 0 && bot.seats[1].river.empty());
+    };
+    auto kakan = event("kakan", 1, "C");
+    kakan["consumed"] = {"C", "C", "C"};
+    rejected("input: kakan without pon rolls back draw", kakan);
+    rejected("input: chi rolls back draw",
+             {{"type", "chi"}, {"actor", 2}, {"target", 1},
+              {"pai", "5p"}, {"consumed", {"3p", "4p"}}});
+    rejected("input: duplicate draw rolls back draw", draw1);
+    rejected("input: unknown event rolls back draw", {{"type", "unexpected"}});
+    rejected("input: missing pai rolls back draw", {{"type", "dahai"}, {"actor", 1}});
+    rejected("input: non-sanma tile rolls back draw", dahai(1, "2m"));
+    rejected("input: nuki must be North", event("nukidora", 1, "E"));
+    rejected("input: seat cannot wrap integer range",
+             {{"type", "tsumo"}, {"actor", 4294967297ULL}, {"pai", "?"}}, false);
+    rejected("input: scalar element rolls back draw", 7);
+    rejected("input: hora_scores outside end of round rolls back draw",
+             {{"type", "hora_scores"}, {"scores", {35000, 35000, 35000}}});
+
+    Bot own;
+    init(own, 0);
+    const auto ownDraw = event("tsumo", 0, "W");
+    check("input: discarded batch never runs own-draw policy",
+          own.process(json::array({ownDraw, {{"type", "unknown"}}})) == none &&
+          own.phase == InputMachine::Phase::AwaitDraw && own.hand.size() == 13 &&
+          !own.pendingReach && own.pub.info().seats[0].draws == 0);
+    check("input: replaying own draw after rollback executes the policy once",
+          feed(own, ownDraw).value("type", "") == "reach" && own.pendingReach &&
+          own.pub.info().seats[0].draws == 1);
+    feed(own, dahai(0, "W"));
+    check("input: discard without reach echo clears the tentative declaration",
+          !own.pendingReach && !own.riichiDeclared && !own.seats[0].declaring);
+
+    auto ready = makeStream()[1];
+    ready["tehai"][0] = {"2p", "3p", "4p", "4p", "5p", "6p",
+                       "2s", "3s", "4s", "6s", "7s", "8s", "5s"};
+    Bot copies;
+    feed(copies, {{"type", "start_game"}, {"id", 0}});
+    auto impossible = ready;
+    impossible["tehai"][1][0] = "5sr";
+    impossible["tehai"][2][0] = "5sr";
+    check("input: duplicate red copies reject the whole deal",
+          feed(copies, impossible) == none && copies.phase == InputMachine::Phase::KyokuIdle);
+    for (int i = 0; i < 4; ++i) impossible["tehai"][1][i] = "2p";
+    impossible["tehai"][2][0] = "?";
+    check("input: fifth copy rejects the whole deal",
+          feed(copies, impossible) == none && copies.phase == InputMachine::Phase::KyokuIdle);
+    feed(copies, ready);
+    auto redMismatch = dahai(1, "5p");
+    check("input: revealed draw must match tsumogiri red identity",
+          copies.process(json::array({event("tsumo", 1, "5pr"), redMismatch})) == none &&
+          copies.wallLeft == 55 && copies.phase == InputMachine::Phase::AwaitDraw);
+    check("input: own drawn tile cannot be hidden",
+          feed(copies, event("tsumo", 0, "?")) == none && copies.wallLeft == 55);
+
+    const json declaration = {{"type", "reach"}, {"actor", 1}};
+    const json accepted = {{"type", "reach_accepted"}, {"actor", 1}};
+    const json score = {{"type", "hora_scores"}, {"scores", {19000, 35000, 51000}}};
+    Bot window;
+    feed(window, {{"type", "start_game"}, {"id", 0}});
+    feed(window, ready);
+    check("input: declaration discard still answers with trailing acceptance",
+          window.process(json::array({draw1, declaration, dahai(1, "5s"), accepted}))
+              .value("type", "") == "hora");
+    check("input: side event never replays ron on another line",
+          feed(window, accepted) == none &&
+          window.phase == InputMachine::Phase::ResponseWindow);
+    const json firstRon = {{"type", "hora"}, {"actor", 2}, {"target", 1}};
+    const json secondRon = {{"type", "hora"}, {"actor", 0}, {"target", 1}, {"pai", "5s"}};
+    check("input: winning batch closes window and cancels riichi",
+          window.process(json::array({firstRon, score})) == none &&
+          window.phase == InputMachine::Phase::KyokuOver && window.winners[2] &&
+          !window.seats[1].accepted && !window.pub.info().seats[1].riichi);
+    check("input: double ron on next line counts the winning tile once",
+          feed(window, secondRon) == none && window.winners[0] &&
+          window.visible[tileIndex("5s")] == 1);
+
+    Bot called;
+    init(called);
+    const json pon = {{"type", "pon"}, {"actor", 2}, {"target", 1},
+                      {"pai", "5pr"}, {"consumed", {"5p", "5p"}}};
+    feed(called, draw1);
+    feed(called, declaration);
+    feed(called, dahai(1, "5pr"));
+    auto mismatched = pon;
+    mismatched["pai"] = "5p";
+    check("input: pon must match exact discard including red",
+          feed(called, mismatched) == none && !called.seats[1].river.back().called);
+    feed(called, pon);
+    check("input: pon accepts riichi, clears ippatsu and moves one physical tile",
+          called.seats[1].accepted && !called.seats[1].ippatsu &&
+          called.pub.info().seats[1].riichi && called.seats[1].river.back().called &&
+          called.seats[2].concealed.size() == 11 && called.turn == 2 &&
+          called.visible[tileIndex("5p")] == 3);
+
+    Bot nuki;
+    init(nuki);
+    feed(nuki, draw1);
+    feed(nuki, event("nukidora", 1, "N"));
+    check("input: pending nuki leaves tile and supplement in place",
+          nuki.phase == InputMachine::Phase::ResponseWindow &&
+          nuki.seats[1].concealed.size() == 14 && nuki.replacements == 0);
+    check("input: replacement must be same seat and aborted batch spends nothing",
+          nuki.process(json::array({draw1, draw1})) == none && nuki.replacements == 0 &&
+          nuki.seats[1].norths == 0 && nuki.wallLeft == 54);
+    feed(nuki, draw1);
+    feed(nuki, dahai(1, "W"));
+    check("input: nuki settlement draws once and tags rinshan discard",
+          nuki.seats[1].norths == 1 && nuki.replacements == 1 &&
+          nuki.seats[1].concealed.size() == 13 && nuki.wallLeft == 53 &&
+          !nuki.discardFromLiveDraw);
+
+    Bot delayed;
+    feed(delayed, {{"type", "start_game"}, {"id", 0}});
+    feed(delayed, ready);
+    feed(delayed, draw1);
+    feed(delayed, dahai(1, "C"));
+    json daiminkan = {{"type", "daiminkan"}, {"actor", 2}, {"target", 1},
+                      {"pai", "C"}, {"consumed", {"C", "C", "C"}}};
+    feed(delayed, daiminkan);
+    const json dora = {{"type", "dora"}, {"pai", "7p"}};
+    check("input: daiminkan cannot reveal dora before replacement or discard",
+          feed(delayed, dora) == none && delayed.doraIndicators.size() == 1 &&
+          delayed.phase == InputMachine::Phase::AwaitDraw && delayed.turn == 2);
+    feed(delayed, event("tsumo", 2, "?"));
+    auto split = delayed;
+    check("input: trailing dora preserves a newly opened ron opportunity",
+          delayed.process(json::array({dahai(2, "5s"), dora})).value("type", "") == "hora" &&
+          delayed.doraIndicators.size() == 2 &&
+          delayed.phase == InputMachine::Phase::ResponseWindow && delayed.turn == 2);
+    check("input: valid dora on next line has no response",
+          feed(split, dahai(2, "5s")).value("type", "") == "hora" &&
+          feed(split, dora) == none && split.doraIndicators.size() == 2);
+
+    for (bool multiSeat : {false, true}) {
+        Bot four;
+        init(four);
+        feed(four, draw1);
+        auto ankan = [&](int actor, const char* tile, const char* marker) {
+            feed(four, {{"type", "ankan"}, {"actor", actor},
+                        {"consumed", {tile, tile, tile, tile}}});
+            feed(four, {{"type", "dora"}, {"pai", marker}});
+            feed(four, event("tsumo", actor, "?"));
+        };
+        ankan(1, "C", "3p");
+        ankan(1, "E", "5pr");
+        ankan(1, "S", "6p");
+        const int actor = multiSeat ? 2 : 1;
+        if (multiSeat) {
+            feed(four, dahai(1, "1m"));
+            feed(four, event("tsumo", 2, "?"));
+        }
+        ankan(actor, "N", "7p");
+        check(multiSeat ? "input: shared fourth kan has a replacement win window"
+                        : "input: single-seat fourth kan has a replacement win window",
+              four.phase == InputMachine::Phase::AwaitDiscard && four.totalKans() == 4 &&
+              four.fourKanAbort() == multiSeat && !four.discardFromLiveDraw);
+        feed(four, dahai(actor, "9m"));
+        if (multiSeat) {
+            auto ron = four;
+            feed(ron, {{"type", "hora"}, {"actor", 1}, {"target", 2}});
+            check("input: ron takes priority over four-kan abort",
+                  ron.phase == InputMachine::Phase::KyokuOver && ron.winners[1]);
+            feed(four, event("tsumo", 0, "1s"));
+            check("input: shared fourth kan blocks normal continuation",
+                  four.phase == InputMachine::Phase::ResponseWindow && four.turn == 2);
+            feed(four, {{"type", "ryukyoku"}, {"reason", "suukaikan"}});
+            check("input: shared fourth kan can abort after discard",
+                  four.phase == InputMachine::Phase::KyokuOver);
+        } else {
+            feed(four, event("tsumo", 2, "?"));
+            check("input: single-seat fourth kan allows normal continuation",
+                  four.phase == InputMachine::Phase::AwaitDiscard && four.turn == 2);
+        }
+    }
+
+}
+
 int main() {
+    inputRegressions();
     const std::vector<json> events = makeStream();
-    const size_t n = events.size(); // 16
+    const size_t n = events.size();
 
     // Reference: one event per batch; ref[k] = tracked state
     // after the first k events.
@@ -122,7 +326,7 @@ int main() {
         bot.useEv = false; // heuristic replies; tracker is mode-blind
         ref[0] = bot.pub.info();
         for (size_t i = 0; i < n; ++i) {
-            processBatch(bot, makeBatch(events, i, i + 1));
+            bot.process(makeBatch(events, i, i + 1));
             ref[i + 1] = bot.pub.info();
         }
     }
@@ -135,14 +339,14 @@ int main() {
               fin.seats[1].riichiDeclOrdinal == 1);
     check("bot-batch: riichi accepted", fin.seats[1].riichi);
     check("bot-batch: pass not published while window open",
-          !ref[9].seats[1].passedAfterRiichi[13]);
+          !ref[11].seats[1].passedAfterRiichi[13]);
     check("bot-batch: 5p pass published at window close",
-          ref[10].seats[1].passedAfterRiichi[13] &&
+          ref[12].seats[1].passedAfterRiichi[13] &&
               fin.seats[1].passedAfterRiichi[13]);
     check("bot-batch: no pass at first hora of the double ron",
-          !ref[14].seats[1].passedAfterRiichi[25]);
+          !ref[18].seats[1].passedAfterRiichi[25]);
     check("bot-batch: no pass after second hora either",
-          !ref[15].seats[1].passedAfterRiichi[25] &&
+          !ref[19].seats[1].passedAfterRiichi[25] &&
               !fin.seats[1].passedAfterRiichi[25]);
     check("bot-batch: discard histories complete",
           fin.seats[1].dahaiCount == 2 &&
@@ -151,13 +355,10 @@ int main() {
               fin.seats[2].dahaiCount == 2 &&
               fin.seats[2].discardCounts[13] == 1 &&
               fin.seats[2].discardCounts[25] == 1);
-    check("bot-batch: bot seat untouched",
-          fin.seats[0] == SeatPublicInfo{});
-    // Phase 4.1a supply: per-seat draw counts through the bot's
-    // own trackEvent forwarding (tsumo events at stream indices
-    // 2/9 for seat 1, 7/11 for seat 2; the bot never draws).
+    check("bot-batch: bot discard tracked",
+          fin.seats[0].dahaiCount == 1 && fin.seats[0].discardCounts[0] == 1);
     check("bot-batch: draw counts tracked per seat",
-          fin.seats[0].draws == 0 && fin.seats[1].draws == 2 &&
+          fin.seats[0].draws == 1 && fin.seats[1].draws == 3 &&
               fin.seats[2].draws == 2);
     // Phase 4.1a supply: honba read from start_kyoku, reset by
     // the next kyoku's start_kyoku.
@@ -168,14 +369,15 @@ int main() {
         json sk1 = makeStream()[1];
         sk1["honba"] = 3;
         kyoku1.push_back(sk1);
-        processBatch(bot, kyoku1);
+        bot.process(kyoku1);
         check("bot-batch: honba read from start_kyoku", bot.honba == 3);
         check("bot-batch: honba supply valid", bot.honbaValid);
         json kyoku2 = json::array();
         json sk2 = makeStream()[1];
         sk2["honba"] = 1;
         kyoku2.push_back(sk2);
-        processBatch(bot, kyoku2);
+        bot.process(makeBatch(events, 2, n));
+        bot.process(kyoku2);
         check("bot-batch: honba reset per kyoku", bot.honba == 1);
         // Must-fix 1 (Codex phase-4 verification): a null honba
         // must not abort the bot (the baseline ignored the
@@ -185,14 +387,16 @@ int main() {
         json sk3 = makeStream()[1];
         sk3["honba"] = nullptr;
         kyoku3.push_back(sk3);
-        processBatch(bot, kyoku3);
+        bot.process(makeBatch(events, 2, n));
+        bot.process(kyoku3);
         check("bot-batch: null honba tolerated, supply invalid",
               !bot.honbaValid && bot.honba == 0);
         json kyoku4 = json::array();
         json sk4 = makeStream()[1];
         sk4.erase("honba");
         kyoku4.push_back(sk4);
-        processBatch(bot, kyoku4);
+        bot.process(makeBatch(events, 2, n));
+        bot.process(kyoku4);
         check("bot-batch: missing honba is an invalid supply",
               !bot.honbaValid);
     }
@@ -204,13 +408,13 @@ int main() {
         std::vector<size_t> sizes;
     };
     const std::vector<Split> splits = {
-        {"unsplit", {16}},
-        {"split after dahai (declaration)", {5, 11}},
-        {"split after reach_accepted", {6, 10}},
-        {"split after dora", {7, 9}},
-        {"split after dahai (pass window)", {9, 7}},
-        {"split between the two hora records", {14, 2}},
-        {"all flagged boundaries at once", {5, 1, 1, 2, 5, 2}},
+        {"unsplit", {n}},
+        {"split after dahai (declaration)", {8, n - 8}},
+        {"split after reach_accepted", {9, n - 9}},
+        {"split after dora", {5, n - 5}},
+        {"split after dahai (pass window)", {11, n - 11}},
+        {"split between the two hora records", {18, n - 18}},
+        {"all flagged boundaries at once", {5, 3, 1, 2, 7, n - 18}},
     };
     for (const auto& sp : splits) {
         Bot bot;
@@ -218,11 +422,13 @@ int main() {
         size_t at = 0;
         bool ok = true;
         for (size_t sz : sp.sizes) {
-            processBatch(bot, makeBatch(events, at, at + sz));
+            bot.process(makeBatch(events, at, at + sz));
             at += sz;
             if (bot.pub.info() != ref[at]) ok = false;
         }
-        if (at != n || bot.pub.info() != fin) ok = false;
+        if (at != n || bot.pub.info() != fin ||
+            bot.phase != InputMachine::Phase::KyokuIdle ||
+            !bot.winners[0] || !bot.winners[1]) ok = false;
         check(sp.name, ok);
     }
 

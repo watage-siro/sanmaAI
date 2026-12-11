@@ -55,6 +55,10 @@ def stream(honba):
     return [ev({"type": "start_game", "id": 0,
                 "names": ["bot", "B", "C"]}),
             ev(kyoku),
+            ev({"type": "tsumo", "actor": 1, "pai": "?"}),
+            ev({"type": "dahai", "actor": 1, "pai": "P", "tsumogiri": True}),
+            ev({"type": "tsumo", "actor": 2, "pai": "?"}),
+            ev({"type": "dahai", "actor": 2, "pai": "C", "tsumogiri": True}),
             ev({"type": "tsumo", "actor": 0, "pai": "9p"})]
 
 
@@ -83,15 +87,16 @@ def main():
           traces[0].get("label") == "FALLBACK" and
           "honba" in (traces[0].get("fallback_reason") or ""),
           str(traces))
-    # The fallback action is exactly the A0 action: the same
-    # dahai the OFF bot makes on this stream (3s, tile 20),
-    # recorded as both a0_tile and selected in the trace.
+    # The trace must record the same tile as the OFF bot and the
+    # fallback reply. Tile indices follow engine/shanten.h.
+    off_tile = off_replies[-1].get("pai", "")
+    tiles = [f"{rank}{suit}" for suit in "mps" for rank in range(1, 10)] + list("ESWNPFC")
+    off_index = tiles.index(off_tile.rstrip("r")) if off_tile.rstrip("r") in tiles else -1
     check("bot defense invalid honba: fallback action is the A0 action",
           replies[-1].get("type") == "dahai" and
-          replies[-1].get("pai") == off_replies[-1].get("pai") == "3s" and
+          replies[-1] == off_replies[-1] and
           traces[0].get("fallback_action") == "dahai" and
-          traces[0].get("a0_tile") == 20 and
-          traces[0].get("selected") == 20,
+          off_index >= 0 and traces[0].get("a0_tile") == traces[0].get("selected") == off_index,
           f"reply={replies[-1]} off={off_replies[-1]} trace={traces}")
     check("bot defense invalid honba: counters record the fallback",
           len(counters) == 1 and counters[0].get("decisions") == 1 and

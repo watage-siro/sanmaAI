@@ -154,7 +154,7 @@ bool ronLegal(const LegalState& s, const WindowContext& w) {
             return ankanRonLegal(s, w.tileType, w.tileRed) && !furiten(s);
         return winLegal(s, w.tileType, w.tileRed, false, true) && !furiten(s);
     }
-    return winLegal(s, w.tileType, w.tileRed, false, s.drawable == 0) &&
+    return winLegal(s, w.tileType, w.tileRed, false, s.drawable == 0 && w.discardFromLiveDraw) &&
            !furiten(s);
 }
 
