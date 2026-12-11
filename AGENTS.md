@@ -137,6 +137,9 @@ gh workflow run measure.yml -f base_seed=<seed> -f games_per_chunk=28 -f chunks=
 測定チャンクでは `COMMON_TURN_CAP=0`、measure ワークフローでは `common_turn_cap=false` で明示的に OFF にする。
 `COMMON_TURN_CAP` が未設定の場合は出荷時の既定値に従う。
 sim_run の `--ev-latency-log <path>` で root 評価の JSONL を記録する。
+全向聴帯の共通Tも既定 OFF。sim_run は `--ev-common-turn` / `--ev-no-common-turn`、
+bot は `--common-turn` / `--no-common-turn` で切り替える。
+測定チャンクでは `COMMON_TURN=1`、measure ワークフローでは `common_turn` で有効にできる（既定OFF）。
 測定チャンクでは `EV_LATENCY=1`、measure ワークフローでは `ev_latency` で記録を有効にできる。
 
 ゲート系ツールの入口（実行方法の正本は Makefile 内コメント）：

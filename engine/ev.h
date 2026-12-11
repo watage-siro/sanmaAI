@@ -58,6 +58,10 @@ struct EvParams {
     // Opt out with sim_run --ev-no-common-turn-cap or bot --no-common-turn-cap.
     bool commonTurnCapEnabled = true;
 
+    // Use one root horizon for all discards, based on the best
+    // post-discard shanten. The cap above can further limit it.
+    bool commonTurnEnabled = false;
+
     // Bounded flat DP memo: 2^cachePow2 entries, ~64 B each
     // (two 128-bit keys + four doubles: ev, win prob and its
     // tsumo/ron split). Evictions only cost recomputation;
@@ -221,6 +225,44 @@ EvResult evaluateHand(const Counts& hand, const Counts& visible,
                       const EvContext& ctx, const EvParams& params,
                       int turns, EvStats* stats = nullptr);
 
+// Shared horizon for the discards of a 3n+2 root hand. Turns are clamped
+// to 31. With commonTurnEnabled, use the requested (clamped) horizon
+// if tiers are off. With tiers on, cap it by tierCapShanten1 for
+// minSh <= 0, tierCapShanten2 for minSh == 1, or the normal tier for
+// minSh >= 2. If commonTurnCapEnabled is also on, cap it at 6 for
+// minSh >= 2. With only commonTurnCapEnabled, return 6 when minSh >= 2
+// and any candidate's tier horizon exceeds 6. Return -1 when no shared
+// horizon applies or there are no discards.
+// For minSh >= 7, with tiers on the common horizon is
+// tierTurns(minSh) = min(turns, minSh + tierHighSlack) (default slack 2),
+// using the clamped turns. With both flags on it is further capped at 6.
+// Any effective horizon is at most the requested turns.
+//
+// A legal 14-tile sanma root cannot have minSh >= 7. Since
+// shantenFastGated takes the minimum of standard and kokushi (and
+// sometimes chiitoi), such a root could contain neither a meld nor two
+// disjoint pairs/incomplete sequences: a discard can preserve either
+// pattern and give standard shanten <= 6. It could contain at most six
+// distinct terminals/honors, or five with a pair, since kokushi shanten
+// is 13 minus distinct terminals/honors minus the pair bonus. These
+// counts can be preserved by discarding a simple tile (an all-terminal/
+// honor root of 14 tiles already has two pairs or a triplet in sanma).
+// At most one pair is possible, so at least eight tiles must be simples.
+// Each suit can have at most three mutually disconnected simples in
+// ranks 2 through 8 (ranks must differ by at least three). Four simples
+// in each suit therefore give two disjoint pairs/incomplete sequences.
+// Five simples in one suit also suffice: if all connections intersect,
+// they form a star (four disconnected leaves/other tiles) or a triangle
+// with two isolated tiles. A triangle of equal ranks is a triplet.
+// Otherwise its span is at least one, and the two isolated tiles add
+// gaps of at least three each, exceeding the total available span of six.
+int commonRootTurns(const Counts& hand, int turns, const EvParams& params);
+
+// Latency metadata. minSh and commonTurns are the minimum discard
+// shanten and the shared horizon reported by evaluateDiscardsEv.
+bool commonRootTurnCapTriggered(int minSh, int turns, const EvParams& params,
+                                int commonTurns);
+
 // Value of every legal discard of a 3n+2 hand (the `turns` draws are
 // still ahead after the discard; each resulting hand is subject to
 // the EvParams tier cap for its own shanten). Root-only shanten-back:
@@ -230,7 +272,9 @@ EvResult evaluateHand(const Counts& hand, const Counts& visible,
 // horizon (the tier cap of the deeper group: tierCapShanten1 for a
 // 0-vs-1 comparison, tierCapShanten2 for 1-vs-2) instead of their
 // unequal tier caps; with tierCapsEnabled = false the full requested
-// horizon is used for both groups. Each candidate is evaluated
+// horizon is used for both groups. A shared horizon from
+// commonRootTurns takes precedence over the candidate-specific horizons.
+// Each candidate is evaluated
 // with its own discard reflected in the inputs: the discarded
 // tile counts as visible (one fewer copy drawable) and as an own
 // discard (a resulting hand waiting on it is river-furiten),
@@ -242,9 +286,9 @@ EvResult evaluateHand(const Counts& hand, const Counts& visible,
 // 4 -- a narrow, explicit exception to the repo plan's "ev.cpp
 // unchanged" rule for phase 4): when `effTurns` is non-null it
 // is filled, per tile type, with the horizon actually used for
-// that candidate (after any common cap), or -1 for types not
-// in hand. Optional `commonTurns` reports the shared horizon
-// when the cap triggers, or -1 otherwise. Requesting either
+// that candidate, or -1 for types not in hand. Optional
+// `commonTurns` reports the shared horizon from commonRootTurns,
+// or -1 when it does not apply. Requesting either
 // output has no effect on evaluation.
 //
 // `rootInvalid` (delta re-verification of must-fix 2) is the

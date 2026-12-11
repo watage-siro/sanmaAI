@@ -552,7 +552,11 @@ Action EvPlayer::onDraw(const View& v) {
             << ",\"effTurnsMax\":" << effTurnsMax
             << ",\"commonTurnCapEnabled\":"
             << (params.commonTurnCapEnabled ? "true" : "false")
-            << ",\"commonTurnCapTriggered\":" << (commonTurns >= 0 ? "true" : "false")
+            << ",\"commonTurnEnabled\":"
+            << (params.commonTurnEnabled ? "true" : "false")
+            << ",\"commonTurnCapTriggered\":"
+            << (commonRootTurnCapTriggered(minDiscardShanten, turns, params,
+                                           commonTurns) ? "true" : "false")
             << ",\"commonTurns\":" << commonTurns
             << ",\"zeroEvCandidates\":"
             << std::count_if(evals.begin(), evals.end(),
@@ -785,6 +789,9 @@ Action EvPlayer::onDraw(const View& v) {
     int legacyTile = front.tile;
     bool legacyReach = false;
     if (v.scores[v.self] >= 1000 && v.drawable >= 3) {
+        const int reachTurns = params.commonTurnEnabled
+                                   ? commonRootTurns(c, turns, params)
+                                   : turns;
         const LegalState state = legalStateFor(v);
         int bestReachTile = -1;
         double bestReachEv = 0.0;
@@ -805,10 +812,10 @@ Action EvPlayer::onDraw(const View& v) {
             EvContext hctx = ectx;
             hctx.ownDiscards[e.tile]++;
             try {
-                EvResult dama = evaluateRiichiHand(after, visAfter, hctx, turns);
+                EvResult dama = evaluateRiichiHand(after, visAfter, hctx, reachTurns);
                 EvContext rctx = hctx;
                 rctx.riichi = true;
-                EvResult ri = evaluateRiichiHand(after, visAfter, rctx, turns);
+                EvResult ri = evaluateRiichiHand(after, visAfter, rctx, reachTurns);
                 if (ri.ev > dama.ev &&
                     (bestReachTile < 0 || ri.ev > bestReachEv)) {
                     bestReachTile = e.tile;

@@ -16,6 +16,7 @@
 //   --ev-latency-log PATH  write JSONL latency for root EV decisions
 //   --ev-common-turn-cap                  enable root cap (default ON)
 //   --ev-no-common-turn-cap               opt out of the root cap
+//   --ev-common-turn / --ev-no-common-turn  toggle shared root horizon (default off)
 
 #include <algorithm>
 #include <array>
@@ -93,6 +94,7 @@ int main(int argc, char** argv) {
     bool validate = false;
     bool evDefense = false;
     bool commonTurnCapEnabled = sanma::EvParams{}.commonTurnCapEnabled;
+    bool commonTurnEnabled = sanma::EvParams{}.commonTurnEnabled;
     std::string logPath;
     std::string tracePath;
     std::string evLatencyPath;
@@ -117,6 +119,10 @@ int main(int argc, char** argv) {
             commonTurnCapEnabled = true;
         else if (!std::strcmp(argv[i], "--ev-no-common-turn-cap"))
             commonTurnCapEnabled = false;
+        else if (!std::strcmp(argv[i], "--ev-common-turn"))
+            commonTurnEnabled = true;
+        else if (!std::strcmp(argv[i], "--ev-no-common-turn"))
+            commonTurnEnabled = false;
         else if (!std::strcmp(argv[i], "--defense-trace") && i + 1 < argc)
             tracePath = argv[++i];
         else if (!std::strcmp(argv[i], "--ev-latency-log")) {
@@ -146,6 +152,8 @@ int main(int argc, char** argv) {
     EvProfile simProfile = evSimProfile();
     liveProfile.params.commonTurnCapEnabled = commonTurnCapEnabled;
     simProfile.params.commonTurnCapEnabled = commonTurnCapEnabled;
+    liveProfile.params.commonTurnEnabled = commonTurnEnabled;
+    simProfile.params.commonTurnEnabled = commonTurnEnabled;
     if (!evLatencyPath.empty()) {
         evLatencyFile.open(evLatencyPath);
         if (!evLatencyFile) {
