@@ -36,7 +36,7 @@
 #   COMMON_TURN_CAP=1/true enables the cap, 0/false explicitly disables it.
 #   Unset COMMON_TURN_CAP follows the shipped default (ON).
 #   COMMON_TURN=1/true enables common T, 0/false explicitly disables it.
-#   Unset COMMON_TURN follows the shipped default (OFF).
+#   Unset COMMON_TURN follows the shipped default (ON).
 #   EV_LATENCY=1  pass --ev-latency-log with the chunk's output path (default 0)
 #   TOTAL_SETS=N   if set (and CHUNKS set), the last chunk runs only the
 #                  remaining sets, e.g. TOTAL_SETS=167 with 6 chunks x 28

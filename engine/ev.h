@@ -60,7 +60,13 @@ struct EvParams {
 
     // Use one root horizon for all discards, based on the best
     // post-discard shanten. The cap above can further limit it.
-    bool commonTurnEnabled = false;
+    // Default ON since 2026-12-11 by user decision: the 2x2
+    // measurement (seed 20261214) did not confirm non-inferiority
+    // (D-C -3.22pt, one-sided 95% lower bound -10.13pt vs -5pt
+    // criterion), but the speed gate passed (p99 10.45s) and the
+    // user adopted it for horizon fairness. Opt out with sim_run
+    // --ev-no-common-turn or bot --no-common-turn.
+    bool commonTurnEnabled = true;
 
     // Bounded flat DP memo: 2^cachePow2 entries, ~64 B each
     // (two 128-bit keys + four doubles: ev, win prob and its

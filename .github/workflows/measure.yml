@@ -55,9 +55,9 @@ on:
         type: boolean
         default: true
       common_turn:
-        description: "Enable a shared root EV horizon across all shanten bands"
+        description: "Shared root EV horizon across all shanten bands (shipped default ON, false explicitly opts out)"
         type: boolean
-        default: false
+        default: true
       ev_latency:
         description: "Record root EV latency JSONL"
         type: boolean

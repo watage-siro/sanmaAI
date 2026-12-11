@@ -971,8 +971,9 @@ int main() {
             {root2, 2, 5, false, 6}, // legacy max T exactly 6
         };
         check("common turn cap: default on", EvParams{}.commonTurnCapEnabled);
-        EvParams off;
+        EvParams off; // cap fixtures isolate the cap: common T off
         off.commonTurnCapEnabled = false;
+        off.commonTurnEnabled = false;
         EvParams on = off;
         on.commonTurnCapEnabled = true;
         // SIM's smaller 2-shanten tier also verifies that a triggered
@@ -1059,11 +1060,12 @@ int main() {
         };
         constexpr int turns = 12;
         const int expected[] = {9, 6, 6, 5, 6, 7, 8};
-        // Shipped defaults after the cap6 flip: cap ON, common turn
-        // OFF. The fixtures below name the 2x2 cells explicitly.
-        check("common turn: default off", !EvParams{}.commonTurnEnabled);
+        // Shipped defaults: cap ON, common turn ON (2026-12-11 user
+        // decision). The fixtures below name the 2x2 cells explicitly.
+        check("common turn: default on", EvParams{}.commonTurnEnabled);
         EvParams off; // A: both off
         off.commonTurnCapEnabled = false;
+        off.commonTurnEnabled = false;
         EvParams on = off; // B: common turn only
         on.commonTurnEnabled = true;
         EvParams combined = on;

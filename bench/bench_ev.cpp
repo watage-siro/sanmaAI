@@ -89,6 +89,7 @@ void benchEvCase(const char* name, const Counts& hand14, int turns) {
     const Counts zero{};
     EvParams params;
     params.commonTurnCapEnabled = false; // Preserve historical raw DP cost comparisons.
+    params.commonTurnEnabled = false; // Stored reference predates common T.
     std::cout << name << ": shanten(14)=" << shanten(hand14) << " T=" << turns
               << " ... " << std::flush;
     auto t0 = std::chrono::steady_clock::now();

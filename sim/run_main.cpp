@@ -16,7 +16,7 @@
 //   --ev-latency-log PATH  write JSONL latency for root EV decisions
 //   --ev-common-turn-cap                  enable root cap (default ON)
 //   --ev-no-common-turn-cap               opt out of the root cap
-//   --ev-common-turn / --ev-no-common-turn  toggle shared root horizon (default off)
+//   --ev-common-turn / --ev-no-common-turn  toggle shared root horizon (default on)
 
 #include <algorithm>
 #include <array>

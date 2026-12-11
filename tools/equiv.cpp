@@ -329,6 +329,7 @@ EvContext ctxOf(const Pos& p) {
 EvParams simProfile() {
     EvParams p;
     p.commonTurnCapEnabled = false; // Stored corpus predates the cap.
+    p.commonTurnEnabled = false; // Stored reference predates common T.
     p.tierCapShanten1 = 8;
     p.tierCapShanten2 = 5;
     return p;
@@ -377,6 +378,7 @@ int doBuild(const std::string& out, const std::vector<std::string>& logs) {
     const EvParams sim = simProfile();
     EvParams live;
     live.commonTurnCapEnabled = false; // Stored corpus predates the cap.
+    live.commonTurnEnabled = false; // Stored reference predates common T.
     size_t i = 0;
     for (const auto& p : rep.captured) {
         os << "POS hand=" << csvOf(p.hand) << " vis=" << csvOf(p.vis)
@@ -494,6 +496,7 @@ int doCheck(const std::string& path, int cachePow2) {
     EvParams sim = simProfile();
     EvParams live;
     live.commonTurnCapEnabled = false; // Stored corpus predates the cap.
+    live.commonTurnEnabled = false; // Stored reference predates common T.
     if (cachePow2 > 0) {
         sim.cachePow2 = cachePow2;
         live.cachePow2 = cachePow2;

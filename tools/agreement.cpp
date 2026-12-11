@@ -217,7 +217,7 @@ int main(int argc, char** argv) {
     std::vector<Example> examples;
     long sanityChecked = 0, sanityMatch = 0;
 
-    const EvParams params; // Shipped defaults, including the common-T cap.
+    const EvParams params; // Shipped defaults, including common T and its cap.
 
     for (const auto& path : files) {
         std::ifstream in(path);
