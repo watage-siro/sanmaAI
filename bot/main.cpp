@@ -83,6 +83,42 @@ bool isTile(const json& value) {
     return index >= 0 && !isSanmaPhantom(index);
 }
 
+bool validTileFields(const json& ev, const std::string& type, int seat) {
+    if (ev.contains("pai") && !isTile(ev["pai"])) {
+        // Opponent draws may hide the physical tile.
+        if (!(type == "tsumo" && ev.contains("actor") &&
+              ev["actor"] != seat && ev["pai"] == "?"))
+            return false;
+    }
+    if (ev.contains("dora_marker") && !isTile(ev["dora_marker"])) return false;
+    if (ev.contains("bakaze") && ev["bakaze"] != "E" && ev["bakaze"] != "S" &&
+        ev["bakaze"] != "W" && ev["bakaze"] != "N")
+        return false;
+
+    for (const char* key : {"consumed", "dora_markers", "ura_markers",
+                            "uradora_markers", "hora_tehais"}) {
+        if (!ev.contains(key)) continue;
+        const auto& tiles = ev[key];
+        if (!tiles.is_array() || !std::all_of(tiles.begin(), tiles.end(), isTile))
+            return false;
+    }
+
+    // Validate both aliases, including any hands the bot does not load.
+    for (const char* key : {"tehai", "tehais"}) {
+        if (!ev.contains(key)) continue;
+        const auto& hands = ev[key];
+        if (!hands.is_array()) return false;
+        for (size_t player = 0; player < hands.size(); ++player) {
+            const auto& hand = hands[player];
+            if (!hand.is_array()) return false;
+            const bool allowHidden = seat < 0 || player != static_cast<size_t>(seat);
+            for (const auto& tile : hand)
+                if (!isTile(tile) && !(allowHidden && tile == "?")) return false;
+        }
+    }
+    return true;
+}
+
 const json& aliasedField(const json& ev, const char* primary, const char* alternate) {
     if (ev.contains(primary)) return ev.at(primary);
     if (ev.contains(alternate)) return ev.at(alternate);
@@ -97,6 +133,7 @@ bool validEvent(const json& ev, int seat) {
     const bool hasActor = ev.contains("actor");
     if (hasActor && !isSeat(ev["actor"])) return false;
     if (ev.contains("target") && !isSeat(ev["target"])) return false;
+    if (!validTileFields(ev, type, seat)) return false;
 
     if (type == "start_game") return ev.contains("id") && isSeat(ev["id"]);
     if (type == "start_kyoku") {
@@ -104,20 +141,8 @@ bool validEvent(const json& ev, int seat) {
         if (seat < 0 || !hands.is_array() || hands.size() <= static_cast<size_t>(seat))
             return false;
         const auto& hand = hands[seat];
-        if (!hand.is_array() || hand.size() != 13 ||
-            !std::all_of(hand.begin(), hand.end(), isTile))
-            return false;
-        for (size_t player = 0; player < 3 && player < hands.size(); ++player) {
-            if (player == static_cast<size_t>(seat) || !hands[player].is_array())
-                continue;
-            for (const auto& tile : hands[player])
-                if (tile != "?" && !isTile(tile)) return false;
-        }
+        if (hand.size() != 13) return false;
         if (!ev.contains("oya") || !isSeat(ev["oya"])) return false;
-        if (ev.contains("bakaze") && ev["bakaze"] != "E" && ev["bakaze"] != "S" &&
-            ev["bakaze"] != "W" && ev["bakaze"] != "N")
-            return false;
-        if (ev.contains("dora_marker") && !isTile(ev["dora_marker"])) return false;
         if (ev.contains("scores")) {
             const auto& scores = ev["scores"];
             if (!scores.is_array() || !std::all_of(scores.begin(), scores.end(),
@@ -129,17 +154,14 @@ bool validEvent(const json& ev, int seat) {
         }
         return true;
     }
-    if (type == "dora") return isTile(aliasedField(ev, "pai", "dora_marker"));
+    if (type == "dora") return ev.contains("pai") || ev.contains("dora_marker");
     if (type == "hora") return hasActor && ev.contains("target");
     if (type == "tsumo" || type == "dahai" || type == "kakan") {
-        return hasActor && ev.contains("pai") &&
-            (isTile(ev["pai"]) || (type == "tsumo" && ev["actor"] != seat && ev["pai"] == "?"));
+        return hasActor && ev.contains("pai");
     }
     if (type == "pon" || type == "chi" || type == "daiminkan" || type == "ankan") {
         const size_t count = type == "ankan" ? 4 : type == "daiminkan" ? 3 : 2;
-        return hasActor && ev.contains("consumed") && ev["consumed"].is_array() &&
-            ev["consumed"].size() == count &&
-            std::all_of(ev["consumed"].begin(), ev["consumed"].end(), isTile);
+        return hasActor && ev.contains("consumed") && ev["consumed"].size() == count;
     }
     if (type == "reach" || type == "reach_accepted" || type == "nukidora")
         return hasActor;

@@ -157,6 +157,24 @@ int main() {
 
         checkRejected("bot-batch: unknown event rejects preceding self discard",
                       {{"type", "not_an_event"}});
+        checkRejected("bot-batch: rejects pon pai 2m",
+                      {{"type", "pon"}, {"actor", 1}, {"target", 0},
+                       {"pai", "2m"}, {"consumed", {"2p", "2p"}}});
+        checkRejected("bot-batch: rejects kakan consumed 1pr",
+                      {{"type", "kakan"}, {"actor", 1}, {"pai", "1p"},
+                       {"consumed", {"1p", "1p", "1pr"}}});
+        checkRejected("bot-batch: rejects hora pai 5mr",
+                      {{"type", "hora"}, {"actor", 1}, {"target", 0}, {"pai", "5mr"}});
+        checkRejected("bot-batch: rejects numeric hora pai",
+                      {{"type", "hora"}, {"actor", 1}, {"target", 0}, {"pai", 5}});
+        checkRejected("bot-batch: rejects scalar kakan consumed",
+                      {{"type", "kakan"}, {"actor", 1}, {"pai", "1p"}, {"consumed", "1p"}});
+        checkRejected("bot-batch: rejects malformed secondary dora alias",
+                      {{"type", "dora"}, {"pai", "1p"}, {"dora_marker", nullptr}});
+        json badAlias = start;
+        badAlias["tehais"] = badAlias["tehai"];
+        badAlias["tehais"][1] = "1p";
+        checkRejected("bot-batch: rejects malformed hand in secondary alias", badAlias);
         for (const std::string tile : {"2m", "1pr", "5mr"}) {
             json badStart = start;
             badStart["tehai"][0][0] = tile;
