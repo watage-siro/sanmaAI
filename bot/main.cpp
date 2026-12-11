@@ -4,8 +4,10 @@
 // Output: one JSON action object per input line. When no real action is
 //         required the bot answers {"type":"none"}.
 //
+// Legality checks use the shared API in engine/legal.h.
+//
 // v1 strategy (menzen only, Majsoul sanma), default:
-//   * tsumo agari when scoreHand confirms the win
+//   * tsumo agari when the legal API confirms the win
 //   * nukidora (kita) when holding North on our draw (not riichi),
 //     unless the North is structural for the hand's live route
 //     (nukiGuardOk: never strand kokushi's 13th type, never raise
@@ -42,7 +44,7 @@
 #include "defense.h"
 #include "defense_select.h"
 #include "ev.h"
-#include "score.h"
+#include "legal.h"
 #include "shanten.h"
 
 #include <nlohmann/json.hpp>
@@ -136,10 +138,10 @@ struct Bot {
     int wallLeft = 55;                 // estimated drawable tiles left
     bool pendingRinshan = false;       // next tsumo is a dead-wall draw
     bool lastDrawRinshan = false;      // our latest draw was a rinshan draw
-    bool lastDrawHaitei = false;       // our latest draw emptied the wall
     bool tempFuriten = false;          // passed a winning tile, until next draw
     bool riichiFuriten = false;        // passed a winning tile while riichi
     bool oppRiichi[3] = {};            // opponents' riichi (pressure)
+    int kansBy[3] = {};
     int oppMelds[3] = {};              // opponents' open meld counts
     int ownDahaiCount = 0;
     int ownDrawCount = 0;
@@ -200,16 +202,33 @@ struct Bot {
         return c;
     }
 
-    ScoreContext makeScoreCtx(bool tsumo) const {
-        ScoreContext c;
-        c.seatWind = jikaze;
-        c.roundWind = bakaze;
-        c.tsumo = tsumo;
-        c.riichi = (riichi || riichiDeclared) ? (daburi ? 2 : 1) : 0;
-        c.doraIndicators = doraIndicators;
-        c.nukidora = kita;
-        c.redFives = redFivesInHand();
-        return c;
+    LegalState legalState(bool hasDrawn) const {
+        LegalState state;
+        state.hand = counts();
+        // The bot plays menzen only, so melds stay empty.
+        state.kansBy = {kansBy[0], kansBy[1], kansBy[2]};
+        state.seatWind = jikaze;
+        state.roundWind = bakaze;
+        state.riichi = riichi || riichiDeclared;
+        state.dblRiichi = daburi && state.riichi;
+        state.score = myScore();
+        state.drawable = wallLeft;
+        state.ownDiscardCounts = ownDiscards;
+        state.tempFuriten = tempFuriten;
+        state.riichiFuriten = riichiFuriten;
+        state.doraIndicators = doraIndicators;
+        state.nukidora = kita;
+        state.redFives = redFivesInHand();
+        state.hasDrawn = hasDrawn;
+        state.drawnType = hasDrawn ? tileIndex(drawn) : -1;
+        state.drawnRed = hasDrawn && isRedFive(drawn);
+        state.drawnFromRinshan = lastDrawRinshan;
+        state.liveDraws = ownDrawCount;
+        // Kyushu and tenhou/chiihou only test whether callsMade is zero.
+        state.callsMade = firstTurnClean ? 0 : 1;
+        state.ponCalledType = -1;
+        state.isDealer = (id == oya);
+        return state;
     }
 
     void removeFromHand(const std::string& tile) {
@@ -269,6 +288,7 @@ struct Bot {
         return bestDiscardRanked(c, jikaze, bakaze, doraTypes, protectedTypes);
     }
 
+    // Both helpers below are for the frozen v0 heuristic only (plan §4-9).
     // Tile types that complete this (3n+1) hand by shape, regardless
     // of yaku. Furiten is defined over these.
     std::vector<int> winningTiles(const Counts& c) const {
@@ -292,30 +312,12 @@ struct Bot {
 
     // Returns true (and fills `out`) when the drawn tile wins by tsumo.
     bool checkTsumoHora(json& out) {
-        Counts c = counts();
-        if ((int)hand.size() % 3 != 2 || shanten(c) != -1) return false;
-        int di = tileIndex(drawn);
-        if (di < 0) return false;
-        Counts closed = c;
-        closed[di]--;
-        ScoreContext ctx = makeScoreCtx(true);
-        if (ownDrawCount == 1 && firstTurnClean) {
-            ctx.tenhou = (id == oya);
-            ctx.chiihou = (id != oya);
-        }
-        ScoreResult r = scoreHand(closed, {}, di, ctx);
-        if (!r.win) {
-            // Situational-only tsumo (rinshan / haitei as the sole
-            // yaku): scoreHand cannot express situational yaku, so
-            // mirror the sim evalWin's fallback to the yaku-free
-            // decomposition fu. For this menzen-only bot the branch
-            // is defensive -- menzen tsumo already scores every
-            // closed tsumo win above -- but it keeps the bot's win
-            // test the same shape as the sim's if the bot ever
-            // holds melds.
-            if (!lastDrawRinshan && !lastDrawHaitei) return false;
-            if (fuForCompleteHand(closed, {}, di, ctx) <= 0) return false;
-        }
+        if ((int)hand.size() % 3 != 2 || tileIndex(drawn) < 0) return false;
+        // On this draw, rinshan || drawable == 0 matches the old
+        // lastDrawRinshan || lastDrawHaitei (haitei = !rinshan && wallLeft == 0).
+        // liveDraws == 1 && callsMade == 0 preserves tenhou/chiihou.
+        if (!isLegal(legalState(true), {DecisionWindow::Draw},
+                     {LegalActionKind::Tsumo})) return false;
         out = {{"type", "hora"}, {"actor", id}, {"target", id}, {"pai", drawn}};
         return true;
     }
@@ -340,7 +342,9 @@ struct Bot {
         // before the nukidora decision below: nukidora is a call
         // and would void the abort. The --heuristic mode is the
         // frozen v0 baseline and does not declare.
-        if (ownDrawCount == 1 && firstTurnClean && kyushuKyuhaiPolicy(c)) {
+        // Policy still requires exactly nine types within the API's >= 9.
+        if (isLegal(legalState(true), {DecisionWindow::Draw}, {LegalActionKind::Kyushu}) &&
+            kyushuKyuhaiPolicy(c)) {
             return {{"type", "ryukyoku"}};
         }
         if (riichiDeclared || riichi) {
@@ -352,7 +356,9 @@ struct Bot {
         // (wallLeft == 0 after this draw) there is none, and the
         // sim engine rejects the action outright (bug 12 / Codex
         // trial finding: the bot nukied on the haitei draw).
-        if (wallLeft > 0 && c[kNorth] > 0 && nukiGuardOk(c)) {
+        // Riichi already returned above, so the API uses the same wall and North gates.
+        if (isLegal(legalState(true), {DecisionWindow::Draw}, {LegalActionKind::Nuki}) &&
+            nukiGuardOk(c)) {
             if (defense) ++defCounters.nukiDecisions; // counted only (phase 5)
             return {{"type", "nukidora"}, {"actor", id}, {"pai", "N"}};
         }
@@ -484,11 +490,15 @@ struct Bot {
             // (and a shadow mode change traced) for a declaration
             // the emission-side gate would then refuse.
             if (!sel.fallback && myScore() >= 1000 && wallLeft >= 3) {
+                // Chiitoi is always included at tenpai or better, so
+                // shantenGated(after) == 0 iff shanten(after) == 0.
+                const LegalState state = legalState(true);
                 std::vector<RiichiCandidateEval> rc;
                 for (size_t i = 0; i < evals.size(); ++i) {
+                    if (!isLegal(state, {DecisionWindow::Draw},
+                                 {LegalActionKind::Riichi, evals[i].tile})) continue;
                     Counts after = c;
                     after[evals[i].tile]--;
-                    if (shantenGated(after) != 0) continue;
                     RiichiCandidateEval rce;
                     rce.tile = evals[i].tile;
                     rce.actionId = static_cast<int>(i);
@@ -575,12 +585,17 @@ struct Bot {
         int legacyTile = front.tile;
         bool legacyReach = false;
         if (myScore() >= 1000) {
+            // Same chiitoi exception as in the defense scan: gated tenpai
+            // equals API tenpai. The API rejects candidates below the wall
+            // threshold, where the emission gate already prevented reach.
+            const LegalState state = legalState(true);
             int bestReachTile = -1;
             double bestReachEv = 0.0;
             for (const auto& e : evals) {
+                if (!isLegal(state, {DecisionWindow::Draw},
+                             {LegalActionKind::Riichi, e.tile})) continue;
                 Counts after = c;
                 after[e.tile]--;
-                if (shantenGated(after) != 0) continue;
                 Counts visAfter = visible;
                 visAfter[e.tile]++;
                 // The candidate discard joins our river for this
@@ -665,7 +680,9 @@ struct Bot {
         if (riichiDeclared || riichi) {
             return {{"type", "dahai"}, {"actor", id}, {"pai", drawn}, {"tsumogiri", true}};
         }
-        if (wallLeft > 0 && c[kNorth] > 0 && nukiGuardOk(c)) {
+        // Riichi already returned above, so the API uses the same wall and North gates.
+        if (isLegal(legalState(true), {DecisionWindow::Draw}, {LegalActionKind::Nuki}) &&
+            nukiGuardOk(c)) {
             return {{"type", "nukidora"}, {"actor", id}, {"pai", "N"}};
         }
         if (!riichi && !riichiDeclared) {
@@ -678,6 +695,7 @@ struct Bot {
             }
             // Same wall guard as the EV path: no reach declaration
             // with fewer than 3 drawable tiles left (stage 4).
+            // Frozen v0 riichi policy has no score gate (plan §4-8).
             if (bestType >= 0 && bestUkeire >= 2 && wallLeft >= 3) {
                 reachDiscard = pickTileString(bestType);
                 reachDiscardTsumogiri = (reachDiscard == drawn);
@@ -702,45 +720,20 @@ struct Bot {
 
     // ---- responses to others' discards ----
 
-    // Situational context of a ron window, mirroring the sim
-    // engine's Sit for response wins (engine/score.cpp cannot
-    // express situational yaku; the sim's evalWin adds them).
-    enum class RonSit { None, Chankan, Houtei };
-
-    // Evaluate a ron on tile type `idx` in a response window. Sets
-    // `wasRonnable` when the hand legally wins on the tile ignoring
-    // furiten: a scoreHand yaku, kokushi-only in the ankan window,
-    // or a situational-only completion (yaku-free fu) when the
-    // window carries a situational yaku. Returns true when the ron
-    // may actually be taken: ronnable and not furiten -- all three
-    // furiten kinds apply in every window, exactly as the sim's
-    // legalRon / collectChankan check them.
-    bool evalRon(int idx, RonSit sit, bool kokushiOnly, bool& wasRonnable) {
+    // wasRonnable ignores furiten for the pass-furiten bookkeeping.
+    bool evalRon(int idx, DecisionWindow window, KanKind kan, bool& wasRonnable) {
         wasRonnable = false;
         if ((int)hand.size() % 3 != 1) return false;
-        Counts c = counts();
-        std::vector<int> waits = winningTiles(c);
-        if (std::find(waits.begin(), waits.end(), idx) == waits.end())
-            return false;
-        ScoreContext ctx = makeScoreCtx(false);
-        ScoreResult r = scoreHand(c, {}, idx, ctx);
-        if (kokushiOnly) {
-            // Ankan window: only a kokushi yakuman may ron an
-            // ankan (rules-notes; the sim's collectChankan checks
-            // for the same kokushi yaku name).
-            if (r.win && r.yakuman > 0)
-                for (const auto& y : r.yaku)
-                    if (y.name.rfind("kokushi", 0) == 0) wasRonnable = true;
-        } else if (r.win && !r.yaku.empty()) {
-            wasRonnable = true;
-        } else if (sit != RonSit::None) {
-            // Situational yaku as the sole yaku (chankan on a
-            // kakan tile, houtei on the final discard): scoreHand
-            // rejects it; fall back to the yaku-free fu, as the
-            // sim's evalWin does.
-            wasRonnable = fuForCompleteHand(c, {}, idx, ctx) > 0;
-        }
-        return wasRonnable && !isFuriten(waits);
+        // Red fives only add dora, so tileRed=false preserves legality
+        // with the bot's previous input of red fives in hand only.
+        WindowContext w{window, idx, false};
+        w.kan = kan;
+        const LegalState state = legalState(false);
+        LegalState withoutFuriten = state;
+        withoutFuriten.tempFuriten = withoutFuriten.riichiFuriten = false;
+        withoutFuriten.ownDiscardCounts.fill(0);
+        wasRonnable = isLegal(withoutFuriten, w, {LegalActionKind::Ron});
+        return wasRonnable && isLegal(state, w, {LegalActionKind::Ron});
     }
 
     json actOnOthersDahaiEv(const json& ev) {
@@ -750,10 +743,8 @@ struct Bot {
         // A discard made from the last drawable tile is the haitei
         // discard: a ron on it carries houtei (the sim's
         // handleResponses picks the same Sit from drawable() == 0).
-        const RonSit sit =
-            (wallLeft == 0) ? RonSit::Houtei : RonSit::None;
         bool wasRonnable = false;
-        if (evalRon(idx, sit, false, wasRonnable)) {
+        if (evalRon(idx, DecisionWindow::DiscardResponse, KanKind::Kakan, wasRonnable)) {
             return {{"type", "hora"},
                     {"actor", id},
                     {"target", ev.value("actor", -1)},
@@ -792,8 +783,8 @@ struct Bot {
         int idx = tileIndex(pai);
         if (idx < 0) return {{"type", "none"}};
         bool wasRonnable = false;
-        if (evalRon(idx, kakan ? RonSit::Chankan : RonSit::None,
-                    /*kokushiOnly=*/!kakan, wasRonnable)) {
+        if (evalRon(idx, DecisionWindow::KanResponse,
+                    kakan ? KanKind::Kakan : KanKind::Ankan, wasRonnable)) {
             return {{"type", "hora"},
                     {"actor", id},
                     {"target", ev.value("actor", -1)},
@@ -811,7 +802,7 @@ struct Bot {
     json actOnNukiRon(const json& ev) {
         if (!useEv) return {{"type", "none"}};
         bool wasRonnable = false;
-        if (evalRon(kNorth, RonSit::None, false, wasRonnable)) {
+        if (evalRon(kNorth, DecisionWindow::NukiResponse, KanKind::Kakan, wasRonnable)) {
             return {{"type", "hora"},
                     {"actor", id},
                     {"target", ev.value("actor", -1)},
@@ -896,9 +887,10 @@ struct Bot {
             ownDiscards.fill(0);
             wallLeft = 55;
             pendingRinshan = false;
-            lastDrawRinshan = lastDrawHaitei = false;
+            lastDrawRinshan = false;
             tempFuriten = riichiFuriten = false;
             for (int p = 0; p < 3; ++p) oppRiichi[p] = false, oppMelds[p] = 0;
+            for (int& kans : kansBy) kans = 0;
             ownDahaiCount = ownDrawCount = 0;
             firstTurnClean = true;
             daburi = false;
@@ -928,7 +920,6 @@ struct Bot {
                 hand.push_back(drawn);
                 ownDrawCount++;
                 lastDrawRinshan = wasRinshan;
-                lastDrawHaitei = !wasRinshan && wallLeft == 0;
                 tempFuriten = false; // temporary furiten ends at our draw
             }
         } else if (type == "dahai") {
@@ -962,6 +953,7 @@ struct Bot {
             if (actor >= 0 && actor < 3 && actor != id) oppMelds[actor]++;
             firstTurnClean = false;
         } else if (type == "daiminkan") {
+            if (actor >= 0 && actor < 3) ++kansBy[actor];
             // Same as pon: the called tile is already in `visible`
             // from its dahai event; only consumed tiles are new.
             if (ev.contains("consumed"))
@@ -970,11 +962,13 @@ struct Bot {
             pendingRinshan = true;
             firstTurnClean = false;
         } else if (type == "ankan") {
+            if (actor >= 0 && actor < 3) ++kansBy[actor];
             if (ev.contains("consumed"))
                 for (const auto& t : ev["consumed"]) addVisible(t.get<std::string>());
             pendingRinshan = true;
             firstTurnClean = false;
         } else if (type == "kakan") {
+            if (actor >= 0 && actor < 3) ++kansBy[actor];
             addVisible(ev.value("pai", ""));
             pendingRinshan = true;
             firstTurnClean = false;

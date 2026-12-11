@@ -23,13 +23,13 @@ build/test_defense: engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/def
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -Iengine engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/defense.cpp engine/defense_select.cpp tests/test_defense.cpp -o $@
 
-build/test_bot_tracker: engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/defense.cpp engine/defense_select.cpp engine/shanten.h engine/score.h engine/ev.h engine/defense.h engine/defense_select.h bot/main.cpp tests/test_bot_tracker.cpp third_party/nlohmann/json.hpp
+build/test_bot_tracker: engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/defense.cpp engine/defense_select.cpp engine/legal.cpp engine/shanten.h engine/score.h engine/ev.h engine/defense.h engine/defense_select.h engine/legal.h bot/main.cpp tests/test_bot_tracker.cpp third_party/nlohmann/json.hpp
 	mkdir -p build
-	$(CXX) $(CXXFLAGS) -Iengine -Ithird_party engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/defense.cpp engine/defense_select.cpp tests/test_bot_tracker.cpp -o $@
+	$(CXX) $(CXXFLAGS) -Iengine -Ithird_party engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/defense.cpp engine/defense_select.cpp engine/legal.cpp tests/test_bot_tracker.cpp -o $@
 
-build/sanma_bot: engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/defense.cpp engine/defense_select.cpp engine/shanten.h engine/score.h engine/ev.h engine/defense.h engine/defense_select.h bot/main.cpp third_party/nlohmann/json.hpp
+build/sanma_bot: engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/defense.cpp engine/defense_select.cpp engine/legal.cpp engine/shanten.h engine/score.h engine/ev.h engine/defense.h engine/defense_select.h engine/legal.h bot/main.cpp third_party/nlohmann/json.hpp
 	mkdir -p build
-	$(CXX) $(CXXFLAGS) -Iengine -Ithird_party engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/defense.cpp engine/defense_select.cpp bot/main.cpp -o $@
+	$(CXX) $(CXXFLAGS) -Iengine -Ithird_party engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/defense.cpp engine/defense_select.cpp engine/legal.cpp bot/main.cpp -o $@
 
 build/bench_bestdiscard: engine/shanten.cpp engine/shanten.h bench/bench_bestdiscard.cpp
 	mkdir -p build
