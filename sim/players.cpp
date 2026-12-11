@@ -215,10 +215,12 @@ Action HeuristicPlayer::onDraw(const View& v) {
     }
     if (v.riichi[v.self]) return tsumogiriAction(v);
     const Counts c = countsOf(v.hand);
-    // Nuki needs a replacement draw: illegal when the wall is empty.
+    // The postPonDiscard and riichi returns above guarantee a draw
+    // and no riichi here.
     // The policy guard (nukiGuardOk) additionally refuses to nuki
     // a North the hand's live route needs.
-    if (c[kNorth] > 0 && v.drawable > 0 && nukiGuardOk(c)) {
+    if (isLegal(legalStateFor(v), {DecisionWindow::Draw},
+                {LegalActionKind::Nuki}) && nukiGuardOk(c)) {
         Action a;
         a.type = ActType::Nuki;
         return a;
@@ -415,14 +417,13 @@ Action EvPlayer::onDraw(const View& v) {
         return a;
     }
     const Counts c0 = countsOf(v.hand);
-    // Kyushu kyuhai (batch C1): on the first draw, with no calls
-    // made by anyone, declare the abort when the hand fails the
-    // kokushi root screen badly (ev.h: kyushuKyuhaiPolicy -- 9
-    // yaochu kinds and no competing route within 5 shanten). The
-    // engine re-checks legality; this is the policy decision only.
+    // The legal API allows kyushu kyuhai with at least 9 yaochu kinds
+    // on the first draw before any calls. The policy requires exactly
+    // 9 kinds and no competing route within 5 shanten.
     // Declared before the nuki decision: nukidora is a call and
     // would void the abort.
-    if (v.liveDraws == 1 && v.callsMade == 0 && kyushuKyuhaiPolicy(c0)) {
+    if (isLegal(legalStateFor(v), {DecisionWindow::Draw},
+                {LegalActionKind::Kyushu}) && kyushuKyuhaiPolicy(c0)) {
         Action a;
         a.type = ActType::Kyushu;
         return a;
@@ -435,12 +436,14 @@ Action EvPlayer::onDraw(const View& v) {
         return tsumogiriAction(v);
     }
     const Counts c = c0;
-    // Nuki needs a replacement draw: illegal when the wall is empty.
+    // The postPonDiscard and riichi returns above guarantee a draw
+    // and no riichi here.
     // The policy guard (nukiGuardOk) additionally refuses to nuki
     // a North the hand's live route needs (e.g. kokushi's 13th
     // type) -- the developer review found the unconditional policy
     // nuking every North out of a kokushi hand.
-    if (c[kNorth] > 0 && v.drawable > 0 && nukiGuardOk(c)) {
+    if (isLegal(legalStateFor(v), {DecisionWindow::Draw},
+                {LegalActionKind::Nuki}) && nukiGuardOk(c)) {
         if (defOn) ++defCounters_.nukiDecisions; // counted only (phase 5)
         Action a;
         a.type = ActType::Nuki;
@@ -919,7 +922,10 @@ Action RandomPlayer::onDraw(const View& v) {
             a.tileType = pick(kakans);
             return a;
         }
-        if (c[kNorth] > 0 && chance(0.5)) {
+        // The early returns guarantee a draw and no riichi, and this
+        // block requires drawable > 0. Only holding North consumes RNG.
+        if (isLegal(legalStateFor(v), {DecisionWindow::Draw},
+                    {LegalActionKind::Nuki}) && chance(0.5)) {
             Action a;
             a.type = ActType::Nuki;
             return a;
