@@ -554,7 +554,9 @@ Action EvPlayer::onDraw(const View& v) {
             << (params.commonTurnCapEnabled ? "true" : "false")
             << ",\"commonTurnEnabled\":"
             << (params.commonTurnEnabled ? "true" : "false")
-            << ",\"commonTurnCapTriggered\":" << (commonTurns >= 0 ? "true" : "false")
+            << ",\"commonTurnCapTriggered\":"
+            << (commonRootTurnCapTriggered(minDiscardShanten, turns, params,
+                                           commonTurns) ? "true" : "false")
             << ",\"commonTurns\":" << commonTurns
             << ",\"zeroEvCandidates\":"
             << std::count_if(evals.begin(), evals.end(),

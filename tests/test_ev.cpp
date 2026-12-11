@@ -1070,6 +1070,8 @@ int main() {
         combined.commonTurnCapEnabled = true;
         EvParams capOnly = off;
         capOnly.commonTurnCapEnabled = true;
+        const EvParams modes[] = {off, on, capOnly, combined};
+        const char modeNames[] = "ABCD";
         for (int band = 0; band <= 6; ++band) {
             const Counts& root = roots[band];
             int minSh = kTileTypes;
@@ -1094,6 +1096,92 @@ int main() {
               commonRootTurns(roots[2], turns, capOnly) == 6 &&
               commonRootTurns(roots[3], turns, capOnly) == -1 &&
               commonRootTurns(roots[1], turns, capOnly) == -1);
+
+        const struct {
+            int minSh;
+            int requested;
+            bool triggered[4];
+        } capCases[] = {
+            {0, turns, {false, false, false, false}},
+            {1, turns, {false, false, false, false}},
+            {2, turns, {false, false, true,  false}},
+            {3, turns, {false, false, false, false}},
+            {5, turns, {false, false, true,  true}},
+            {5, 6,     {false, false, false, false}},
+        };
+        for (const auto& row : capCases) {
+            for (int mode = 0; mode < 4; ++mode) {
+                const auto& params = modes[mode];
+                const int shared = commonRootTurns(roots[row.minSh],
+                                                   row.requested, params);
+                check("common turn cap trigger: mode " +
+                      std::string(1, modeNames[mode]) + " minSh=" +
+                      std::to_string(row.minSh) + " turns=" +
+                      std::to_string(row.requested),
+                      commonRootTurnCapTriggered(row.minSh, row.requested,
+                                                 params, shared)
+                          == row.triggered[mode]);
+            }
+        }
+
+        // Six is the highest reachable minimum discard shanten in sanma.
+        for (int mode : {1, 3}) {
+            const auto& params = modes[mode];
+            for (int requested : {1, 3}) {
+                std::array<int, kTileTypes> eff{};
+                const int shared = commonRootTurns(roots[6], requested, params);
+                const auto evals = evaluateDiscardsEv(
+                    roots[6], zero, ctx(false), params, requested, nullptr, &eff);
+                bool bounded = shared == requested;
+                for (int d = 0; d < kTileTypes; ++d)
+                    bounded &= eff[d] == (roots[6][d] > 0 ? requested : -1);
+                check("common turn: minSh=6 short horizon, mode " +
+                      std::string(1, modeNames[mode]) + " turns=" +
+                      std::to_string(requested), bounded && !evals.empty());
+            }
+        }
+
+        // The legacy riichi scan uses commonRootTurns (sim and bot).
+        // The defense scan takes the horizon from effTurns[tile].
+        const Counts& tenpaiRoot = roots[0];
+        Counts tenpaiVisible = zero;
+        for (int d = 0; d < kTileTypes; ++d)
+            if (tenpaiRoot[d] == 0 && !isSanmaPhantom(d)) tenpaiVisible[d] = 4;
+        for (int mode : {1, 3}) {
+            const auto& params = modes[mode];
+            const int reachTurns = commonRootTurns(tenpaiRoot, turns, params);
+            std::array<int, kTileTypes> eff{};
+            int common = -1;
+            bool rootInvalid = false;
+            const auto dama = evaluateDiscardsEv(
+                tenpaiRoot, tenpaiVisible, ctx(false), params, turns,
+                nullptr, &eff, &rootInvalid, &common);
+            bool aligned = !rootInvalid && common == reachTurns && reachTurns == 9;
+            int riichiCandidates = 0;
+            for (int d = 0; d < kTileTypes; ++d) {
+                aligned &= eff[d] == (tenpaiRoot[d] > 0 ? reachTurns : -1);
+                if (tenpaiRoot[d] == 0) continue;
+                aligned &= findEv(dama, d) != nullptr;
+                Counts after = tenpaiRoot;
+                --after[d];
+                if (shantenFastGated(after) != 0) continue;
+                ++riichiCandidates;
+                Counts visAfter = tenpaiVisible;
+                ++visAfter[d];
+                EvContext rctx = ctx(false);
+                rctx.riichi = true;
+                ++rctx.ownDiscards[d];
+                const auto legacyReach = evaluateHand(after, visAfter, rctx,
+                                                      params, reachTurns);
+                const auto defenseReach = evaluateHand(after, visAfter, rctx,
+                                                       params, eff[d]);
+                aligned &= legacyReach.ev == defenseReach.ev &&
+                           legacyReach.winProb == defenseReach.winProb;
+            }
+            check("common turn: dama and both riichi paths share T, mode " +
+                  std::string(1, modeNames[mode]), aligned && riichiCandidates > 0);
+        }
+
         EvParams noTiers = combined;
         noTiers.tierCapsEnabled = false;
         check("common turn: tiers off, clamp and cap",

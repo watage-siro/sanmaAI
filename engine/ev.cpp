@@ -1448,9 +1448,10 @@ static int discardShanten(const Counts& hand, int (&sh13)[kTileTypes]) {
     return minSh;
 }
 
+static constexpr int kCommonTurnCap = 6;
+
 static int commonRootTurns(const Counts& hand, const int (&sh13)[kTileTypes],
                            int minSh, int turns, const EvParams& params) {
-    constexpr int kCommonTurnCap = 6;
     if (minSh == kTileTypes) return -1;
     if (params.commonTurnEnabled) {
         int sharedTurns = turns;
@@ -1480,6 +1481,15 @@ int commonRootTurns(const Counts& hand, int turns, const EvParams& params) {
     int sh13[kTileTypes];
     const int minSh = discardShanten(hand, sh13);
     return commonRootTurns(hand, sh13, minSh, std::min(turns, 31), params);
+}
+
+bool commonRootTurnCapTriggered(int minSh, int turns, const EvParams& params,
+                                int commonTurns) {
+    if (!params.commonTurnCapEnabled || minSh < 2 ||
+        commonTurns != kCommonTurnCap) return false;
+    // In cap-only mode a shared horizon already implies a tier above the cap.
+    return !params.commonTurnEnabled ||
+           tierTurns(minSh, std::min(turns, 31), params) > kCommonTurnCap;
 }
 
 std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,

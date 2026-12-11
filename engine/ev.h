@@ -233,7 +233,35 @@ EvResult evaluateHand(const Counts& hand, const Counts& visible,
 // minSh >= 2. With only commonTurnCapEnabled, return 6 when minSh >= 2
 // and any candidate's tier horizon exceeds 6. Return -1 when no shared
 // horizon applies or there are no discards.
+// For minSh >= 7, with tiers on the common horizon is
+// tierTurns(minSh) = min(turns, minSh + tierHighSlack) (default slack 2),
+// using the clamped turns. With both flags on it is further capped at 6.
+// Any effective horizon is at most the requested turns.
+//
+// A legal 14-tile sanma root cannot have minSh >= 7. Since
+// shantenFastGated takes the minimum of standard and kokushi (and
+// sometimes chiitoi), such a root could contain neither a meld nor two
+// disjoint pairs/incomplete sequences: a discard can preserve either
+// pattern and give standard shanten <= 6. It could contain at most six
+// distinct terminals/honors, or five with a pair, since kokushi shanten
+// is 13 minus distinct terminals/honors minus the pair bonus. These
+// counts can be preserved by discarding a simple tile (an all-terminal/
+// honor root of 14 tiles already has two pairs or a triplet in sanma).
+// At most one pair is possible, so at least eight tiles must be simples.
+// Each suit can have at most three mutually disconnected simples in
+// ranks 2 through 8 (ranks must differ by at least three). Four simples
+// in each suit therefore give two disjoint pairs/incomplete sequences.
+// Five simples in one suit also suffice: if all connections intersect,
+// they form a star (four disconnected leaves/other tiles) or a triangle
+// with two isolated tiles. A triangle of equal ranks is a triplet.
+// Otherwise its span is at least one, and the two isolated tiles add
+// gaps of at least three each, exceeding the total available span of six.
 int commonRootTurns(const Counts& hand, int turns, const EvParams& params);
+
+// Latency metadata. minSh and commonTurns are the minimum discard
+// shanten and the shared horizon reported by evaluateDiscardsEv.
+bool commonRootTurnCapTriggered(int minSh, int turns, const EvParams& params,
+                                int commonTurns);
 
 // Value of every legal discard of a 3n+2 hand (the `turns` draws are
 // still ahead after the discard; each resulting hand is subject to

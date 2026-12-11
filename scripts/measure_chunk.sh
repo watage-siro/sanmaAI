@@ -26,6 +26,7 @@
 #   measure-<base_seed>-chunk<idx>.trace.jsonl  defense decision trace
 #                                         (only when DEFENSE is on)
 #   measure-<base_seed>-chunk<idx>.latency.jsonl  root EV latency (only when EV_LATENCY=1)
+# The log header records the five flag variables below (unset if absent).
 #
 # Optional env:
 #   VALIDATE=1|0   pass --validate to sim_run (default 1)
@@ -34,7 +35,8 @@
 #                  command line, so OFF measurements are unchanged)
 #   COMMON_TURN_CAP=1/true enables the cap, 0/false explicitly disables it.
 #   Unset COMMON_TURN_CAP follows the shipped default (ON).
-#   COMMON_TURN=1      pass --ev-common-turn to sim_run (default 0)
+#   COMMON_TURN=1/true enables common T, 0/false explicitly disables it.
+#   Unset COMMON_TURN follows the shipped default (OFF).
 #   EV_LATENCY=1  pass --ev-latency-log with the chunk's output path (default 0)
 #   TOTAL_SETS=N   if set (and CHUNKS set), the last chunk runs only the
 #                  remaining sets, e.g. TOTAL_SETS=167 with 6 chunks x 28
@@ -76,6 +78,9 @@ JSONL="$OUT_DIR/${NAME}.jsonl"
 
 {
   echo "=== chunk $IDX: sets $START..$((START + GAMES - 1)) seed=$CHUNK_SEED games=$GAMES ==="
+  printf 'VALIDATE=%s DEFENSE=%s COMMON_TURN_CAP=%s COMMON_TURN=%s EV_LATENCY=%s\n' \
+    "${VALIDATE-unset}" "${DEFENSE-unset}" "${COMMON_TURN_CAP-unset}" \
+    "${COMMON_TURN-unset}" "${EV_LATENCY-unset}"
 } > "$LOG"
 
 ARGS="--games $GAMES --ev-seat-profile $PROFILE --seed $CHUNK_SEED --crn --log $JSONL"
@@ -90,9 +95,10 @@ case "${COMMON_TURN_CAP:-}" in
   1|true) ARGS="$ARGS --ev-common-turn-cap" ;;
   0|false) ARGS="$ARGS --ev-no-common-turn-cap" ;;
 esac
-if [ "${COMMON_TURN:-0}" = "1" ]; then
-  ARGS="$ARGS --ev-common-turn"
-fi
+case "${COMMON_TURN:-}" in
+  1|true) ARGS="$ARGS --ev-common-turn" ;;
+  0|false) ARGS="$ARGS --ev-no-common-turn" ;;
+esac
 LATENCY_ARGS=()
 if [ "${EV_LATENCY:-0}" = "1" ]; then
   LATENCY_ARGS=(--ev-latency-log "$OUT_DIR/${NAME}.latency.jsonl")
