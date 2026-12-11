@@ -425,7 +425,7 @@ def scenario_kyushu_kyuhai():
           r.get("type") == "dahai", str(r))
 
 
-def scenario_pass_furiten_yakuless():
+def scenario_pass_furiten_yakuless(with_dora=False):
     # Bug 4 (GPT P1-6): pass furiten must arise only from passing a
     # tile the bot could actually have ronned. Shanpon tenpai:
     # 345p 678p 234s + FF pair + 99m pair. Ron on F is yakuhai
@@ -443,7 +443,15 @@ def scenario_pass_furiten_yakuless():
         ev({"type": "dahai", "actor": 2, "pai": "F",
             "tsumogiri": False}),
     ]
+    if with_dora:
+        lines[-1] = json.dumps(json.loads(lines[-1]) +
+                              [{"type": "dora", "pai": "1s"}])
     replies = run_bot(lines)
+    if with_dora:
+        check("10 batched dahai and dora: F ron fires",
+              replies[-1] == {"type": "hora", "actor": 0, "target": 2, "pai": "F"},
+              str(replies[-1]))
+        return
     check("10 yakuless 9m pass is a plain none",
           replies[2].get("type") == "none", str(replies[2]))
     check("10 no furiten from yakuless pass: F ron fires",
@@ -736,6 +744,42 @@ FURITEN_STREAM = [ln for ln in """
 [{"type": "dahai", "actor": 1, "pai": "1s", "tsumogiri": false}]
 """.splitlines() if ln.strip()]
 
+def scenario_invalid_events():
+    hand = ["3p", "4p", "5p", "6p", "7p", "8p", "2s",
+            "3s", "4s", "F", "F", "9m", "9m"]
+    discard = {"type": "dahai", "actor": 2, "pai": "F"}
+    bad_events = [
+        None, {"type": None},
+        *[{**discard, "actor": actor} for actor in (None, -1, 3, 1.0, 2**64 - 1)],
+        {"type": "dahai", "pai": "F"},
+        {**discard, "pai": None},
+        {"type": "pon", "actor": 1, "consumed": ["F", None]},
+        {"type": "hora", "actor": 1, "target": None},
+        {"type": "start_kyoku", "oya": 1},
+    ]
+    lines = [start_game(), start_kyoku(hand, oya=1)]
+    lines += [ev(bad) for bad in bad_events]
+    lines += [json.dumps([discard, None]), ev(discard)]
+    replies = run_bot(lines)
+    for bad, reply in zip(bad_events + [[discard, None]], replies[2:-1]):
+        check(f"invalid event returns none: {bad}", reply == {"type": "none"}, str(reply))
+    check("valid discard after invalid input still receives ron",
+          replies[-1] == {"type": "hora", "actor": 0, "target": 2, "pai": "F"},
+          str(replies[-1]))
+
+
+def scenario_defense_trace_flag():
+    lines = [start_game(), start_kyoku(PINFU, oya=0),
+             ev({"type": "tsumo", "actor": 0, "pai": "C"})]
+    proc = subprocess.run([BOT, "--defense-trace"], input="\n".join(lines) + "\n",
+                          capture_output=True, text=True, timeout=600, check=True)
+    records = [json.loads(line) for line in proc.stderr.splitlines()]
+    check("defense-trace alone emits a decision on stderr",
+          any(r.get("type") == "defense_decision" for r in records), proc.stderr)
+    check("defense-trace alone emits counters on stderr",
+          any(r.get("type") == "defense_counters" for r in records), proc.stderr)
+
+
 if __name__ == "__main__":
     scenario_heuristic_smoke()
     scenario_valid_and_legal()
@@ -758,6 +802,9 @@ if __name__ == "__main__":
     scenario_nuki_wall_end()
     scenario_riichi_wall_guard()
     scenario_kyushu_kyuhai()
+    scenario_pass_furiten_yakuless(with_dora=True)
+    scenario_invalid_events()
+    scenario_defense_trace_flag()
     print(f"bot_test: {PASS} passed, {FAIL} failed")
     raw_out = os.environ.get("BOT_TEST_RAW_OUT")
     if raw_out:

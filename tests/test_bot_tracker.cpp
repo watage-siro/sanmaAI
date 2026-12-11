@@ -1,6 +1,6 @@
 // Production bot batch-path tests for the defense D1 phase-1
 // tracker (Codex verify must-fix 1): the bot's OWN event loop --
-// Bot::apply + Bot::trackEvent + Bot::respond from bot/main.cpp,
+// Bot::processBatch from bot/main.cpp,
 // included below with its main() renamed out of the way -- is
 // driven with one fixed mjai stream, split into batches at the
 // boundaries the verify flagged:
@@ -35,16 +35,8 @@ static void check(const char* name, bool ok) {
     }
 }
 
-// One batch through the bot exactly as main() processes one
-// input line: apply + track every event, then respond once.
 static void processBatch(Bot& bot, const json& batch) {
-    if (batch.is_array()) {
-        for (const auto& ev : batch) {
-            bot.apply(ev);
-            bot.trackEvent(ev);
-        }
-    }
-    (void)bot.respond(batch);
+    (void)bot.processBatch(batch);
 }
 
 static json makeBatch(const std::vector<json>& events, size_t from,
@@ -113,6 +105,32 @@ static std::vector<json> makeStream() {
 int main() {
     const std::vector<json> events = makeStream();
     const size_t n = events.size(); // 16
+
+    {
+        Bot bot;
+        json start = events[1];
+        json hands = start["tehai"];
+        std::swap(hands[0], hands[2]);
+        hands.push_back(hands[0]); // a converter can include a dummy fourth seat
+        start["tehais"] = hands;
+        start.erase("tehai");
+        processBatch(bot, json::array({{{"type", "start_game"}, {"id", 2}}, start}));
+        check("bot-batch: tehais supplies the hand for our seat",
+              json(bot.hand) == hands[2]);
+
+        const int marker = tileIndex("3s");
+        const json dora = {{"type", "dora"}, {"dora_marker", "3s"}};
+        processBatch(bot, json::array({dora}));
+        check("bot-batch: dora_marker updates indicators and visibility once",
+              bot.doraIndicators == std::vector<int>{tileIndex("9p"), marker} &&
+                  bot.visible[marker] == 1);
+
+        start.erase("tehais");
+        processBatch(bot, json::array({dora, start}));
+        check("bot-batch: missing hand rejects the whole batch",
+              json(bot.hand) == hands[2] && bot.doraIndicators.size() == 2 &&
+                  bot.visible[marker] == 1);
+    }
 
     // Reference: one event per batch; ref[k] = tracked state
     // after the first k events.

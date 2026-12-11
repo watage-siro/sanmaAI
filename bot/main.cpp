@@ -54,6 +54,7 @@
 #include <cmath>
 #include <cstdio>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -61,6 +62,79 @@ using nlohmann::json;
 using namespace sanma;
 
 namespace {
+
+bool integerInRange(const json& value, int min, int max) {
+    if (value.is_number_unsigned())
+        return value.get<json::number_unsigned_t>() <= static_cast<unsigned>(max);
+    if (!value.is_number_integer()) return false;
+    const auto number = value.get<json::number_integer_t>();
+    return number >= min && number <= max;
+}
+
+bool isSeat(const json& value) {
+    return integerInRange(value, 0, 2);
+}
+
+bool isTile(const json& value) {
+    return value.is_string() && tileIndex(value.get_ref<const std::string&>()) >= 0;
+}
+
+const json& aliasedField(const json& ev, const char* primary, const char* alternate) {
+    if (ev.contains(primary)) return ev.at(primary);
+    if (ev.contains(alternate)) return ev.at(alternate);
+    static const json missing;
+    return missing;
+}
+
+bool validEvent(const json& ev, int seat) {
+    if (!ev.is_object() || !ev.contains("type") || !ev["type"].is_string())
+        return false;
+    const auto& type = ev["type"].get_ref<const std::string&>();
+    const bool hasActor = ev.contains("actor");
+    if (hasActor && !isSeat(ev["actor"])) return false;
+    if (ev.contains("target") && !isSeat(ev["target"])) return false;
+
+    if (type == "start_game") return ev.contains("id") && isSeat(ev["id"]);
+    if (type == "start_kyoku") {
+        const auto& hands = aliasedField(ev, "tehai", "tehais");
+        if (seat < 0 || !hands.is_array() || hands.size() <= static_cast<size_t>(seat))
+            return false;
+        const auto& hand = hands[seat];
+        if (!hand.is_array() || hand.size() != 13 ||
+            !std::all_of(hand.begin(), hand.end(), isTile))
+            return false;
+        if (!ev.contains("oya") || !isSeat(ev["oya"])) return false;
+        if (ev.contains("bakaze") && ev["bakaze"] != "E" && ev["bakaze"] != "S" &&
+            ev["bakaze"] != "W" && ev["bakaze"] != "N")
+            return false;
+        if (ev.contains("dora_marker") && !isTile(ev["dora_marker"])) return false;
+        if (ev.contains("scores")) {
+            const auto& scores = ev["scores"];
+            if (!scores.is_array() || !std::all_of(scores.begin(), scores.end(),
+                [](const json& score) {
+                    return integerInRange(score, std::numeric_limits<int>::min(),
+                                          std::numeric_limits<int>::max());
+                }))
+                return false;
+        }
+        return true;
+    }
+    if (type == "dora") return isTile(aliasedField(ev, "pai", "dora_marker"));
+    if (type == "hora") return hasActor && ev.contains("target");
+    if (type == "tsumo" || type == "dahai" || type == "kakan") {
+        return hasActor && ev.contains("pai") &&
+            (isTile(ev["pai"]) || (type == "tsumo" && ev["actor"] != seat && ev["pai"] == "?"));
+    }
+    if (type == "pon" || type == "chi" || type == "daiminkan" || type == "ankan") {
+        const size_t count = type == "ankan" ? 4 : type == "daiminkan" ? 3 : 2;
+        return hasActor && ev.contains("consumed") && ev["consumed"].is_array() &&
+            ev["consumed"].size() == count &&
+            std::all_of(ev["consumed"].begin(), ev["consumed"].end(), isTile);
+    }
+    if (type == "reach" || type == "reach_accepted" || type == "nukidora")
+        return hasActor;
+    return true;
+}
 
 // Nukidora policy guard (developer review, close-out pack section
 // 6): the old policy nukied any held North, which destroyed live
@@ -911,7 +985,7 @@ struct Bot {
                 doraIndicators.push_back(mi);
                 visible[mi]++;
             }
-            const auto& tehai = ev["tehai"];
+            const auto& tehai = aliasedField(ev, "tehai", "tehais");
             if (tehai.is_array() && id >= 0 && id < (int)tehai.size() &&
                 tehai[id].is_array()) {
                 for (const auto& t : tehai[id]) hand.push_back(t.get<std::string>());
@@ -984,8 +1058,8 @@ struct Bot {
             pendingRinshan = true;
             firstTurnClean = false;
         } else if (type == "dora") {
-            std::string pai = ev.value("pai", "");
-            int idx = tileIndex(pai);
+            const auto& marker = aliasedField(ev, "pai", "dora_marker");
+            int idx = tileIndex(marker.get_ref<const std::string&>());
             if (idx >= 0) {
                 doraIndicators.push_back(idx);
                 visible[idx]++;
@@ -1032,19 +1106,39 @@ struct Bot {
         }
     }
 
-    // Decide the response for a batch, based on its last event.
+    // A trailing dora announcement does not close a discard response window.
     json respond(const json& events) {
-        if (!events.is_array() || events.empty()) return {{"type", "none"}};
+        if (id < 0 || events.empty()) return {{"type", "none"}};
+        auto window = events.rbegin();
+        while (window != events.rend() && (*window)["type"] == "dora") ++window;
+        if (window != events.rend() && (*window)["type"] == "dahai" &&
+            (*window)["actor"] != id)
+            return actOnOthersDahai(*window);
+
         const json& last = events.back();
         const std::string type = last.value("type", "");
         const int actor = last.value("actor", -1);
         if (type == "tsumo" && actor == id) return actOnTsumo();
         if (type == "reach" && actor == id && pendingReach) return actOnReachFollowUp();
-        if (type == "dahai" && actor != id) return actOnOthersDahai(last);
         if (type == "kakan" && actor != id) return actOnKanRon(last, true);
         if (type == "ankan" && actor != id) return actOnKanRon(last, false);
         if (type == "nukidora" && actor != id) return actOnNukiRon(last);
         return {{"type", "none"}};
+    }
+
+    json processBatch(const json& events) {
+        if (!events.is_array()) return {{"type", "none"}};
+        // Validate the entire line before updating either state tracker.
+        int seat = id;
+        for (const auto& ev : events) {
+            if (!validEvent(ev, seat)) return {{"type", "none"}};
+            if (ev["type"] == "start_game") seat = ev["id"].get<int>();
+        }
+        for (const auto& ev : events) {
+            apply(ev);
+            trackEvent(ev);
+        }
+        return respond(events);
     }
 };
 
@@ -1057,9 +1151,10 @@ int main(int argc, char** argv) {
             bot.useEv = false;
         else if (std::string(argv[i]) == "--defense")
             bot.defense = true;
-        else if (std::string(argv[i]) == "--defense-trace")
+        else if (std::string(argv[i]) == "--defense-trace") {
+            bot.defense = true;
             bot.defenseTrace = true;
-        else if (std::string(argv[i]) == "--common-turn-cap")
+        } else if (std::string(argv[i]) == "--common-turn-cap")
             bot.evParams.commonTurnCapEnabled = true;
         else if (std::string(argv[i]) == "--no-common-turn-cap")
             bot.evParams.commonTurnCapEnabled = false;
@@ -1074,13 +1169,7 @@ int main(int argc, char** argv) {
             std::cout << "{\"type\":\"none\"}" << std::endl;
             continue;
         }
-        if (events.is_array()) {
-            for (const auto& ev : events) {
-                bot.apply(ev);
-                bot.trackEvent(ev);
-            }
-        }
-        std::cout << bot.respond(events).dump() << std::endl;
+        std::cout << bot.processBatch(events).dump() << std::endl;
     }
     if (bot.defense) {
         const DefenseCounters& dc = bot.defCounters;
