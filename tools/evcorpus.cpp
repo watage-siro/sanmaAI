@@ -122,6 +122,7 @@ EvParams paramsFor(const std::string& tag, int pow2Override) {
 // Stats accumulate across every evaluator call.
 struct EvalOutcome {
     long mismatches = 0;
+    size_t comparedValues = 0;
     std::vector<std::string> notes;
 };
 
@@ -172,6 +173,7 @@ void evalPosition(const Position& pos, int pow2Override,
                        const std::string& hexTok) {
         if (!expectLines) return;
         uint64_t want = std::stoull(hexTok, nullptr, 16);
+        ++oc.comparedValues;
         if (bitsOf(got) != want) {
             oc.mismatches++;
             if (oc.notes.size() < 12) {
@@ -658,6 +660,13 @@ void printRusage(const char* label) {
               << ", major faults " << ru.ru_majflt << "\n";
 }
 
+template <typename Integer>
+bool parseInteger(std::string_view value, Integer& out) {
+    const char* end = value.data() + value.size();
+    const auto parsed = std::from_chars(value.data(), end, out);
+    return parsed.ec == std::errc{} && parsed.ptr == end;
+}
+
 bool parseShard(const std::string& arg, size_t& index, size_t& count) {
     const auto slash = arg.find('/');
     if (slash == std::string::npos) return false;
@@ -683,22 +692,32 @@ int main(int argc, char** argv) {
         return 1;
     }
     const std::string mode = argv[1];
+    if (argv[2][0] == '-') {
+        std::cerr << mode << ": unexpected argument " << argv[2] << "\n";
+        return 1;
+    }
     if (mode == "capture") {
         const std::string outPath = argv[2];
         size_t simMax = 500, liveMax = 24, midMax = 40, wideMax = 6;
         std::vector<std::string> logs;
         for (int i = 3; i < argc; ++i) {
             std::string a = argv[i];
-            if (a == "--sim-max" && i + 1 < argc)
-                simMax = std::stoul(argv[++i]);
-            else if (a == "--live-max" && i + 1 < argc)
-                liveMax = std::stoul(argv[++i]);
-            else if (a == "--mid-max" && i + 1 < argc)
-                midMax = std::stoul(argv[++i]);
-            else if (a == "--wide-max" && i + 1 < argc)
-                wideMax = std::stoul(argv[++i]);
-            else
+            size_t* limit = nullptr;
+            if (a == "--sim-max") limit = &simMax;
+            else if (a == "--live-max") limit = &liveMax;
+            else if (a == "--mid-max") limit = &midMax;
+            else if (a == "--wide-max") limit = &wideMax;
+            if (limit) {
+                if (i + 1 == argc || !parseInteger(argv[++i], *limit)) {
+                    std::cerr << "capture: " << a << " requires a nonnegative integer\n";
+                    return 1;
+                }
+            } else if (!a.empty() && a.front() == '-') {
+                std::cerr << "capture: unexpected argument " << a << "\n";
+                return 1;
+            } else {
                 logs.push_back(a);
+            }
         }
         if (logs.empty()) {
             std::cerr << "capture: no logs given\n";
@@ -786,13 +805,15 @@ int main(int argc, char** argv) {
         size_t shardIndex = 0, shardCount = 1;
         for (int i = 3; i < argc; ++i) {
             std::string a = argv[i];
-            if (a == "--pow2" && i + 1 < argc)
-                pow2 = std::stoi(argv[++i]);
-            else if (!dump && a == "--repeat" && i + 1 < argc) {
-                const std::string_view value = argv[++i];
-                const char* end = value.data() + value.size();
-                const auto parsed = std::from_chars(value.data(), end, repeat);
-                if (parsed.ec != std::errc{} || parsed.ptr != end || repeat < 1) {
+            if (a == "--pow2") {
+                // Match the supported FlatEvCache exponent range.
+                if (i + 1 == argc || !parseInteger(argv[++i], pow2) ||
+                    pow2 < 4 || pow2 > 30) {
+                    std::cerr << mode << ": --pow2 requires an integer in [4, 30]\n";
+                    return 1;
+                }
+            } else if (!dump && a == "--repeat") {
+                if (i + 1 == argc || !parseInteger(argv[++i], repeat) || repeat < 1) {
                     std::cerr << "check: --repeat must be a positive integer\n";
                     return 1;
                 }
@@ -936,6 +957,7 @@ int main(int argc, char** argv) {
                                 : std::string("(default)"))
                   << ", repeat " << repeat << "\n";
         long totalMismatch = 0;
+        size_t totalCompared = 0;
         for (int r = 0; r < repeat; ++r) {
             EvStats agg;
             bool aggInit = false;
@@ -952,6 +974,7 @@ int main(int argc, char** argv) {
                     std::cerr << "checked " << posIdx << " / "
                               << stored.size() << "\n";
                 mism += oc.mismatches;
+                totalCompared += oc.comparedValues;
                 if (oc.mismatches > 0 && !printedNotes) {
                     printedNotes = true;
                     std::cout << "position " << s.pos.id << ":\n";
@@ -979,6 +1002,10 @@ int main(int argc, char** argv) {
         if (totalMismatch > 0) {
             std::cout << "RESULT: FAIL (" << totalMismatch
                       << " mismatched values)\n";
+            return 1;
+        }
+        if (totalCompared == 0) {
+            std::cerr << "check: no EV values compared\n";
             return 1;
         }
         std::cout << "RESULT: PASS (bitwise identical)\n";

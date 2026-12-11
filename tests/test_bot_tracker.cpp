@@ -132,6 +132,60 @@ int main() {
                   bot.visible[marker] == 1);
     }
 
+    {
+        json start = events[1];
+        start["tehai"][0] = {"3p", "4p", "5pr", "6p", "7p", "8p",
+                             "2s", "3s", "4s", "F", "F", "9m", "9m"};
+        start["dora_marker"] = "5sr";
+        const json selfDiscard = {{"type", "dahai"}, {"actor", 0}, {"pai", "F"}};
+        const json ronDiscard = {{"type", "dahai"}, {"actor", 2}, {"pai", "F"}};
+        const json ron = {{"type", "hora"}, {"actor", 0}, {"target", 2}, {"pai", "F"}};
+
+        auto checkRejected = [&](const std::string& name, const json& invalid) {
+            Bot bot;
+            processBatch(bot, json::array({events[0], start, events[2]}));
+            const auto priorInfo = bot.pub.info();
+            const auto reply = bot.processBatch(json::array({selfDiscard, invalid}));
+            check(name.c_str(),
+                  reply == json{{"type", "none"}} &&
+                      json(bot.hand) == start["tehai"][0] &&
+                      bot.doraIndicators == std::vector<int>{tileIndex("5sr")} &&
+                      bot.ownDiscards[tileIndex("F")] == 0 &&
+                      bot.pub.info() == priorInfo &&
+                      bot.processBatch(json::array({ronDiscard})) == ron);
+        };
+
+        checkRejected("bot-batch: unknown event rejects preceding self discard",
+                      {{"type", "not_an_event"}});
+        for (const std::string tile : {"2m", "1pr", "5mr"}) {
+            json badStart = start;
+            badStart["tehai"][0][0] = tile;
+            checkRejected("bot-batch: rejects deal with " + tile, badStart);
+            badStart = start;
+            badStart["tehai"][1][0] = tile;
+            checkRejected("bot-batch: rejects revealed opponent deal with " + tile, badStart);
+            badStart = start;
+            badStart["dora_marker"] = tile;
+            checkRejected("bot-batch: rejects initial dora marker " + tile, badStart);
+            checkRejected("bot-batch: rejects draw with " + tile,
+                          {{"type", "tsumo"}, {"actor", 0}, {"pai", tile}});
+            checkRejected("bot-batch: rejects discard with " + tile,
+                          {{"type", "dahai"}, {"actor", 1}, {"pai", tile}});
+            checkRejected("bot-batch: rejects dora with " + tile,
+                          {{"type", "dora"}, {"pai", tile}});
+            checkRejected("bot-batch: rejects aliased dora with " + tile,
+                          {{"type", "dora"}, {"dora_marker", tile}});
+        }
+
+        Bot bot;
+        const json dora = {{"type", "dora"}, {"pai", "1m"}};
+        const json end = {{"type", "end_game"}};
+        processBatch(bot, json::array({events[0], start, dora, end}));
+        check("bot-batch: valid reds and end_game preserve batch acceptance",
+              json(bot.hand) == start["tehai"][0] &&
+                  bot.doraIndicators == std::vector<int>{tileIndex("5sr"), tileIndex("1m")});
+    }
+
     // Reference: one event per batch; ref[k] = tracked state
     // after the first k events.
     std::vector<PublicInfo> ref(n + 1);

@@ -76,7 +76,11 @@ bool isSeat(const json& value) {
 }
 
 bool isTile(const json& value) {
-    return value.is_string() && tileIndex(value.get_ref<const std::string&>()) >= 0;
+    if (!value.is_string()) return false;
+    const auto& tile = value.get_ref<const std::string&>();
+    if (tile.size() == 3) return tile == "5pr" || tile == "5sr";
+    const int index = tileIndex(tile);
+    return index >= 0 && !isSanmaPhantom(index);
 }
 
 const json& aliasedField(const json& ev, const char* primary, const char* alternate) {
@@ -103,6 +107,12 @@ bool validEvent(const json& ev, int seat) {
         if (!hand.is_array() || hand.size() != 13 ||
             !std::all_of(hand.begin(), hand.end(), isTile))
             return false;
+        for (size_t player = 0; player < 3 && player < hands.size(); ++player) {
+            if (player == static_cast<size_t>(seat) || !hands[player].is_array())
+                continue;
+            for (const auto& tile : hands[player])
+                if (tile != "?" && !isTile(tile)) return false;
+        }
         if (!ev.contains("oya") || !isSeat(ev["oya"])) return false;
         if (ev.contains("bakaze") && ev["bakaze"] != "E" && ev["bakaze"] != "S" &&
             ev["bakaze"] != "W" && ev["bakaze"] != "N")
@@ -133,7 +143,8 @@ bool validEvent(const json& ev, int seat) {
     }
     if (type == "reach" || type == "reach_accepted" || type == "nukidora")
         return hasActor;
-    return true;
+    return type == "none" || type == "ryukyoku" ||
+           type == "end_kyoku" || type == "end_game";
 }
 
 // Nukidora policy guard (developer review, close-out pack section

@@ -38,6 +38,7 @@
 // not riichi at discard decisions, and temporary furiten expires
 // at the player's own draw; see batch B's notes).
 
+#include <charconv>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -46,6 +47,7 @@
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "nlohmann/json.hpp"
@@ -582,7 +584,13 @@ int main(int argc, char** argv) {
             return 1;
         }
         std::vector<std::string> logs;
-        for (int i = 3; i < argc; ++i) logs.push_back(argv[i]);
+        for (int i = 2; i < argc; ++i) {
+            if (argv[i][0] == '-') {
+                std::cerr << "build: unexpected argument " << argv[i] << "\n";
+                return 1;
+            }
+            if (i > 2) logs.push_back(argv[i]);
+        }
         return doBuild(argv[2], logs);
     }
     if (argc >= 2 && std::string(argv[1]) == "check") {
@@ -590,10 +598,22 @@ int main(int argc, char** argv) {
         std::string path;
         for (int i = 2; i < argc; ++i) {
             std::string a = argv[i];
-            if (a == "--cachepow2" && i + 1 < argc)
-                pow2 = std::stoi(argv[++i]);
-            else
+            if (a == "--cachepow2") {
+                const std::string_view value = i + 1 < argc ? argv[++i] : "";
+                const char* end = value.data() + value.size();
+                const auto parsed = std::from_chars(value.data(), end, pow2);
+                // Match the supported FlatEvCache exponent range.
+                if (parsed.ec != std::errc{} || parsed.ptr != end ||
+                    pow2 < 4 || pow2 > 30) {
+                    std::cerr << "check: --cachepow2 requires an integer in [4, 30]\n";
+                    return 1;
+                }
+            } else if (a.empty() || a.front() == '-' || !path.empty()) {
+                std::cerr << "check: unexpected argument " << a << "\n";
+                return 1;
+            } else {
                 path = a;
+            }
         }
         if (path.empty()) {
             std::cerr << "usage: equiv check [--cachepow2 N] <corpus>\n";

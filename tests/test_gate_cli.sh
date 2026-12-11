@@ -22,11 +22,27 @@ expect_error() {
 
 # One real position keeps the successful check and shard tests small.
 awk '{print} /^END$/{exit}' tools/evcorpus.txt > "$tmp/one"
+awk '
+    $1 == "DISC" || $1 == "CMP" {next}
+    $1 == "HAND" || $1 == "VIS" || $1 == "OD" {
+        for (i = 2; i <= NF; ++i) $i = 0
+    }
+    $1 == "CHOOSE" {$2 = -1}
+    {print}
+' "$tmp/one" > "$tmp/no-values"
+expect_error 'no EV values compared' ./build/evcorpus check "$tmp/no-values"
 for repeat in 0 -1 1junk; do
     expect_error '--repeat must be a positive integer' \
         ./build/evcorpus check "$tmp/one" --repeat "$repeat"
 done
 for mode in check dump; do
+    for pow2 in 4junk 3 31 -1 2147483648; do
+        expect_error '--pow2 requires an integer' \
+            ./build/evcorpus "$mode" "$tmp/one" --pow2 "$pow2"
+    done
+    expect_error '--pow2 requires an integer' ./build/evcorpus "$mode" "$tmp/one" --pow2
+    expect_error 'unexpected argument --unknown' ./build/evcorpus "$mode" "$tmp/one" --unknown
+    expect_error 'unexpected argument' ./build/evcorpus "$mode" "$tmp/one" "$tmp/one"
     expect_error 'no positions selected' ./build/evcorpus "$mode" "$tmp/empty"
     expect_error 'no positions selected' ./build/evcorpus "$mode" "$tmp/one" --shard 1/2
     for bad_line in 'CTX' 'CTX 28 27 0 0 0 0 0 0 1' 'CTX 99 27 0 0 0 0 0 0 0' 'CHOOSE' 'DISC 0' 'CMP 0'; do
@@ -41,6 +57,11 @@ grep -Fq 'RESULT: PASS' "$tmp/output"
 sed '/^#/d' "$tmp/one" > "$tmp/expected"
 cmp "$tmp/expected" "$tmp/dump"
 
+for limit in 4junk -1 18446744073709551616; do
+    expect_error '--sim-max requires a nonnegative integer' \
+        ./build/evcorpus capture "$tmp/out" --sim-max "$limit" "$tmp/empty"
+done
+expect_error 'unexpected argument --unknown' ./build/evcorpus capture "$tmp/out" "$tmp/empty" --unknown
 expect_error 'no logs given' ./build/evcorpus capture "$tmp/out"
 expect_error 'no positions captured' ./build/evcorpus capture "$tmp/out" "$tmp/empty"
 expect_error 'no positions captured' ./build/evcorpus capture "$tmp/out" "$tmp/no-decisions"
@@ -57,6 +78,14 @@ expect_error 'no discards compared' ./build/equiv check "$tmp/no-discards"
     printf ' turns=0\nSIM 0:0:0:0:0\nLIVE 0:0:0:0:0\n'
 } > "$tmp/equiv-one"
 ./build/equiv check --cachepow2 4 "$tmp/equiv-one" > "$tmp/output"
+for pow2 in 4junk 3 31 -1 2147483648; do
+    expect_error '--cachepow2 requires an integer' \
+        ./build/equiv check --cachepow2 "$pow2" "$tmp/equiv-one"
+done
+expect_error '--cachepow2 requires an integer' ./build/equiv check "$tmp/equiv-one" --cachepow2
+expect_error 'unexpected argument --unknown' ./build/equiv check --unknown "$tmp/equiv-one"
+expect_error 'unexpected argument' ./build/equiv check "$tmp/equiv-one" "$tmp/equiv-one"
+expect_error 'unexpected argument --unknown' ./build/equiv build "$tmp/out" "$tmp/empty" --unknown
 expect_error 'no positions captured' ./build/equiv build "$tmp/out" "$tmp/empty"
 expect_error 'no positions captured' ./build/equiv build "$tmp/out" "$tmp/no-decisions"
 test ! -e "$tmp/out"
