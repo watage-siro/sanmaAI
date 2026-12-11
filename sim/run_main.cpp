@@ -14,7 +14,8 @@
 //   --defense-trace PATH   write JSONL defense decision traces
 //                          (implies --ev-defense)
 //   --ev-latency-log PATH  write JSONL latency for root EV decisions
-//   --ev-common-turn-cap / --ev-no-common-turn-cap  toggle root cap (default off)
+//   --ev-common-turn-cap                  enable root cap (default ON)
+//   --ev-no-common-turn-cap               opt out of the root cap
 
 #include <algorithm>
 #include <array>

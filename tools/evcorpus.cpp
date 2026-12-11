@@ -93,6 +93,7 @@ struct Position {
 
 EvParams paramsFor(const std::string& tag, int pow2Override) {
     EvParams p;
+    p.commonTurnCapEnabled = false; // Stored bitwise reference predates the cap.
     if (tag == "sim") {
         p.tierCapShanten1 = 8;
         p.tierCapShanten2 = 5;

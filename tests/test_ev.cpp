@@ -941,7 +941,7 @@ int main() {
               allFull);
     }
 
-    // ---- Opt-in common root horizon --------------------------------
+    // ---- Common root horizon ---------------------------------------
     {
         const Counts root2 = hand({"1p", "4p", "7p", "3s", "3s", "5s", "8s",
                                    "8s", "9s", "9s", "E", "W", "W", "P"});
@@ -969,8 +969,9 @@ int main() {
                    "E", "E", "E", "N", "P"}), 3, 4, false},
             {root2, 2, 5, false, 6}, // legacy max T exactly 6
         };
-        const EvParams off;
-        check("common turn cap: default off", !off.commonTurnCapEnabled);
+        check("common turn cap: default on", EvParams{}.commonTurnCapEnabled);
+        EvParams off;
+        off.commonTurnCapEnabled = false;
         EvParams on = off;
         on.commonTurnCapEnabled = true;
         // SIM's smaller 2-shanten tier also verifies that a triggered
