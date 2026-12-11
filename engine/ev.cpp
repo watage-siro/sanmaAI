@@ -1434,6 +1434,54 @@ EvResult evaluateHand(const Counts& hand, const Counts& visible,
     return {r.ev, r.wp, r.wpT, r.wpR};
 }
 
+static int discardShanten(const Counts& hand, int (&sh13)[kTileTypes]) {
+    // Shanten of every resulting hand and the minimum over discards.
+    int minSh = kTileTypes;
+    for (int d = 0; d < kTileTypes; ++d) {
+        sh13[d] = -1;
+        if (hand[d] <= 0) continue;
+        Counts h13 = hand;
+        h13[d]--;
+        sh13[d] = shantenFastGated(h13);
+        if (sh13[d] < minSh) minSh = sh13[d];
+    }
+    return minSh;
+}
+
+static int commonRootTurns(const Counts& hand, const int (&sh13)[kTileTypes],
+                           int minSh, int turns, const EvParams& params) {
+    constexpr int kCommonTurnCap = 6;
+    if (minSh == kTileTypes) return -1;
+    if (params.commonTurnEnabled) {
+        int sharedTurns = turns;
+        if (params.tierCapsEnabled) {
+            if (minSh <= 0)
+                sharedTurns = std::min(turns, params.tierCapShanten1);
+            else if (minSh == 1)
+                sharedTurns = std::min(turns, params.tierCapShanten2);
+            else
+                sharedTurns = tierTurns(minSh, turns, params);
+        }
+        if (params.commonTurnCapEnabled && minSh >= 2)
+            sharedTurns = std::min(sharedTurns, kCommonTurnCap);
+        return sharedTurns;
+    }
+    if (params.commonTurnCapEnabled && minSh >= 2) {
+        // Shanten-back alignment only changes baseTurns at minSh <= 1.
+        for (int d = 0; d < kTileTypes; ++d)
+            if (hand[d] > 0 && tierTurns(sh13[d], turns, params) > kCommonTurnCap)
+                return kCommonTurnCap;
+    }
+    return -1;
+}
+
+int commonRootTurns(const Counts& hand, int turns, const EvParams& params) {
+    if (!params.commonTurnEnabled && !params.commonTurnCapEnabled) return -1;
+    int sh13[kTileTypes];
+    const int minSh = discardShanten(hand, sh13);
+    return commonRootTurns(hand, sh13, minSh, std::min(turns, 31), params);
+}
+
 std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,
                                           const Counts& visible,
                                           const EvContext& ctx,
@@ -1445,17 +1493,8 @@ std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,
                                           int* commonTurns) {
     turns = std::min(turns, 31); // see evaluateHand
     if (effTurns) effTurns->fill(-1);
-    // Shanten of every resulting hand and the minimum over discards.
     int sh13[kTileTypes];
-    int minSh = kTileTypes;
-    for (int d = 0; d < kTileTypes; ++d) {
-        sh13[d] = -1;
-        if (hand[d] == 0) continue;
-        Counts h13 = hand;
-        h13[d]--;
-        sh13[d] = shantenFastGated(h13);
-        if (sh13[d] < minSh) minSh = sh13[d];
-    }
+    const int minSh = discardShanten(hand, sh13);
     // Root-only shanten-back (consult Q3): a discard landing at
     // minSh + 1 also gets evaluated (it already was -- every discard
     // is returned), but when at least one such discard plausibly
@@ -1498,16 +1537,7 @@ std::vector<DiscardEv> evaluateDiscardsEv(const Counts& hand,
                        ? std::min(turns, params.tierCapShanten1)
                        : std::min(turns, params.tierCapShanten2);
     const int baseTurns = anyBack ? cmpTurns : turns;
-    constexpr int kCommonTurnCap = 6;
-    int sharedTurns = -1;
-    if (params.commonTurnCapEnabled && minSh >= 2) {
-        for (int d = 0; d < kTileTypes; ++d) {
-            if (hand[d] > 0 && tierTurns(sh13[d], baseTurns, params) > kCommonTurnCap) {
-                sharedTurns = kCommonTurnCap;
-                break;
-            }
-        }
-    }
+    const int sharedTurns = commonRootTurns(hand, sh13, minSh, turns, params);
     if (commonTurns) *commonTurns = sharedTurns;
     std::vector<DiscardEv> out;
     EvStats accStats;

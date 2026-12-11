@@ -33,6 +33,7 @@
 #                  (default 0; unset/0 keeps the exact pre-defense
 #                  command line, so OFF measurements are unchanged)
 #   COMMON_TURN_CAP=1  pass --ev-common-turn-cap to sim_run (default 0)
+#   COMMON_TURN=1      pass --ev-common-turn to sim_run (default 0)
 #   EV_LATENCY=1  pass --ev-latency-log with the chunk's output path (default 0)
 #   TOTAL_SETS=N   if set (and CHUNKS set), the last chunk runs only the
 #                  remaining sets, e.g. TOTAL_SETS=167 with 6 chunks x 28
@@ -86,6 +87,9 @@ if [ "${DEFENSE:-0}" = "1" ] || [ "${DEFENSE:-0}" = "true" ]; then
 fi
 if [ "${COMMON_TURN_CAP:-0}" = "1" ]; then
   ARGS="$ARGS --ev-common-turn-cap"
+fi
+if [ "${COMMON_TURN:-0}" = "1" ]; then
+  ARGS="$ARGS --ev-common-turn"
 fi
 LATENCY_ARGS=()
 if [ "${EV_LATENCY:-0}" = "1" ]; then

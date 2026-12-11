@@ -4,6 +4,7 @@
 #include "ev.h"
 
 #include <algorithm>
+#include <cassert>
 #include <chrono>
 #include <cmath>
 #include <iostream>
@@ -1034,6 +1035,93 @@ int main() {
             if (f.minSh == 0)
                 check(name + " tenpai shanten-back keeps aligned T=9",
                       eff[tileIndex("3p")] == 9 && eff[tileIndex("9s")] == 9);
+        }
+    }
+
+    // ---- Opt-in shared horizon across all shanten bands -----------
+    {
+        const Counts roots[] = {
+            hand({"2s", "3s", "3s", "4s", "5s", "6s", "7s", "3p", "4p",
+                  "5p", "6p", "7p", "9p", "9p"}),
+            hand({"1s", "2s", "3s", "5s", "5s", "5s", "6s", "9s", "9s",
+                  "3p", "4p", "5p", "7p", "F"}),
+            hand({"1s", "4s", "7s", "3p", "3p", "5p", "8p", "8p", "9p",
+                  "9p", "S", "N", "N", "F"}),
+            hand({"9m", "5s", "7s", "9s", "1p", "3p", "3p", "5p", "7p",
+                  "S", "S", "S", "W", "C"}),
+            hand({"9m", "3s", "4s", "8s", "1p", "2p", "2p", "3p", "4p",
+                  "4p", "W", "N", "F", "C"}),
+            hand({"1m", "4s", "4s", "4s", "6s", "9s", "1p", "2p", "5p",
+                  "E", "S", "W", "N", "F"}),
+            hand({"1m", "9m", "2s", "5s", "3p", "3p", "5p", "6p", "8p",
+                  "S", "W", "N", "F", "C"}),
+        };
+        constexpr int turns = 12;
+        const int expected[] = {9, 6, 6, 5, 6, 7, 8};
+        const EvParams off;
+        EvParams on = off;
+        on.commonTurnEnabled = true;
+        EvParams combined = on;
+        combined.commonTurnCapEnabled = true;
+        EvParams capOnly = off;
+        capOnly.commonTurnCapEnabled = true;
+        for (int band = 0; band <= 6; ++band) {
+            const Counts& root = roots[band];
+            int minSh = kTileTypes;
+            for (int d = 0; d < kTileTypes; ++d) {
+                if (root[d] == 0) continue;
+                Counts after = root;
+                --after[d];
+                minSh = std::min(minSh, shantenFastGated(after));
+            }
+            const std::string name = "common turn: minSh=" + std::to_string(band);
+            assert(minSh == band);
+            check(name + " fixture shanten", minSh == band);
+            check(name + " shared horizon",
+                  commonRootTurns(root, turns, on) == expected[band]);
+            check(name + " default off", commonRootTurns(root, turns, off) == -1);
+        }
+        check("common turn: cap composition at minSh 3, 5 and 1",
+              commonRootTurns(roots[3], turns, combined) == 5 &&
+              commonRootTurns(roots[5], turns, combined) == 6 &&
+              commonRootTurns(roots[1], turns, combined) == 6);
+        check("common turn: cap only respects the legacy trigger",
+              commonRootTurns(roots[2], turns, capOnly) == 6 &&
+              commonRootTurns(roots[3], turns, capOnly) == -1 &&
+              commonRootTurns(roots[1], turns, capOnly) == -1);
+        EvParams noTiers = combined;
+        noTiers.tierCapsEnabled = false;
+        check("common turn: tiers off, clamp and cap",
+              commonRootTurns(roots[1], 100, noTiers) == 31 &&
+              commonRootTurns(roots[5], turns, noTiers) == 6);
+        check("common turn: zero turns and empty hand",
+              commonRootTurns(roots[1], 0, on) == 0 &&
+              commonRootTurns(zero, turns, on) == -1);
+
+        for (int band : {1, 4}) {
+            const Counts& root = roots[band];
+            Counts visible = zero;
+            // Bound DP branching for the metadata-only check.
+            for (int d = 0; d < kTileTypes; ++d)
+                if (root[d] == 0 && !isSanmaPhantom(d)) visible[d] = 4;
+            std::array<int, kTileTypes> eff{};
+            int common = -1;
+            evaluateDiscardsEv(root, visible, ctx(false), on, turns, nullptr,
+                               &eff, nullptr, &common);
+            bool allShared = common == expected[band];
+            for (int d = 0; d < kTileTypes; ++d)
+                allShared &= eff[d] == (root[d] > 0 ? expected[band] : -1);
+            check("common turn: all candidates share T at minSh=" +
+                  std::to_string(band), allShared);
+
+            if (band == 4) {
+                evaluateDiscardsEv(root, visible, ctx(false), off, turns,
+                                   nullptr, &eff, nullptr, &common);
+                check("common turn: default off preserves different horizons",
+                      common == -1 &&
+                      std::find(eff.begin(), eff.end(), 6) != eff.end() &&
+                      std::find(eff.begin(), eff.end(), 7) != eff.end());
+            }
         }
     }
 

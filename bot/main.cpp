@@ -576,6 +576,9 @@ struct Bot {
         int legacyTile = front.tile;
         bool legacyReach = false;
         if (myScore() >= 1000) {
+            const int reachTurns = params.commonTurnEnabled
+                                       ? commonRootTurns(c, turns, params)
+                                       : turns;
             int bestReachTile = -1;
             double bestReachEv = 0.0;
             for (const auto& e : evals) {
@@ -597,10 +600,10 @@ struct Bot {
                 EvContext hctx = ectx;
                 hctx.ownDiscards[e.tile]++;
                 try {
-                    EvResult dama = evaluateHand(after, visAfter, hctx, params, turns);
+                    EvResult dama = evaluateHand(after, visAfter, hctx, params, reachTurns);
                     EvContext rctx = hctx;
                     rctx.riichi = true;
-                    EvResult ri = evaluateHand(after, visAfter, rctx, params, turns);
+                    EvResult ri = evaluateHand(after, visAfter, rctx, params, reachTurns);
                     if (ri.ev > dama.ev && (bestReachTile < 0 || ri.ev > bestReachEv)) {
                         bestReachTile = e.tile;
                         bestReachEv = ri.ev;
@@ -1059,6 +1062,10 @@ int main(int argc, char** argv) {
             bot.evParams.commonTurnCapEnabled = true;
         else if (std::string(argv[i]) == "--no-common-turn-cap")
             bot.evParams.commonTurnCapEnabled = false;
+        else if (std::string(argv[i]) == "--common-turn")
+            bot.evParams.commonTurnEnabled = true;
+        else if (std::string(argv[i]) == "--no-common-turn")
+            bot.evParams.commonTurnEnabled = false;
     }
     std::string line;
     while (std::getline(std::cin, line)) {

@@ -56,6 +56,10 @@ struct EvParams {
     // and at least one candidate would otherwise use a longer horizon.
     bool commonTurnCapEnabled = false;
 
+    // Use one root horizon for all discards, based on the best
+    // post-discard shanten. The cap above can further limit it.
+    bool commonTurnEnabled = false;
+
     // Bounded flat DP memo: 2^cachePow2 entries, ~64 B each
     // (two 128-bit keys + four doubles: ev, win prob and its
     // tsumo/ron split). Evictions only cost recomputation;
@@ -219,6 +223,16 @@ EvResult evaluateHand(const Counts& hand, const Counts& visible,
                       const EvContext& ctx, const EvParams& params,
                       int turns, EvStats* stats = nullptr);
 
+// Shared horizon for the discards of a 3n+2 root hand. Turns are clamped
+// to 31. With commonTurnEnabled, use the requested (clamped) horizon
+// if tiers are off. With tiers on, cap it by tierCapShanten1 for
+// minSh <= 0, tierCapShanten2 for minSh == 1, or the normal tier for
+// minSh >= 2. If commonTurnCapEnabled is also on, cap it at 6 for
+// minSh >= 2. With only commonTurnCapEnabled, return 6 when minSh >= 2
+// and any candidate's tier horizon exceeds 6. Return -1 when no shared
+// horizon applies or there are no discards.
+int commonRootTurns(const Counts& hand, int turns, const EvParams& params);
+
 // Value of every legal discard of a 3n+2 hand (the `turns` draws are
 // still ahead after the discard; each resulting hand is subject to
 // the EvParams tier cap for its own shanten). Root-only shanten-back:
@@ -228,7 +242,9 @@ EvResult evaluateHand(const Counts& hand, const Counts& visible,
 // horizon (the tier cap of the deeper group: tierCapShanten1 for a
 // 0-vs-1 comparison, tierCapShanten2 for 1-vs-2) instead of their
 // unequal tier caps; with tierCapsEnabled = false the full requested
-// horizon is used for both groups. Each candidate is evaluated
+// horizon is used for both groups. A shared horizon from
+// commonRootTurns takes precedence over the candidate-specific horizons.
+// Each candidate is evaluated
 // with its own discard reflected in the inputs: the discarded
 // tile counts as visible (one fewer copy drawable) and as an own
 // discard (a resulting hand waiting on it is river-furiten),
@@ -240,9 +256,9 @@ EvResult evaluateHand(const Counts& hand, const Counts& visible,
 // 4 -- a narrow, explicit exception to the repo plan's "ev.cpp
 // unchanged" rule for phase 4): when `effTurns` is non-null it
 // is filled, per tile type, with the horizon actually used for
-// that candidate (after any common cap), or -1 for types not
-// in hand. Optional `commonTurns` reports the shared horizon
-// when the cap triggers, or -1 otherwise. Requesting either
+// that candidate, or -1 for types not in hand. Optional
+// `commonTurns` reports the shared horizon from commonRootTurns,
+// or -1 when it does not apply. Requesting either
 // output has no effect on evaluation.
 //
 // `rootInvalid` (delta re-verification of must-fix 2) is the

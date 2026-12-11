@@ -54,6 +54,10 @@ on:
         description: "Enable the common root EV turn cap"
         type: boolean
         default: false
+      common_turn:
+        description: "Enable a shared root EV horizon across all shanten bands"
+        type: boolean
+        default: false
       ev_latency:
         description: "Record root EV latency JSONL"
         type: boolean
@@ -88,6 +92,7 @@ jobs:
           VALIDATE: ${{ inputs.validate && '1' || '0' }}
           DEFENSE: ${{ inputs.defense && '1' || '0' }}
           COMMON_TURN_CAP: ${{ inputs.common_turn_cap && '1' || '0' }}
+          COMMON_TURN: ${{ inputs.common_turn && '1' || '0' }}
           EV_LATENCY: ${{ inputs.ev_latency && '1' || '0' }}
           TOTAL_SETS: ${{ inputs.total_sets }}
           CHUNKS: ${{ inputs.chunks }}
