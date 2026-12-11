@@ -157,6 +157,32 @@ int main() {
 
         checkRejected("bot-batch: unknown event rejects preceding self discard",
                       {{"type", "not_an_event"}});
+        {
+            Bot bot;
+            const json summary = {{"type", "hora_scores"}, {"scores", {35000, 35000, 35000}}};
+            const auto reply = bot.processBatch(json::array(
+                {events[0], start, events[2], summary, ronDiscard, summary}));
+            check("bot-batch: skips hora_scores and responds to the discard",
+                  bot.wallLeft == 54 && reply == ron);
+        }
+        checkRejected("bot-batch: rejects mismatched pon tiles",
+                      {{"type", "pon"}, {"actor", 1}, {"target", 0},
+                       {"pai", "F"}, {"consumed", {"1p", "2p"}}});
+        checkRejected("bot-batch: rejects mismatched daiminkan tiles",
+                      {{"type", "daiminkan"}, {"actor", 1}, {"target", 0},
+                       {"pai", "5p"}, {"consumed", {"5pr", "5p", "6p"}}});
+        checkRejected("bot-batch: rejects mismatched three-tile kakan",
+                      {{"type", "kakan"}, {"actor", 1}, {"pai", "5p"},
+                       {"consumed", {"1s", "2s", "3s"}}});
+        checkRejected("bot-batch: rejects mismatched four-tile kakan",
+                      {{"type", "kakan"}, {"actor", 1}, {"pai", "5p"},
+                       {"consumed", {"5pr", "5p", "5p", "6p"}}});
+        checkRejected("bot-batch: rejects mixed ankan without pai",
+                      {{"type", "ankan"}, {"actor", 1},
+                       {"consumed", {"5pr", "5p", "5p", "6p"}}});
+        checkRejected("bot-batch: rejects ankan with mismatched pai",
+                      {{"type", "ankan"}, {"actor", 1}, {"pai", "6p"},
+                       {"consumed", {"5pr", "5p", "5p", "5p"}}});
         checkRejected("bot-batch: rejects pon pai 2m",
                       {{"type", "pon"}, {"actor", 1}, {"target", 0},
                        {"pai", "2m"}, {"consumed", {"2p", "2p"}}});
@@ -197,14 +223,51 @@ int main() {
         badDeal["tehais"][2][0] = "5sr";
         checkRejected("bot-batch: rejects two dealt red 5s in secondary alias", badDeal);
 
+        for (const char* alias : {"tehai", "tehais"}) {
+            for (const std::string five : {"5p", "5s"}) {
+                json deal = start;
+                deal.erase("tehai");
+                deal[alias] = events[1]["tehai"];
+                for (int i = 0; i < 3; ++i) deal[alias][i][0] = five;
+                deal["dora_marker"] = five + "r";
+                Bot bot;
+                processBatch(bot, json::array({events[0], deal}));
+                check("bot-batch: accepts three normal fives and red initial marker",
+                      json(bot.hand) == deal[alias][0] &&
+                          bot.doraIndicators == std::vector<int>{tileIndex(five)});
+
+                badDeal = deal;
+                badDeal["dora_marker"] = "9p";
+                badDeal[alias][2][1] = five;
+                checkRejected(std::string(alias) + ": rejects four normal " + five, badDeal);
+                badDeal = deal;
+                badDeal["dora_marker"] = five;
+                checkRejected(std::string(alias) + ": counts normal marker " + five, badDeal);
+                badDeal = deal;
+                badDeal[alias][0][0] = five + "r";
+                checkRejected(std::string(alias) + ": counts red marker " + five, badDeal);
+            }
+            badDeal = start;
+            badDeal.erase("tehai");
+            badDeal[alias] = events[1]["tehai"];
+            badDeal[alias][1][0] = "1p";
+            badDeal[alias][2][0] = "1p";
+            badDeal[alias][2][1] = "1p";
+            badDeal["dora_marker"] = "1p";
+            checkRejected(std::string(alias) + ": counts 1p marker across seats", badDeal);
+        }
+
         for (const auto& consumed : {json{"1p", "1p", "1p"},
-                                     json{"1p", "1p", "1p", "1p"}}) {
+                                     json{"1p", "1p", "1p", "1p"},
+                                     json{"5pr", "5p", "5p"},
+                                     json{"5pr", "5p", "5p", "5p"}}) {
+            const std::string pai = consumed.back();
             Bot bot;
             processBatch(bot, json::array({events[0], start}));
             processBatch(bot, json::array({{{"type", "kakan"}, {"actor", 1},
-                                          {"pai", "1p"}, {"consumed", consumed}}}));
+                                          {"pai", pai}, {"consumed", consumed}}}));
             check("bot-batch: applies kakan with three or four consumed tiles",
-                  bot.kansBy[1] == 1 && bot.visible[tileIndex("1p")] == 1);
+                  bot.kansBy[1] == 1 && bot.visible[tileIndex(pai)] == 1);
         }
         for (const auto& nuki : {json{{"type", "nukidora"}, {"actor", 1}},
                                  json{{"type", "nukidora"}, {"actor", 1}, {"pai", "N"}}}) {

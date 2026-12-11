@@ -83,6 +83,14 @@ bool isTile(const json& value) {
     return index >= 0 && !isSanmaPhantom(index);
 }
 
+bool countDealtTile(const json& tile, Counts& normal, Counts& red) {
+    const auto& name = tile.get_ref<const std::string&>();
+    const int index = tileIndex(name);
+    if (isRedFive(name)) return ++red[index] <= 1;
+    const int limit = (name == "5p" || name == "5s") ? 3 : 4;
+    return ++normal[index] <= limit;
+}
+
 bool validTileFields(const json& ev, const std::string& type, int seat) {
     if (ev.contains("pai") && !isTile(ev["pai"])) {
         // Opponent draws may hide the physical tile.
@@ -108,7 +116,10 @@ bool validTileFields(const json& ev, const std::string& type, int seat) {
         if (!ev.contains(key)) continue;
         const auto& hands = ev[key];
         if (!hands.is_array()) return false;
-        Counts dealt{}, redDealt{};
+        Counts normal{}, red{};
+        if (type == "start_kyoku" && ev.contains("dora_marker") &&
+            !countDealtTile(ev["dora_marker"], normal, red))
+            return false;
         for (size_t player = 0; player < hands.size(); ++player) {
             const auto& hand = hands[player];
             if (!hand.is_array()) return false;
@@ -118,11 +129,9 @@ bool validTileFields(const json& ev, const std::string& type, int seat) {
                 if (!isTile(tile)) return false;
                 // Converters may append a dummy fourth seat. Each alias
                 // represents the same deal and has its own count.
-                if (type != "start_kyoku" || player >= 3) continue;
-                const auto& name = tile.get_ref<const std::string&>();
-                const int index = tileIndex(name);
-                if (++dealt[index] > 4) return false;
-                if (name.size() == 3 && ++redDealt[index] > 1) return false;
+                if (type == "start_kyoku" && player < 3 &&
+                    !countDealtTile(tile, normal, red))
+                    return false;
             }
         }
     }
@@ -136,10 +145,21 @@ const json& aliasedField(const json& ev, const char* primary, const char* altern
     return missing;
 }
 
+// Tile fields have already been validated. tileIndex ignores the red suffix.
+bool sameMeldType(const json& ev) {
+    const auto& consumed = ev["consumed"];
+    const auto& reference = ev.contains("pai") ? ev["pai"] : consumed.front();
+    const int index = tileIndex(reference.get_ref<const std::string&>());
+    return std::all_of(consumed.begin(), consumed.end(), [index](const json& tile) {
+        return tileIndex(tile.get_ref<const std::string&>()) == index;
+    });
+}
+
 bool validEvent(const json& ev, int seat) {
     if (!ev.is_object() || !ev.contains("type") || !ev["type"].is_string())
         return false;
     const auto& type = ev["type"].get_ref<const std::string&>();
+    if (type == "hora_scores") return true; // Simulator score summary.
     const bool hasActor = ev.contains("actor");
     if (hasActor && !isSeat(ev["actor"])) return false;
     if (ev.contains("target") && !isSeat(ev["target"])) return false;
@@ -172,13 +192,15 @@ bool validEvent(const json& ev, int seat) {
     if (type == "tsumo" || type == "dahai") return hasActor && hasPai;
     if (type == "kakan") {
         // MJAI lists the original pon. The simulator lists the full kan.
-        return hasActor && hasPai && (consumed == 3 || consumed == 4);
+        return hasActor && hasPai && (consumed == 3 || consumed == 4) &&
+               sameMeldType(ev);
     }
     if (type == "pon" || type == "chi" || type == "daiminkan") {
         const size_t count = type == "daiminkan" ? 3 : 2;
-        return hasActor && hasTarget && hasPai && consumed == count;
+        return hasActor && hasTarget && hasPai && consumed == count &&
+               (type == "chi" || sameMeldType(ev));
     }
-    if (type == "ankan") return hasActor && consumed == 4;
+    if (type == "ankan") return hasActor && consumed == 4 && sameMeldType(ev);
     if (type == "nukidora") return hasActor && (!hasPai || ev["pai"] == "N");
     if (type == "reach" || type == "reach_accepted") return hasActor;
     return type == "none" || type == "ryukyoku" ||
@@ -1157,14 +1179,20 @@ struct Bot {
 
     // A trailing dora announcement does not close a discard response window.
     json respond(const json& events) {
-        if (id < 0 || events.empty()) return {{"type", "none"}};
-        auto window = events.rbegin();
-        while (window != events.rend() && (*window)["type"] == "dora") ++window;
+        if (id < 0) return {{"type", "none"}};
+        auto lastEvent = events.rbegin();
+        while (lastEvent != events.rend() && (*lastEvent)["type"] == "hora_scores")
+            ++lastEvent;
+        if (lastEvent == events.rend()) return {{"type", "none"}};
+        auto window = lastEvent;
+        while (window != events.rend() &&
+               ((*window)["type"] == "dora" || (*window)["type"] == "hora_scores"))
+            ++window;
         if (window != events.rend() && (*window)["type"] == "dahai" &&
             (*window)["actor"] != id)
             return actOnOthersDahai(*window);
 
-        const json& last = events.back();
+        const json& last = *lastEvent;
         const std::string type = last.value("type", "");
         const int actor = last.value("actor", -1);
         if (type == "tsumo" && actor == id) return actOnTsumo();
@@ -1184,6 +1212,7 @@ struct Bot {
             if (ev["type"] == "start_game") seat = ev["id"].get<int>();
         }
         for (const auto& ev : events) {
+            if (ev["type"] == "hora_scores") continue;
             apply(ev);
             trackEvent(ev);
         }
