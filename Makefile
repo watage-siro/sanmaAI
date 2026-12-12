@@ -101,14 +101,14 @@ build/sim_fuzz: $(SIM_SRCS) engine/shanten.h engine/score.h engine/legal.h engin
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -Iengine -Isim -Ithird_party $(SIM_SRCS) sim/fuzz_main.cpp -o $@
 
-build/sim_run: $(SIM_SRCS) engine/shanten.h engine/score.h engine/legal.h engine/ev.h engine/defense.h sim/sim_types.h sim/engine.h sim/players.h third_party/nlohmann/json.hpp sim/run_main.cpp
+build/sim_run: $(SIM_SRCS) engine/shanten.h engine/score.h engine/legal.h engine/ev.h engine/defense.h sim/sim_types.h sim/dan_pt.h sim/engine.h sim/players.h third_party/nlohmann/json.hpp sim/run_main.cpp
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -Iengine -Isim -Ithird_party $(SIM_SRCS) sim/run_main.cpp -o $@
 
 sim_fuzz: build/sim_fuzz
 sim_run: build/sim_run
 
-build/test_sim: $(SIM_SRCS) engine/shanten.h engine/score.h engine/legal.h engine/ev.h engine/defense.h sim/sim_types.h sim/engine.h sim/players.h third_party/nlohmann/json.hpp tests/test_sim_engine.cpp
+build/test_sim: $(SIM_SRCS) engine/shanten.h engine/score.h engine/legal.h engine/ev.h engine/defense.h sim/sim_types.h sim/dan_pt.h sim/engine.h sim/players.h third_party/nlohmann/json.hpp tests/test_sim_engine.cpp
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -Iengine -Isim -Ithird_party $(SIM_SRCS) tests/test_sim_engine.cpp -o $@
 

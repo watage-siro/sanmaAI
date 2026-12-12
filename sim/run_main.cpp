@@ -30,6 +30,7 @@
 #include <string_view>
 #include <string>
 
+#include "dan_pt.h"
 #include "engine.h"
 #include "players.h"
 
@@ -67,11 +68,10 @@ struct RoleStats {
     long riichi = 0;
 
     void addHanchan(int place, int finalScore) {
-        static const double kBase[4] = {0, 175, 0, -205}; // Gou-2 table
         ++hanchan;
         placeCount[place]++;
         placeSum += place;
-        danPtSum += kBase[place] + (finalScore - 35000) / 1000.0;
+        danPtSum += danPtForPlace(place, finalScore);
     }
     void addKyoku(const KyokuOutcome& o, int seat) {
         ++kyoku;

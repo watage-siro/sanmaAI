@@ -243,6 +243,37 @@ int main() {
     }
 
     // ---- Part B: yakuman patterns ----
+    { // v3.0 §5.1: tenhou maximizes the multiplier over all 14 tiles.
+        auto ctx = baseCtx(E, E);
+        ctx.tsumo = ctx.tenhou = true;
+        auto triple = [&](const char* pattern, const ScoreResult& r) {
+            expect(pattern, r, 39, 0, 96000);
+            check(pattern, r.yakuman == 3 && yakuHan(r, pattern) == 26 &&
+                           yakuHan(r, "tenhou") == 13);
+        };
+        triple("kokushi musou", run({"1m","1m","9m","1p","9p","1s","9s",
+                "E","S","W","N","P","F"}, {}, "C", ctx));
+        triple("suuankou", run({"3p","3p","3p","5p","5p","5p","7s","7s",
+                "7s","9s","9s","5s","5s"}, {}, "9s", ctx));
+        triple("chuuren poutou", run({"1p","1p","1p","2p","2p","3p","4p",
+                "5p","6p","7p","9p","9p","9p"}, {}, "8p", ctx));
+    }
+    { // Chiihou keeps the actual draw.
+        auto ctx = baseCtx(S, E);
+        ctx.tsumo = ctx.chiihou = true;
+        auto r = run({"1m","1m","9m","1p","9p","1s","9s","E","S","W",
+                      "N","P","F"}, {}, "C", ctx);
+        expect("chiihou kokushi single wait", r, 26, 0, 48000);
+        check("chiihou fixed draw", r.yakuman == 2 &&
+              yakuHan(r, "kokushi musou") == 13 && yakuHan(r, "chiihou") == 13);
+    }
+    { // Ron completes the fourth wind triplet, so no suuankou.
+        auto r = run({"E","E","E","S","S","S","W","W","W","N","N",
+                      "P","P"}, {}, "N", baseCtx(S, E));
+        expect("daisuushi + tsuuiisou", r, 39, 0, 96000);
+        check("three yakuman child ron", r.yakuman == 3 && r.ronPoints == 96000 &&
+              yakuHan(r, "daisuushi") == 26 && yakuHan(r, "tsuuiisou") == 13);
+    }
     { // Kokushi, non-13-wait ron: closed pair of 1m, C missing.
       // Child ron = 32000.
         auto ctx = baseCtx(S, E);

@@ -19,11 +19,8 @@ namespace sim {
 struct KyokuOutcome {
     bool abort = false;      // kyushu kyuhai / suukaikan
     bool ryukyoku = false;   // exhaustive draw WITHOUT nagashi mangan
-    // Exhaustive draw settled by a nagashi mangan payment. Kept
-    // distinct from ryukyoku because the honba rule differs: the
-    // payment itself does not move honba, so without a dealer
-    // renchan the honba RESETS (win-like), while a plain draw
-    // always adds one (user-confirmed 2026-12-07).
+    // v3.0 §8 supersedes the 2026-12-07 reset ruling: nagashi
+    // preserves honba on dealer rotation, adds one on dealer tenpai.
     bool nagashiSettled = false;
     bool dealerRepeat = false;
     std::array<int, 3> delta{}; // score change over the kyoku
@@ -32,7 +29,9 @@ struct KyokuOutcome {
     std::array<int, 3> winHandPoints{}; // hand points (excl. honba/sticks)
     std::array<int, 3> dealIn{};      // dealt into a ron (discarder / nuki)
     std::array<bool, 3> tenpai{};     // tenpai at exhaustive draw
-    int nagashi = -1;                 // nagashi mangan winner seat, or -1
+    int nagashi = -1; // first winner from dealer, or -1 (compatibility)
+    std::array<bool, 3> nagashiWinners{};
+    std::array<int, 3> nagashiDeltas(int dealer) const;
 };
 
 struct EngineOptions {
