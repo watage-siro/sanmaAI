@@ -1,6 +1,7 @@
 // sim_run: hanchan runner + stats.
 //   --games N              hanchan count (with --crn: wall-seed sets)
 //   --ev-seat-profile P    live | sim | none (default sim)
+//   --environment l0|l1    heuristic (default) or fixed EV opponents (CRN only)
 //   --ev-seat K            EV seat when not using --crn (default 0)
 //   --seed S               base seed (default 1)
 //   --crn                  common random numbers: per seed, 3 hanchan
@@ -112,6 +113,7 @@ int main(int argc, char** argv) {
     long games = 30;
     uint64_t seed = 1;
     std::string profile = "sim";
+    std::string environment = "l0";
     int evSeat = 0;
     bool crn = false;
     bool validate = false;
@@ -133,6 +135,8 @@ int main(int argc, char** argv) {
                 return 2;
         } else if (!std::strcmp(argv[i], "--ev-seat-profile") && i + 1 < argc)
             profile = argv[++i];
+        else if (!std::strcmp(argv[i], "--environment"))
+            environment = ++i < argc ? argv[i] : "";
         else if (!std::strcmp(argv[i], "--ev-seat")) {
             if (!readInteger(argc, argv, i, evSeat, 0, 2)) return 2;
         } else if (!std::strcmp(argv[i], "--crn"))
@@ -175,6 +179,11 @@ int main(int argc, char** argv) {
             }
             evLatencyPath = argv[++i];
         }
+    }
+    const bool l1 = environment == "l1";
+    if ((!l1 && environment != "l0") || (l1 && (!crn || profile == "none"))) {
+        std::fprintf(stderr, "--environment must be l0 or l1 (l1 requires --crn and an EV profile)\n");
+        return 2;
     }
     if (!tracePath.empty()) evDefense = true; // trace implies ON
     if (profile != "live" && profile != "sim" && profile != "none") {
@@ -239,7 +248,13 @@ int main(int argc, char** argv) {
     heur.setPhase5(l0Phase5);
     EvPlayer evLive(liveProfile);
     EvPlayer evSim(simProfile);
-    RoleStats evStats, heurStats;
+    // Keep controls independent of target overrides, trace streams and counters.
+    EvProfile control = evSimProfile();
+    control.defense = control.phase5 = control.nukiValue = true;
+    control.params.commonTurnCapEnabled = control.params.commonTurnEnabled = true;
+    control.defenseValidate = validate;
+    EvPlayer controls[] = {EvPlayer(control), EvPlayer(control)};
+    RoleStats evStats, opponentStats;
     RoleStats seatStats[3];
     long u07 = 0, paoU03 = 0, paoSettlements = 0;
     long totalHanchan = 0, totalViolations = 0, totalFallbacks = 0;
@@ -258,7 +273,7 @@ int main(int argc, char** argv) {
         const auto pl = placementsOf(res.finalScores);
         for (int s = 0; s < 3; ++s) {
             seatStats[s].addHanchan(pl[s], res.finalScores[s]);
-            RoleStats& rs = (s == evSeatIdx) ? evStats : heurStats;
+            RoleStats& rs = (s == evSeatIdx) ? evStats : opponentStats;
             rs.addHanchan(pl[s], res.finalScores[s]);
             for (const auto& o : res.kyoku) {
                 rs.addKyoku(o, s);
@@ -278,6 +293,10 @@ int main(int argc, char** argv) {
             for (int rot = 0; rot < 3; ++rot) {
                 std::array<Player*, 3> lineup{&heur, &heur, &heur};
                 lineup[rot] = ev;
+                if (l1) {
+                    lineup[(rot + 1) % 3] = &controls[0];
+                    lineup[(rot + 2) % 3] = &controls[1];
+                }
                 runOne(lineup, rot, base);
             }
         }
@@ -299,10 +318,11 @@ int main(int argc, char** argv) {
                 (unsigned long long)seed, secs,
                 secs > 0 ? totalHanchan / secs : 0.0, totalViolations,
                 totalFallbacks);
+    std::printf("environment=%s\n", environment.c_str());
     std::printf("pao_u03=%ld pao_settlements=%ld u07=%ld\n", paoU03, paoSettlements, u07);
     if (profile != "none") {
         evStats.print(profile == "live" ? "ev-live" : "ev-sim");
-        heurStats.print("heuristic");
+        opponentStats.print(l1 ? "control-sim" : "heuristic");
     }
     if (evDefense && profile != "none") {
         const sanma::DefenseCounters& dc =
@@ -328,7 +348,11 @@ int main(int argc, char** argv) {
         const auto& dc = (profile == "live" ? evLive : evSim).defenseCounters();
         std::printf("defense_phase5: %s\n", dc.phase5Json().c_str());
     }
-    if (l0Phase5)
+    if (l1) {
+        for (int i = 0; i < 2; ++i)
+            std::printf("control_phase5: offset=%d %s\n", i + 1,
+                        controls[i].defenseCounters().phase5Json().c_str());
+    } else if (l0Phase5)
         std::printf("l0_phase5: %s\n", heur.defenseCounters().phase5Json().c_str());
     for (int s = 0; s < 3; ++s) {
         char label[32];

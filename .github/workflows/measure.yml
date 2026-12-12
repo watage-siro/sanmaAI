@@ -42,14 +42,23 @@ on:
           - sim
           - live
         default: sim
+      environment:
+        description: "Opponent lineup"
+        type: choice
+        options: [l0, l1]
+        default: l0
       validate:
         description: "Run sim_run with --validate"
         type: boolean
         default: true
       defense:
-        description: "Run the EV seat with defense ON (--ev-defense + trace)"
+        description: "Run the EV seat with defense ON (--ev-defense)"
         type: boolean
         default: false
+      defense_trace:
+        description: "Record defense trace when defense is enabled"
+        type: boolean
+        default: true
       phase5:
         description: "Phase 5 for EV (shipped default ON, false explicitly opts out)"
         type: boolean
@@ -105,6 +114,8 @@ jobs:
 
       - name: Run chunk ${{ matrix.chunk }}
         env:
+          ENVIRONMENT: ${{ inputs.environment }}
+          DEFENSE_TRACE: ${{ inputs.defense_trace && '1' || '0' }}
           VALIDATE: ${{ inputs.validate && '1' || '0' }}
           DEFENSE: ${{ inputs.defense && '1' || '0' }}
           PHASE5: ${{ inputs.phase5 && '1' || '0' }}

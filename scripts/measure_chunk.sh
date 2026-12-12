@@ -24,15 +24,15 @@
 #   measure-<base_seed>-chunk<idx>.log    header + sim_run stdout/stderr
 #   measure-<base_seed>-chunk<idx>.jsonl  sim_run --log (mjai JSONL)
 #   measure-<base_seed>-chunk<idx>.trace.jsonl  defense decision trace
-#                                         (only when DEFENSE is on)
+#                                         (only when DEFENSE and DEFENSE_TRACE are on)
 #   measure-<base_seed>-chunk<idx>.latency.jsonl  root EV latency (only when EV_LATENCY=1)
 # The log header records the flag variables below (unset if absent).
 #
 # Optional env:
 #   VALIDATE=1|0   pass --validate to sim_run (default 1)
-#   DEFENSE=1|0    pass --ev-defense + --defense-trace to sim_run
-#                  (default 0; unset/0 keeps the exact pre-defense
-#                  command line, so OFF measurements are unchanged)
+#   ENVIRONMENT=l0|l1  opponent lineup (default l0)
+#   DEFENSE=1|0    pass --ev-defense (default 0)
+#   DEFENSE_TRACE=1|0  write trace when defense is on (default 1)
 #   COMMON_TURN_CAP=1/true enables the cap, 0/false explicitly disables it.
 #   Unset COMMON_TURN_CAP follows the shipped default (ON).
 #   COMMON_TURN=1/true enables common T, 0/false explicitly disables it.
@@ -56,6 +56,17 @@ if [ $# -ne 5 ]; then
   exit 2
 fi
 IDX=$1; BASE=$2; GAMES=$3; PROFILE=$4; OUT_DIR=$5
+
+ENVIRONMENT=${ENVIRONMENT:-l0}
+DEFENSE_TRACE=${DEFENSE_TRACE:-1}
+case "$ENVIRONMENT" in
+  l0|l1) ;;
+  *) echo "invalid ENVIRONMENT" >&2; exit 2 ;;
+esac
+case "$DEFENSE_TRACE" in
+  1|true|0|false) ;;
+  *) echo "invalid DEFENSE_TRACE" >&2; exit 2 ;;
+esac
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SIM_RUN=${SIM_RUN:-"$ROOT/build/sim_run"}
@@ -82,19 +93,22 @@ JSONL="$OUT_DIR/${NAME}.jsonl"
 
 {
   echo "=== chunk $IDX: sets $START..$((START + GAMES - 1)) seed=$CHUNK_SEED games=$GAMES ==="
-  printf 'VALIDATE=%s DEFENSE=%s COMMON_TURN_CAP=%s COMMON_TURN=%s EV_LATENCY=%s NUKI_VALUE=%s NUKI_LOG=%s PHASE5=%s L0_PHASE5=%s\n' \
+  printf 'VALIDATE=%s DEFENSE=%s COMMON_TURN_CAP=%s COMMON_TURN=%s EV_LATENCY=%s NUKI_VALUE=%s NUKI_LOG=%s PHASE5=%s L0_PHASE5=%s ENVIRONMENT=%s DEFENSE_TRACE=%s\n' \
     "${VALIDATE-unset}" "${DEFENSE-unset}" "${COMMON_TURN_CAP-unset}" \
     "${COMMON_TURN-unset}" "${EV_LATENCY-unset}" "${NUKI_VALUE-unset}" "${NUKI_LOG-unset}" \
-    "${PHASE5-unset}" "${L0_PHASE5-unset}"
+    "${PHASE5-unset}" "${L0_PHASE5-unset}" "$ENVIRONMENT" "$DEFENSE_TRACE"
 } > "$LOG"
 
-ARGS="--games $GAMES --ev-seat-profile $PROFILE --seed $CHUNK_SEED --crn --log $JSONL"
+ARGS="--games $GAMES --ev-seat-profile $PROFILE --seed $CHUNK_SEED --crn --environment $ENVIRONMENT"
+LOG_ARGS=(--log "$JSONL")
 if [ "${VALIDATE:-1}" = "1" ] || [ "${VALIDATE:-1}" = "true" ]; then
   ARGS="$ARGS --validate"
 fi
 if [ "${DEFENSE:-0}" = "1" ] || [ "${DEFENSE:-0}" = "true" ]; then
-  TRACE="$OUT_DIR/${NAME}.trace.jsonl"
-  ARGS="$ARGS --ev-defense --defense-trace $TRACE"
+  ARGS="$ARGS --ev-defense"
+  if [ "$DEFENSE_TRACE" = "1" ] || [ "$DEFENSE_TRACE" = "true" ]; then
+    LOG_ARGS+=(--defense-trace "$OUT_DIR/${NAME}.trace.jsonl")
+  fi
 fi
 case "${PHASE5:-}" in
   1|true) ARGS="$ARGS --ev-phase5" ;;
@@ -126,7 +140,7 @@ if [ "${NUKI_LOG:-0}" = "1" ]; then
 fi
 
 # shellcheck disable=SC2086
-"$SIM_RUN" $ARGS "${LATENCY_ARGS[@]}" "${NUKI_ARGS[@]}" >> "$LOG" 2>&1
+"$SIM_RUN" $ARGS "${LOG_ARGS[@]}" "${LATENCY_ARGS[@]}" "${NUKI_ARGS[@]}" >> "$LOG" 2>&1
 RC=$?
 echo "=== chunk $IDX done exit=$RC ===" >> "$LOG"
 exit $RC
