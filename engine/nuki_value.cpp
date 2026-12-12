@@ -189,8 +189,23 @@ NukiFeatures computeNukiFeatures(const Counts& hand, const NukiContext& ctx) {
     return f;
 }
 
-// Placeholder. Stage B2 will fit coefficients and record provenance here.
-const NukiValueModel kNukiValueModel{{}, 1e100};
+// Fitted 2026-12-12 (stage B2): ridge (lambda=1 by 5-fold CV on
+// standardized features) on 640 train positions, target = one-step
+// replenishment-expansion delta clipped to +-200; 320 validation
+// positions (disjoint wall seeds): RMSE 78.0, corr 0.501, threshold
+// 15 = ceil(0.15*RMSE_val/5)*5 (rule fixed before this data).
+// At thr=15 validation selects 82/320, mean true delta +30.5.
+// Generator: tools/nuki_ref.cpp; fit: nuki-guard/fit_nuki.py.
+const NukiValueModel kNukiValueModel{{
+    135.329517, -34.079233, -34.079233, -58.210509, 39.707065, 5.609512,
+    20.903403, -23.191380, 144.905774, -95.509963, -4.045331, 34.839916,
+    -25.631517, -33.103128, 27.752960, 6.019358, -10.631040, 35.964580,
+    14.911261, 49.802537, -11.641821, -164.020529, 645.489266, 80.474922,
+    -84.366379, 0.000000, 0.000000, -2.691529, 8.074586, 0.000000,
+    -15.704407, -34.079233, -24.159606, 19.301502, 13.331525, -29.226166,
+    6.573225, -5.609512, -29.763488, -4.349475, -271.224101, -77.047360,
+    25.728363, 41.798419, -122.153724, 25.728363, -47.662822, -80.972327},
+    15.0};
 
 double estimateNukiDelta(const NukiFeatures& f) {
     return std::inner_product(f.x.begin(), f.x.end(), kNukiValueModel.coef.begin(), 0.0);

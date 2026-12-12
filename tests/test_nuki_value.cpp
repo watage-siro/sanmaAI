@@ -43,8 +43,14 @@ int main() {
               "hold thresholds");
         check(x[44] == x[42]*x[9] && x[46] == x[23]*x[19] && x[47] == x[2]*x[17],
               "feature interactions");
-        check(estimateNukiDelta(f) == 0, "placeholder");
+        check(std::isfinite(estimateNukiDelta(f)), "finite estimate");
     }
+    // Regression anchors (default context): example6 reference delta
+    // +79 must clear the threshold; example8 (-108, chiitoi) must not.
+    check(estimateNukiDelta(computeNukiFeatures(ex6, ctx)) >
+          kNukiValueModel.threshold, "example6 selects nuki");
+    check(estimateNukiDelta(computeNukiFeatures(ex8, ctx)) <
+          kNukiValueModel.threshold, "example8 holds");
     const auto sixPairs = hand("1m 1m 9m 9m 1p 1p 9p 9p 1s 1s P P E C");
     const auto noNorth = computeNukiFeatures(sixPairs, ctx);
     check(noNorth.x[37] == 6 && noNorth.x[38] == 1 && noNorth.x[39] == 3,
