@@ -583,7 +583,7 @@ static void testWestThreeRepeat() {
     EngineOptions opt;
     opt.validate = true;
     opt.log = &log;
-    const auto res = playHanchan({&a, &b, &c}, 55, opt);
+    const auto res = playHanchan({&a, &b, &c}, 4698, opt);
     std::vector<json> starts;
     for (const auto& e : parseLog(log.str()))
         if (e.value("type", "") == "start_kyoku") starts.push_back(e);
@@ -598,7 +598,7 @@ static void testWestThreeRepeat() {
           starts.size() >= 10 && starts[9]["bakaze"] == "W" &&
           starts[9]["kyoku"] == 3 && starts[9]["oya"] == 2 &&
           starts[9]["honba"] == starts[8].at("honba").get<int>() + 1 &&
-          starts[9]["scores"] == json::array({28000, 38000, 39000}));
+          starts[9]["scores"] == json::array({30000, 36000, 39000}));
 }
 
 static void testWestSuddenDeath() {
@@ -1951,7 +1951,7 @@ public:
 
 static void testSuukaikanAbortPriority() {
     // Mined from the same seed series as testSuukaikanRonPriority.
-    constexpr uint64_t seed = 3 * 49979693ULL + 13;
+    constexpr uint64_t seed = 91 * 49979693ULL + 13;
     KanPonProbe p0, p1, p2;
     std::array<Player*, 3> lineup{&p0, &p1, &p2};
     std::ostringstream log;
@@ -4649,26 +4649,22 @@ static std::array<int, 3> scoresOf(const json& e) {
 }
 
 static void testRiichiDepositRonVoided() {
-    // Mined fixture: Flex hanchan, seedBase = 2497*104729+11
-    // (this file's scenario-mining convention), kyoku 7 (East 2):
-    // seat 1 (91700) declares riichi and seat 0 rons the
-    // declaration discard for a 2600 hand. Pre-fix behaviour
-    // charged the declarer the 1000 deposit on top and paid it
-    // to the winner through the pool (settled 4000 / 88100 /
-    // 12900); post-fix the deposit never moves and the winner
-    // receives the hand value only.
+    // South 2: seat 0 stays dama so that the only declaration is
+    // seat 1's ronned 5p. With zero honba and an empty pool the
+    // entire transfer must be exactly the 2600 hand value.
     std::ostringstream log;
-    FlexPlayer f0, f1, f2;
+    DamaRonner f0;
+    FlexPlayer f1, f2;
     std::array<Player*, 3> lu{&f0, &f1, &f2};
     EngineOptions opt;
     opt.log = &log;
-    playHanchan(lu, 2497ULL * 104729 + 11, opt);
-    const std::vector<json> kev = kyokuSlice(parseLog(log.str()), 7);
+    playHanchan(lu, 356ULL * 104729 + 11, opt);
+    const std::vector<json> kev = kyokuSlice(parseLog(log.str()), 10);
     check("AA decl-ron: fixture kyoku found", kev.size() > 4);
     if (kev.size() <= 4) return;
     check("AA decl-ron: start scores and empty pool",
-          scoresOf(kev[0]) == std::array<int, 3>{400, 91700, 12900} &&
-              kev[0].value("kyotaku", -1) == 0);
+          scoresOf(kev[0]) == std::array<int, 3>{6700, 32800, 65500} &&
+              kev[0].value("honba", -1) == 0 && kev[0].value("kyotaku", -1) == 0);
     int reachCount = 0, acceptedCount = 0, horaCount = 0;
     std::array<int, 3> horaDeltas{};
     bool horaSeen = false;
@@ -4700,7 +4696,7 @@ static void testRiichiDepositRonVoided() {
           horaDeltas == std::array<int, 3>{2600, -2600, 0});
     check("AA decl-ron: settled scores carry no deposit",
           settledSeen &&
-              settled == std::array<int, 3>{3000, 89100, 12900});
+              settled == std::array<int, 3>{9300, 30200, 65500});
     sanma::PublicTracker tr;
     for (const auto& e : kev) feedTrackerEvent(tr, e);
     check("AA decl-ron: tracker has declarer declared, never "
@@ -4750,14 +4746,9 @@ static void testRiichiDepositAcceptedOnPass() {
 }
 
 static void testRiichiDepositDoubleRonVoided() {
-    // Mined fixture: HeuristicPlayer hanchan, seed 44 (base
-    // 44*7919+13), kyoku 5 (East 3): seats 0 and 1 are already
-    // accepted riichi (2 sticks pooled) when seat 2 declares and
-    // BOTH rons its declaration discard (5s, 12000 each). The
-    // voided declaration takes no deposit; the pre-declaration
-    // pool goes to the winner nearest the discarder (seat 0).
-    // Pre-fix behaviour charged seat 2 the deposit and paid it
-    // to seat 0 through the pool (66100 / 35000 / 3900).
+    // East 3, two honba. Both opponents have accepted riichi when
+    // seat 2 declares on 5s. Seat 0 gets 16000 plus both honba and
+    // the two existing sticks, seat 1 gets 8000. No third deposit.
     std::ostringstream log;
     HeuristicPlayer h0, h1, h2;
     std::array<Player*, 3> lu{&h0, &h1, &h2};
@@ -4770,8 +4761,8 @@ static void testRiichiDepositDoubleRonVoided() {
     check("AA decl-dblron: fixture kyoku found", kev.size() > 4);
     if (kev.size() <= 4) return;
     check("AA decl-dblron: start scores and empty pool",
-          scoresOf(kev[0]) == std::array<int, 3>{52100, 24000, 28900} &&
-              kev[0].value("kyotaku", -1) == 0);
+          scoresOf(kev[0]) == std::array<int, 3>{16300, 41800, 46900} &&
+              kev[0].value("honba", -1) == 2 && kev[0].value("kyotaku", -1) == 0);
     int declReach = 0, declAccepted = 0, oppAccepted = 0, horas = 0;
     std::array<int, 3> horaScores{-1, -1, -1};
     bool deltasOk = true;
@@ -4784,8 +4775,8 @@ static void testRiichiDepositDoubleRonVoided() {
         if (t == "hora" && e.value("target", -1) == 2) {
             ++horas;
             const std::array<int, 3> want =
-                actor == 0 ? std::array<int, 3>{12000, 0, -12000}
-                           : std::array<int, 3>{0, 12000, -12000};
+                actor == 0 ? std::array<int, 3>{16400, 0, -16400}
+                           : std::array<int, 3>{0, 8000, -8000};
             for (int p = 0; p < 3; ++p)
                 if (e["deltas"][p].get<int>() != want[p]) deltasOk = false;
         }
@@ -4798,155 +4789,142 @@ static void testRiichiDepositDoubleRonVoided() {
     check("AA decl-dblron: exactly two rons on the declaration",
           horas == 2 && deltasOk);
     check("AA decl-dblron: settled scores carry no deposit",
-          horaScores == std::array<int, 3>{65100, 35000, 4900});
+          horaScores == std::array<int, 3>{33700, 48800, 22500});
     const std::vector<json> next = kyokuSlice(events, 6);
     check("AA decl-dblron: pool settled, nothing carries",
           !next.empty() && next[0].value("kyotaku", -1) == 0 &&
               scoresOf(next[0]) ==
-                  std::array<int, 3>{65100, 35000, 4900});
+                  std::array<int, 3>{33700, 48800, 22500});
     check("AA decl-dblron: violation-free", res.violations == 0);
 }
 
 static void testAllLastDealerTopStop() {
-    auto run = [](uint64_t seed, HanchanResult& res) {
+    std::vector<json> starts;
+    auto run = [&starts](uint64_t seed, HanchanResult& res) {
         HeuristicPlayer h0, h1, h2;
         std::array<Player*, 3> lu{&h0, &h1, &h2};
+        std::ostringstream log;
         EngineOptions opt;
+        opt.log = &log;
         opt.validate = true;
         res = playHanchan(lu, seed * 7919 + 13, opt);
+        starts.clear();
+        for (const auto& e : parseLog(log.str()))
+            if (e.value("type", "") == "start_kyoku") starts.push_back(e);
     };
     const std::string tag = "AA all-last stop: ";
     auto chk = [&tag](const std::string& name, bool ok) {
         check((tag + name).c_str(), ok);
     };
-    // (1) Dealer WIN at South 3 while top (seed 137): the
-    // hanchan ends at 8 kyoku; pre-fix it renchanned to 9.
+    // (1) Dealer WIN at South 3 while top (seed 19).
     {
         HanchanResult res;
-        run(137, res);
+        run(19, res);
         chk("win fixture meets renchan condition",
-              res.kyoku.size() >= 8 && res.kyoku[7].dealerRepeat);
+              res.kyoku.size() >= 8 && res.kyoku[7].dealerRepeat &&
+                  res.kyoku[7].wins[2] > 0 && starts.size() >= 8 &&
+                  starts[7].value("bakaze", "") == "S" &&
+                  starts[7].value("kyoku", 0) == 3);
         chk("dealer win at top ends the hanchan",
               res.kyoku.size() == 8);
         chk("win-case final scores",
-              res.finalScores == std::array<int, 3>{46900, 11100, 47000});
+              res.finalScores == std::array<int, 3>{23300, 30100, 51600});
         chk("win case violation-free", res.violations == 0);
     }
     // (2) Dealer TENPAI at an exhaustive draw at South 3 while
-    // top (seed 9): ends at 6 kyoku; the 4 pooled sticks (1
+    // top (seed 5498): ends at 7 kyoku; the 4 pooled sticks (1
     // carried + 3 declared in the kyoku) go to the top dealer.
     {
         HanchanResult res;
-        run(9, res);
+        run(5498, res);
         chk("tenpai fixture is a dealer-tenpai draw",
-              res.kyoku.size() >= 6 && res.kyoku[5].ryukyoku &&
-                  res.kyoku[5].tenpai[2]);
+              res.kyoku.size() >= 7 && res.kyoku[6].ryukyoku &&
+                  res.kyoku[6].tenpai[2] && res.kyoku[6].dealerRepeat &&
+                  starts.size() >= 7 && starts[6].value("bakaze", "") == "S" &&
+                  starts[6].value("kyoku", 0) == 3 &&
+                  starts[6].value("kyotaku", -1) == 1 &&
+                  scoresOf(starts[6]) == std::array<int, 3>{34500, 5300, 64200} &&
+                  res.kyoku[6].riichiDeclared == std::array<int, 3>{1, 1, 1} &&
+                  res.kyoku[6].delta == std::array<int, 3>{-1000, -1000, -1000});
         chk("dealer tenpai at top ends the hanchan",
-              res.kyoku.size() == 6);
+              res.kyoku.size() == 7);
         chk("tenpai-case final scores (leftover pool to "
                   "top)",
-              res.finalScores == std::array<int, 3>{28200, 24900, 51900});
+              res.finalScores == std::array<int, 3>{33500, 4300, 67200});
         chk("tenpai case violation-free", res.violations == 0);
     }
     // (3) Renchan condition met at South 3 but the dealer is
-    // NOT top (seed 23: dealer 41500 < seat 0's 44200): the
+    // NOT top (seed 63: dealer 44800 < seat 0's 49700): the
     // hanchan continues into the repeat kyoku.
     {
         HanchanResult res;
-        run(23, res);
+        run(63, res);
         chk("not-top fixture meets renchan condition",
               res.kyoku.size() >= 10 && res.kyoku[9].dealerRepeat);
         chk("not-top dealer renchans at South 3",
-              res.kyoku.size() == 11);
+              res.kyoku.size() == 11 && starts.size() == 11 &&
+                  starts[10].value("bakaze", "") == "S" &&
+                  starts[10].value("kyoku", 0) == 3 &&
+                  starts[10].value("oya", -1) == 2 &&
+                  starts[10].value("honba", -1) == 2 &&
+                  scoresOf(starts[10]) == std::array<int, 3>{49700, 10500, 44800});
         chk("not-top final scores",
-              res.finalScores == std::array<int, 3>{44200, 27500, 33300});
+              res.finalScores == std::array<int, 3>{55300, 4900, 44800});
         chk("not-top case violation-free", res.violations == 0);
     }
-    // (4) Dealer tied on points at South 3 but seat-order 2nd
-    // (seed 82126): the dealer (seat 2) wins S3 and ends level
-    // with seat 1 at 44500; ties rank by seat order from the
-    // first dealer, so the dealer is NOT top and renchans (the
-    // hanchan runs to 8 kyoku). A naive "tied for top = top"
-    // reading would have stopped it at 7.
+    // (4) Seat 2 wins South 3 and ties seat 1 at 44900. Seat 1
+    // ranks first by seat order, so the dealer repeats at one honba.
     {
-        std::ostringstream log;
-        HeuristicPlayer h0, h1, h2;
-        std::array<Player*, 3> lu{&h0, &h1, &h2};
-        EngineOptions opt;
-        opt.log = &log;
-        opt.validate = true;
-        const HanchanResult res =
-            playHanchan(lu, 82126ULL * 7919 + 13, opt);
+        HanchanResult res;
+        run(768, res);
         chk("tie fixture meets renchan condition",
-            res.kyoku.size() >= 7 && res.kyoku[6].dealerRepeat &&
-                res.kyoku[6].wins[2] > 0);
+            res.kyoku.size() >= 8 && res.kyoku[7].dealerRepeat &&
+                res.kyoku[7].wins[2] > 0);
         chk("tied seat-order-2nd dealer renchans at South 3",
-            res.kyoku.size() == 8);
+            res.kyoku.size() == 9);
         chk("tie-case final scores",
-            res.finalScores == std::array<int, 3>{22100, 42400, 40500});
+            res.finalScores == std::array<int, 3>{10100, 44900, 50000});
         chk("tie case violation-free", res.violations == 0);
-        std::vector<json> sks;
-        for (const auto& e : parseLog(log.str()))
-            if (e.value("type", "") == "start_kyoku") sks.push_back(e);
         chk("tie repeat kyoku keeps dealer, honba and tied scores",
-            sks.size() == 8 && sks[7].value("oya", -1) == 2 &&
-                sks[7].value("honba", -1) == 1 &&
-                scoresOf(sks[7]) ==
-                    std::array<int, 3>{16000, 44500, 44500});
+            starts.size() == 9 && starts[8].value("bakaze", "") == "S" &&
+                starts[8].value("kyoku", 0) == 3 && starts[8].value("oya", -1) == 2 &&
+                starts[8].value("honba", -1) == 1 &&
+                scoresOf(starts[8]) ==
+                    std::array<int, 3>{15200, 44900, 44900});
     }
     // (5) Dealer top + renchan condition at a NON-final kyoku
-    // (seed 1, East 2): the stop does not apply, the dealer
+    // (seed 2, East 2): the stop does not apply, the dealer
     // renchans (same oya, honba 1 in the next start_kyoku).
     {
-        std::ostringstream log;
-        HeuristicPlayer h0, h1, h2;
-        std::array<Player*, 3> lu{&h0, &h1, &h2};
-        EngineOptions opt;
-        opt.log = &log;
-        playHanchan(lu, 1ULL * 7919 + 13, opt);
-        std::vector<json> sks;
-        for (const auto& e : parseLog(log.str()))
-            if (e.value("type", "") == "start_kyoku") sks.push_back(e);
+        HanchanResult res;
+        run(2, res);
         chk("non-final fixture has the renchan kyoku",
-              sks.size() >= 3 && sks[1].value("oya", -1) == 1 &&
-                  sks[2].value("oya", -1) == 1 &&
-                  sks[2].value("honba", -1) == 1);
+              res.violations == 0 && starts.size() >= 3 &&
+                  starts[1].value("oya", -1) == 1 &&
+                  starts[2].value("oya", -1) == 1 &&
+                  starts[2].value("honba", -1) == 1 &&
+                  scoresOf(starts[2]) == std::array<int, 3>{10000, 50000, 45000});
     }
-    // (6) Dealer WIN at South 3 while top but BELOW 40000
-    // (seed 11): South 3 is the all-last only once the top
-    // score reaches 40000 (user ruling 2026-12-10,
-    // interpretation B); below that West entry is pending, so
-    // the dealer renchans. Kyoku 9 is S3 honba 1, dealer seat 2
-    // wins to 39300 top; the hanchan continues into S3 honba 2
-    // (13 kyoku total). Under interpretation A (S3 always
-    // all-last) it would have ended at 10 kyoku.
+    // (6) South 3, one honba: the dealer wins to 39300 top.
+    // Below 40000 the dealer repeats at two honba (v3.0 §9).
     {
-        std::ostringstream log;
-        HeuristicPlayer h0, h1, h2;
-        std::array<Player*, 3> lu{&h0, &h1, &h2};
-        EngineOptions opt;
-        opt.log = &log;
-        opt.validate = true;
-        const HanchanResult res =
-            playHanchan(lu, 11ULL * 7919 + 13, opt);
+        HanchanResult res;
+        run(1108, res);
         chk("below-40000 fixture meets renchan condition",
-            res.kyoku.size() >= 10 && res.kyoku[9].dealerRepeat &&
-                res.kyoku[9].wins[2] > 0);
+            res.kyoku.size() >= 11 && res.kyoku[10].dealerRepeat &&
+                res.kyoku[10].wins[2] > 0);
         chk("dealer top below 40000 renchans at South 3",
-            res.kyoku.size() == 13);
+            res.kyoku.size() == 12);
         chk("below-40000 final scores",
-            res.finalScores == std::array<int, 3>{51500, 18100, 35400});
+            res.finalScores == std::array<int, 3>{35100, 44000, 25900});
         chk("below-40000 case violation-free", res.violations == 0);
-        std::vector<json> sks;
-        for (const auto& e : parseLog(log.str()))
-            if (e.value("type", "") == "start_kyoku") sks.push_back(e);
         chk("below-40000 repeat kyoku keeps dealer and honba",
-            sks.size() == 13 && sks[9].value("bakaze", "") == "S" &&
-                sks[9].value("kyoku", 0) == 3 &&
-                sks[10].value("oya", -1) == 2 &&
-                sks[10].value("honba", -1) == 2 &&
-                scoresOf(sks[10]) ==
-                    std::array<int, 3>{32500, 33200, 39300});
+            starts.size() == 12 && starts[10].value("bakaze", "") == "S" &&
+                starts[10].value("kyoku", 0) == 3 &&
+                starts[11].value("oya", -1) == 2 &&
+                starts[11].value("honba", -1) == 2 &&
+                scoresOf(starts[11]) ==
+                    std::array<int, 3>{35100, 30600, 39300});
     }
 }
 
@@ -6407,23 +6385,17 @@ static bool scanSituationalFixture(uint64_t hanchanSeed, int sSeat,
 }
 
 static void testSituationalNukiStacking() {
-    // Mined fixtures (seed search over this lineup, 2026-12-09):
-    // the natural conjunction -- situational-only win, nukied
-    // Norths, an indicator pointing at North -- is too rare for
-    // an in-suite search (2 hits in ~1,900 hanchan), so the test
-    // replays two mined hanchan and pins the payout in each.
-    // Seed 1879 is Codex's worked example verbatim (child winner,
-    // 30 fu): 5 han pays 8000; pre-fix it paid 3900 (3 han).
-    // Seed 501 is the dealer form (40 fu): 5 han mangan pays
-    // 12000; pre-fix it paid 7700 (3 han 40 fu).
+    // B4 fixtures, raw hanchan seeds. Both have two extracted Norths
+    // and a West indicator. Without stacking, the child (30 fu) would
+    // receive 3900 and the dealer (40 fu) 7700 instead of mangan.
     std::string dA, dB;
-    const bool okA = scanSituationalFixture(1879 * 104729 + 11, 1,
+    const bool okA = scanSituationalFixture(79794, 1,
                                             false, 30, 8000, dA);
     check("Y situational-only houtei ron stacks nukied Norths as "
           "indicator dora (worked example: child, 30 fu, 5 han / "
           "8000, not 3 han / 3900)",
           okA, dA);
-    const bool okB = scanSituationalFixture(501 * 104729 + 11, 0,
+    const bool okB = scanSituationalFixture(157052, 0,
                                             true, 40, 12000, dB);
     check("Y situational-only nuki stacking, dealer form (5 han "
           "mangan, not 3 han 40 fu)",
@@ -6561,7 +6533,7 @@ static void testPao() {
 }
 
 // §4: extracting the last North after riichi exhausts the tanki wait.
-// Seed 3831, East 1: keep 111234678s EEE N and tsumogiri after tenpai.
+// Seed 636, East 1: keep 999m 344445p 123s N and tsumogiri after tenpai.
 static void testExhaustiveNorthTanki() {
     struct Dealer : TsumogiriPlayer {
         bool declare = false;
@@ -6571,18 +6543,19 @@ static void testExhaustiveNorthTanki() {
         Action onDraw(const View& v) override {
             if (v.roundWind != 27 || v.dealer != 0 || v.honba != 0)
                 return TsumogiriPlayer::onDraw(v);
+            if (v.ownDraws <= 2) return {ActType::Nuki};
+            // Draws 3..15 build four sets. Draw 16 completes the last
+            // set, leaving the singleton North after discarding 6p.
+            constexpr int discards[] = {27, 20, 28, 32, 26, 23, 33, 21, 15, 27, 0, 28, 25};
+            if (v.ownDraws <= 15)
+                return {ActType::Discard, discards[v.ownDraws - 3]};
             switch (v.ownDraws) {
-                case 1: case 2: return {ActType::Nuki};
-                case 3: return {ActType::Discard, 31}; // white
-                case 4: return {ActType::Discard, 10}; // 2p
-                case 8: return {ActType::Discard, 15}; // 7p
-                case 9: return {ActType::Discard, 0};  // 1m
-                case 10: return {declare ? ActType::Riichi : ActType::Discard, 25};
-                case 12:
+                case 16: return {declare ? ActType::Riichi : ActType::Discard, 14};
+                case 19:
                     sawLastNorth = v.drawn.type == sanma::kNorth &&
                                    v.nuki[0] == 2 && v.riichi[0] == declare;
                     return {ActType::Nuki};
-                case 13: {
+                case 20: {
                     auto closed = countsOf(v.hand);
                     --closed[v.drawn.type];
                     checkedShape = v.nuki[0] == 3 && closed[sanma::kNorth] == 1 &&
@@ -6600,7 +6573,7 @@ static void testExhaustiveNorthTanki() {
         TsumogiriPlayer p1, p2;
         EngineOptions opt;
         opt.validate = true;
-        const auto result = playHanchan({&dealer, &p1, &p2}, 3831, opt);
+        const auto result = playHanchan({&dealer, &p1, &p2}, 636, opt);
         const auto& first = result.kyoku.front();
         check("Q North tanki: last North extracted, exhaustive draw",
               !result.violations && !result.fallbacks && dealer.sawLastNorth &&
