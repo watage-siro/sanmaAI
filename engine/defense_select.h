@@ -34,6 +34,7 @@
 //                                      fed back into selection)
 
 #include <array>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -325,7 +326,53 @@ bool defenseValidationMode();
 // selector (high-shanten bypass, evaluator fallbacks, nuki,
 // post-riichi tsumogiri): phase 4 keeps those paths' behavior
 // and only counts them (phase 5 scope).
+// Nuki targeting and phase-5 fallback activation only. Ankan counts.
+// Never use this predicate to restrict the opponents priced in p or L.
+inline bool phase5Threat(const SeatPublicInfo& s) {
+    return s.riichi || s.meldCount >= 2;
+}
+
+enum class Phase5Path { SimHighShanten, SimEvEmpty, BotEvEmpty, RootNonFinite, Count };
+
+struct Phase5Candidate {
+    int tile;
+    int heuristicRank;
+    bool kokushiBlocked;
+};
+
+struct Phase5Result {
+    bool valid = false;
+    std::string reason;
+    int threatCount = 0;
+    int legacyTile = -1, selectedTile = -1;
+    std::optional<double> minLoss;
+    int tieCount = 0;
+    bool allEqual = false, allZero = false, screenConflict = false, changed = false;
+    std::vector<Phase5Candidate> candidates;
+    std::vector<DiscardRisk> risks; // candidate order, empty unless scored
+    bool scored() const { return valid && minLoss.has_value(); }
+};
+
+// Reuse the legacy total order, including dora and red protection.
+std::vector<Phase5Candidate> phase5Rank(std::vector<DiscardEval> evals,
+    int seatWind, int roundWind, const std::vector<int>& dora,
+    const std::vector<int>& protectedTypes);
+
+Phase5Result selectPhase5Fallback(const LossContext& ctx,
+    const std::vector<Phase5Candidate>& candidates, int legacyPickTile,
+    bool screenApplies);
+
+struct Phase5Counts {
+    long enter = 0, threat = 0, scored = 0, degraded = 0, changed = 0;
+    long tie = 0, allEqual = 0, screenConflict = 0;
+};
+
 struct DefenseCounters {
+    std::array<Phase5Counts, static_cast<int>(Phase5Path::Count)> phase5{};
+    long riichiAnkan = 0, riichiNuki = 0, riichiAnkanSuukaikan = 0;
+    void addPhase5Fallback(Phase5Path path, const Phase5Result& r);
+    std::string phase5Json() const;
+
     long decisions = 0; // shared-selector runs (ON normal path)
     long fallbacks = 0; // whole-decision A0 fallbacks (6.4)
     long changedVsA0 = 0;
@@ -364,6 +411,9 @@ struct DefenseTraceContext {
     int honba = 0;
     int remainingDraws = 0;
 };
+
+std::string phase5TraceJson(const DefenseTraceContext& tc, Phase5Path path,
+    const Phase5Result& r, int oldA0PrimeTile = -1);
 
 // fallbackAction (must-fix 2): on a whole-decision fallback
 // the callers emit the trace only after the legacy decision is

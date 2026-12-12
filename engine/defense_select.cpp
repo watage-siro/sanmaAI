@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <iomanip>
+#include <sstream>
 
 namespace sanma {
 
@@ -790,6 +792,138 @@ std::string selectionTraceJson(const DefenseTraceContext& tc,
     }
     s += "}";
     return s;
+}
+
+std::vector<Phase5Candidate> phase5Rank(std::vector<DiscardEval> evals,
+    int seatWind, int roundWind, const std::vector<int>& dora,
+    const std::vector<int>& protectedTypes) {
+    std::vector<Phase5Candidate> ranked;
+    while (!evals.empty()) {
+        const int tile = pickDiscardFromEvals(evals, seatWind, roundWind, dora, protectedTypes);
+        auto it = std::find_if(evals.begin(), evals.end(),
+                               [tile](const DiscardEval& e) { return e.tile == tile; });
+        if (it == evals.end()) return {};
+        ranked.push_back({tile, static_cast<int>(ranked.size()), false});
+        evals.erase(it);
+    }
+    return ranked;
+}
+
+Phase5Result selectPhase5Fallback(const LossContext& ctx,
+    const std::vector<Phase5Candidate>& candidates, int legacyPickTile,
+    bool screenApplies) {
+    Phase5Result r;
+    r.candidates = candidates;
+    r.legacyTile = r.selectedTile = legacyPickTile;
+    if (ctx.info && ctx.self >= 0 && ctx.self < 3)
+        for (int q = 0; q < 3; ++q)
+            if (q != ctx.self && phase5Threat(ctx.info->seats[q])) ++r.threatCount;
+    if (!lossContextOk(ctx, r.reason)) return r;
+    auto fail = [&](const char* why) {
+        r.reason = why;
+        return r;
+    };
+    if (candidates.empty()) return fail("empty candidates");
+    Counts seen{};
+    for (const auto& c : candidates) {
+        if (c.tile < 0 || c.tile >= kTileTypes || (c.tile > 0 && c.tile < 8))
+            return fail("invalid tile");
+        if (seen[c.tile]++) return fail("duplicate tile");
+        if (!ctx.ownHand[c.tile]) return fail("tile absent from hand");
+    }
+    if (legacyPickTile < 0 || legacyPickTile >= kTileTypes || !seen[legacyPickTile])
+        return fail("legacy pick outside candidates");
+    if (!r.threatCount) {
+        r.valid = true;
+        return r;
+    }
+
+    std::vector<DiscardRisk> risks;
+    for (const auto& c : candidates) {
+        auto risk = evaluateDiscardRisk(ctx, c.tile);
+        if (!risk.valid || !std::isfinite(risk.L)) return fail("invalid candidate loss");
+        risks.push_back(risk);
+    }
+    r.valid = true;
+    r.risks = std::move(risks);
+    r.minLoss = std::min_element(r.risks.begin(), r.risks.end(),
+        [](const DiscardRisk& a, const DiscardRisk& b) { return a.L < b.L; })->L;
+    const Phase5Candidate *best = nullptr, *open = nullptr;
+    bool legacyTied = false, anyOpen = false;
+    for (size_t i = 0; i < candidates.size(); ++i) {
+        const auto& c = candidates[i];
+        anyOpen |= !c.kokushiBlocked;
+        if (r.risks[i].L != *r.minLoss) continue;
+        ++r.tieCount;
+        legacyTied |= c.tile == legacyPickTile;
+        if (!best || c.heuristicRank < best->heuristicRank) best = &c;
+        if (!c.kokushiBlocked && (!open || c.heuristicRank < open->heuristicRank))
+            open = &c;
+    }
+    r.allEqual = r.tieCount == static_cast<int>(candidates.size());
+    r.allZero = r.allEqual && *r.minLoss == 0;
+    r.screenConflict = screenApplies && !open && anyOpen;
+    if (!legacyTied) r.selectedTile = (screenApplies && open ? open : best)->tile;
+    r.changed = r.selectedTile != legacyPickTile;
+    return r;
+}
+
+static constexpr const char* phase5Names[] = {
+    "simHighShanten", "simEvEmpty", "botEvEmpty", "rootNonFinite"
+};
+
+void DefenseCounters::addPhase5Fallback(Phase5Path path, const Phase5Result& r) {
+    auto& p = phase5.at(static_cast<size_t>(path));
+    ++p.enter;
+    p.threat += r.threatCount > 0;
+    p.scored += r.scored();
+    p.degraded += !r.valid;
+    p.changed += r.changed;
+    p.tie += r.tieCount > 1;
+    p.allEqual += r.allEqual;
+    p.screenConflict += r.screenConflict;
+}
+
+std::string DefenseCounters::phase5Json() const {
+    std::ostringstream s;
+    s << "{\"riichi_ankan\":" << riichiAnkan << ",\"riichi_nuki\":" << riichiNuki
+      << ",\"riichi_ankan_suukaikan\":" << riichiAnkanSuukaikan;
+    for (size_t i = 0; i < phase5.size(); ++i) {
+        const auto& p = phase5[i];
+        s << ",\"" << phase5Names[i] << "\":{\"enter\":" << p.enter
+          << ",\"threat\":" << p.threat << ",\"scored\":" << p.scored
+          << ",\"degraded\":" << p.degraded << ",\"changed\":" << p.changed
+          << ",\"tie\":" << p.tie << ",\"all_equal\":" << p.allEqual
+          << ",\"screen_conflict\":" << p.screenConflict << "}";
+    }
+    return s.str() + "}";
+}
+
+std::string phase5TraceJson(const DefenseTraceContext& tc, Phase5Path path,
+    const Phase5Result& r, int oldA0PrimeTile) {
+    std::ostringstream s;
+    s << std::boolalpha << std::setprecision(17)
+      << "{\"type\":\"defense_phase5_fallback\",\"source\":" << std::quoted(tc.source)
+      << ",\"decision_index\":" << tc.decisionIndex << ",\"seat\":" << tc.seat
+      << ",\"path\":" << std::quoted(phase5Names[static_cast<size_t>(path)])
+      << ",\"threat_count\":" << r.threatCount << ",\"legacy_tile\":" << r.legacyTile
+      << ",\"selected_tile\":" << r.selectedTile << ",\"changed\":" << r.changed
+      << ",\"degraded\":" << !r.valid << ",\"reason\":";
+    if (r.valid) s << "null"; else s << std::quoted(r.reason);
+    s << ",\"min_loss\":";
+    if (r.scored()) s << *r.minLoss; else s << "null";
+    s << ",\"old_a0prime_tile\":"
+      << (oldA0PrimeTile < 0 ? "null" : std::to_string(oldA0PrimeTile))
+      << ",\"candidates\":[";
+    for (size_t i = 0; i < r.candidates.size(); ++i) {
+        const auto& c = r.candidates[i];
+        if (i) s << ',';
+        s << "{\"tile\":" << c.tile << ",\"loss\":";
+        if (r.scored()) s << r.risks[i].L; else s << "null";
+        s << ",\"A\":null,\"V\":null,\"blocked\":" << c.kokushiBlocked
+          << ",\"rank\":" << c.heuristicRank << "}";
+    }
+    return s.str() + "]}";
 }
 
 } // namespace sanma

@@ -417,6 +417,12 @@ struct InputMachine {
                 return false;
             }
         }
+        // Own ankan may be followed directly by rinshan (sim delays
+        // the indicator until discard). Immediate mjai dora is already settled.
+        if (actor == id && turn == id && immediateDora) {
+            delayedDora += immediateDora;
+            immediateDora = 0;
+        }
         if (phase != Phase::AwaitDraw || actor != turn || immediateDora || discardDora)
             return false;
         --wallLeft;
@@ -674,6 +680,8 @@ struct Bot : InputMachine {
     // the JSONL decision traces to stderr (stdout is the mjai
     // channel). Counters accumulate regardless of tracing and
     // are dumped to stderr at EOF.
+    bool phase5 = false;
+    long phase5OnlyIndex = -1;
     bool defense = false;
     bool defenseTrace = false;
     EvParams evParams;
@@ -739,7 +747,7 @@ struct Bot : InputMachine {
     LegalState legalState(bool hasDrawn) const {
         LegalState state;
         state.hand = counts();
-        // The bot plays menzen only, so melds stay empty.
+        // Self open melds are rejected by process(). Ankan stays menzen.
         state.kansBy = {kansBy[0], kansBy[1], kansBy[2]};
         state.seatWind = jikaze;
         state.roundWind = bakaze;
@@ -753,6 +761,15 @@ struct Bot : InputMachine {
         state.doraIndicators = doraIndicators;
         state.nukidora = kita;
         state.redFives = redFivesInHand();
+        for (const auto& m : seats[id].melds) {
+            if (m.kind != "ankan") continue;
+            sanma::Meld kan{MeldKind::Ankan, {}};
+            for (const auto& name : m.tiles) {
+                kan.tiles.push_back(tileIndex(name));
+                state.redFives += isRedFive(name);
+            }
+            state.melds.push_back(std::move(kan));
+        }
         state.hasDrawn = hasDrawn;
         state.drawnType = hasDrawn ? tileIndex(drawn) : -1;
         state.drawnRed = hasDrawn && isRedFive(drawn);
@@ -793,7 +810,8 @@ struct Bot : InputMachine {
     // context: seat / round wind, dora types from the indicators, and
     // protection for a 5-type whose only copy in hand is the red five
     // (pickTileString would have to throw the red one).
-    int heuristicDiscardPick(const Counts& c) const {
+    int heuristicDiscardPick(const Counts& c,
+                             std::vector<Phase5Candidate>* ranked = nullptr) const {
         std::vector<int> doraTypes;
         for (int ind : doraIndicators) doraTypes.push_back(doraTypeOf(ind));
         std::vector<int> protectedTypes;
@@ -806,6 +824,8 @@ struct Bot : InputMachine {
             }
             if (hasRed && !hasPlain) protectedTypes.push_back(t);
         }
+        if (ranked)
+            *ranked = phase5Rank(evaluateDiscards(c), jikaze, bakaze, doraTypes, protectedTypes);
         return bestDiscardRanked(c, jikaze, bakaze, doraTypes, protectedTypes);
     }
 
@@ -870,6 +890,67 @@ struct Bot : InputMachine {
                nukiValueSelects(estimateNukiDelta(computeNukiFeatures(c, ctx)));
     }
 
+    json riichiDraw() {
+        if (phase5) {
+            const auto state = legalState(true);
+            if (state.drawnType == kNorth &&
+                isLegal(state, {DecisionWindow::Draw}, {LegalActionKind::Nuki})) {
+                ++defCounters.riichiNuki;
+                return {{"type", "nukidora"}, {"actor", id}, {"pai", "N"}};
+            }
+            if (isLegal(state, {DecisionWindow::Draw},
+                        {LegalActionKind::Ankan, state.drawnType})) {
+                std::vector<std::string> consumed;
+                for (const auto& name : hand)
+                    if (tileIndex(name) == state.drawnType) consumed.push_back(name);
+                ++defCounters.riichiAnkan;
+                if (totalKans() == 3 && kansBy[id] < 3) ++defCounters.riichiAnkanSuukaikan;
+                return {{"type", "ankan"}, {"actor", id}, {"consumed", consumed}};
+            }
+        }
+        if (useEv && defense) ++defCounters.tsumogiriDecisions;
+        return {{"type", "dahai"}, {"actor", id}, {"pai", drawn}, {"tsumogiri", true}};
+    }
+
+    LossContext defenseLoss(const Counts& c) const {
+        const PublicInfo& info = pub.info();
+        int totalNuki = 0;
+        for (int p = 0; p < 3; ++p)
+            totalNuki += info.seats[p].nukiCount;
+        LossContext lctx;
+        lctx.info = &info;
+        lctx.self = id;
+        lctx.dealer = oya;
+        lctx.pub = visible;
+        lctx.ownHand = c;
+        lctx.remainingDraws = wallLeft;
+        // Invalid honba supply -> -1 sentinel: the shared
+        // validator rejects it and the whole decision falls
+        // back to the recorded A0 pick (addendum 6.4).
+        lctx.honba = honbaValid ? honba : -1;
+        lctx.doraBand =
+            publicDoraBand(visible, doraIndicators, totalNuki);
+        return lctx;
+    }
+
+    Phase5Result phase5Pick(const Counts& c) const {
+        std::vector<Phase5Candidate> ranked;
+        const int legacy = heuristicDiscardPick(c, &ranked);
+        const auto state = legalState(true);
+        ranked.erase(std::remove_if(ranked.begin(), ranked.end(), [&](const auto& candidate) {
+            return !isLegal(state, {DecisionWindow::Draw},
+                            {LegalActionKind::Discard, candidate.tile});
+        }), ranked.end());
+        return selectPhase5Fallback(defenseLoss(c), ranked, legacy, false);
+    }
+
+    void logPhase5(Phase5Path path, const Phase5Result& result, bool paired, int front = -1) {
+        defCounters.addPhase5Fallback(path, result);
+        const long index = paired ? defDecisionIndex : phase5OnlyIndex--;
+        if (defenseTrace)
+            std::cerr << phase5TraceJson({"bot", index, id}, path, result, front) << '\n';
+    }
+
     json actOnTsumoEv() {
         json hora;
         if (checkTsumoHora(hora)) return hora;
@@ -887,11 +968,7 @@ struct Bot : InputMachine {
             kyushuKyuhaiPolicy(c)) {
             return {{"type", "ryukyoku"}};
         }
-        if (riichiDeclared || riichi) {
-            // Riichi'd hand cannot change: tsumogiri (agari handled above).
-            if (defense) ++defCounters.tsumogiriDecisions; // counted only
-            return {{"type", "dahai"}, {"actor", id}, {"pai", drawn}, {"tsumogiri", true}};
-        }
+        if (riichiDeclared || riichi) return riichiDraw();
         // Nukidora needs a rinshan tile: with the wall exhausted
         // (wallLeft == 0 after this draw) there is none, and the
         // sim engine rejects the action outright (bug 12 / Codex
@@ -922,6 +999,14 @@ struct Bot : InputMachine {
             evals.clear();
         }
         if (evals.empty()) {
+            int pick;
+            if (defense && phase5) {
+                const auto result = phase5Pick(c);
+                logPhase5(Phase5Path::BotEvEmpty, result, rootInvalid);
+                pick = result.selectedTile;
+            } else {
+                pick = heuristicDiscardPick(c);
+            }
             if (defense && rootInvalid) {
                 // Every root candidate was invalid: no usable
                 // A0 exists (addendum section 10), so the
@@ -929,7 +1014,6 @@ struct Bot : InputMachine {
                 // recorded as a whole-decision fallback
                 // (counters + FALLBACK trace, addendum 6.4),
                 // not as a plain evaluator fallback.
-                const int pick = heuristicDiscardPick(c);
                 SelectorInput sin;
                 sin.a0Tile = -1;
                 const SelectionResult fb = defenseInvalidInputFallback(
@@ -953,7 +1037,7 @@ struct Bot : InputMachine {
                 return dahaiJson(pick);
             }
             if (defense) ++defCounters.evFallbacks; // counted only (phase 5)
-            return dahaiJson(heuristicDiscardPick(c));
+            return dahaiJson(pick);
         }
         // Root kokushi entry screen (batch C1, ev.h): the dama
         // discard we would actually play is the first unblocked
@@ -978,23 +1062,7 @@ struct Bot : InputMachine {
         bool defFallbackTraceOwed = false;
         SelectionResult defFallbackSel;
         if (defense) {
-            const PublicInfo& info = pub.info();
-            int totalNuki = 0;
-            for (int p = 0; p < 3; ++p)
-                totalNuki += info.seats[p].nukiCount;
-            LossContext lctx;
-            lctx.info = &info;
-            lctx.self = id;
-            lctx.dealer = oya;
-            lctx.pub = visible;
-            lctx.ownHand = c;
-            lctx.remainingDraws = wallLeft;
-            // Invalid honba supply -> -1 sentinel: the shared
-            // validator rejects it and the whole decision falls
-            // back to the recorded A0 pick (addendum 6.4).
-            lctx.honba = honbaValid ? honba : -1;
-            lctx.doraBand =
-                publicDoraBand(visible, doraIndicators, totalNuki);
+            const auto lctx = defenseLoss(c);
             SelectorInput sin;
             sin.loss = lctx;
             sin.a0Tile = front.tile;
@@ -1124,7 +1192,12 @@ struct Bot : InputMachine {
         json legacyAction;
         int legacyTile = front.tile;
         bool legacyReach = false;
-        if (myScore() >= 1000) {
+        std::optional<Phase5Result> root;
+        if (defense && phase5 && rootInvalid) root = phase5Pick(c);
+        if (root && root->scored()) {
+            legacyTile = root->selectedTile;
+            legacyAction = dahaiJson(legacyTile);
+        } else if (myScore() >= 1000) {
             const int reachTurns = params.commonTurnEnabled
                                        ? commonRootTurns(c, turns, params)
                                        : turns;
@@ -1194,6 +1267,10 @@ struct Bot : InputMachine {
             }
         }
         if (legacyAction.is_null()) legacyAction = dahaiJson(front.tile);
+        if (root) {
+            if (!root->scored()) root->selectedTile = root->legacyTile = legacyTile;
+            logPhase5(Phase5Path::RootNonFinite, *root, true, front.tile);
+        }
         if (defFallbackTraceOwed) {
             if (defenseTrace) {
                 SelectionResult tr = defFallbackSel;
@@ -1224,9 +1301,7 @@ struct Bot : InputMachine {
         // and shape-only ron. Tsumo uses the shared check.
         json hora;
         if (checkTsumoHora(hora)) return hora;
-        if (riichiDeclared || riichi) {
-            return {{"type", "dahai"}, {"actor", id}, {"pai", drawn}, {"tsumogiri", true}};
-        }
+        if (riichiDeclared || riichi) return riichiDraw();
         // Riichi already returned above, so the API uses the same wall and North gates.
         if (isLegal(legalState(true), {DecisionWindow::Draw}, {LegalActionKind::Nuki}) &&
             nukiGuardOkShared(c)) {
@@ -1392,6 +1467,8 @@ struct Bot : InputMachine {
     }
 
     json actOnOthersDahai(const json& ev) {
+        // The v0 shape-only test assumes four concealed sets.
+        if (riichi && !seats[id].melds.empty()) return actOnOthersDahaiEv(ev);
         return useEv ? actOnOthersDahaiEv(ev) : actOnOthersDahaiHeuristic(ev);
     }
 
@@ -1442,7 +1519,9 @@ struct Bot : InputMachine {
 
         static_cast<InputMachine&>(*this) = std::move(next);
         for (const auto& event : committed) trackEvent(event);
-        if (!response || id < 0 || !seats[id].melds.empty()) return none;
+        if (!response || id < 0) return none;
+        for (const auto& m : seats[id].melds)
+            if (m.kind != "ankan") return none;
         const auto& event = *response;
         if (phase == Phase::AwaitDiscard && turn == id) {
             if (event["type"] == "tsumo" || event["type"] == "start_kyoku")
@@ -1468,6 +1547,10 @@ int main(int argc, char** argv) {
             bot.nukiValue = true;
         else if (std::string(argv[i]) == "--no-nuki-value")
             bot.nukiValue = false;
+        else if (std::string(argv[i]) == "--phase5")
+            bot.phase5 = true;
+        else if (std::string(argv[i]) == "--no-phase5")
+            bot.phase5 = false;
         else if (std::string(argv[i]) == "--defense")
             bot.defense = true;
         else if (std::string(argv[i]) == "--defense-trace")
@@ -1492,7 +1575,7 @@ int main(int argc, char** argv) {
         }
         std::cout << bot.process(events).dump() << std::endl;
     }
-    if (bot.defense) {
+    if (bot.defense || bot.phase5) {
         const DefenseCounters& dc = bot.defCounters;
         std::fprintf(
             stderr,
@@ -1507,7 +1590,7 @@ int main(int argc, char** argv) {
             "\"riichi_shadow_mode_changes\":%ld,"
             "\"riichi_shadow_tile_changes\":%ld,"
             "\"bypass_high_shanten\":%ld,\"ev_fallbacks\":%ld,"
-            "\"nuki_decisions\":%ld,\"tsumogiri_decisions\":%ld}\n",
+            "\"nuki_decisions\":%ld,\"tsumogiri_decisions\":%ld,\"phase5\":%s}\n",
             dc.decisions, dc.fallbacks, dc.changedVsA0,
             dc.changedVsRawAttack, dc.labelPushUnchanged,
             dc.labelSafeNatural, dc.labelMawashi, dc.labelFoldLike,
@@ -1515,7 +1598,8 @@ int main(int argc, char** argv) {
             dc.invariantViolations, dc.riichiScans, dc.riichiDeclares,
             dc.riichiCandidateEvalFailures, dc.riichiShadowModeChanges,
             dc.riichiShadowTileChanges, dc.bypassHighShanten,
-            dc.evFallbacks, dc.nukiDecisions, dc.tsumogiriDecisions);
+            dc.evFallbacks, dc.nukiDecisions, dc.tsumogiriDecisions,
+            dc.phase5Json().c_str());
     }
     return 0;
 }

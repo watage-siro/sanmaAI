@@ -6327,6 +6327,66 @@ static void testSituationalNukiStacking() {
           okB, dB);
 }
 
+static void testPhase5() {
+    auto draw = [](std::initializer_list<int> hand, int tile) {
+        View v;
+        v.riichi[0] = v.hasDrawn = true;
+        v.drawable = 15;
+        v.liveDraws = 5;
+        for (int t : hand) v.hand.push_back({t, false});
+        v.drawn = {tile, false};
+        v.hand.push_back(v.drawn);
+        return v;
+    };
+    HeuristicPlayer old, hp;
+    hp.setPhase5(true);
+    auto profile = evSimProfile();
+    EvPlayer off(profile);
+    profile.phase5 = true;
+    EvPlayer ev(profile);
+    auto kan = draw({29,29,29,9,10,11,12,13,14,24,25,30,30}, 29);
+    check("phase5 off", old.onDraw(kan).type == ActType::Discard &&
+          off.onDraw(kan).type == ActType::Discard);
+    for (int t : {31,32,33})
+        kan.melds[1].push_back({MeldKind::Ankan, std::vector<PhysTile>(4, {t,false})});
+    check("phase5 fourth kan", hp.onDraw(kan).type == ActType::Ankan &&
+          ev.onDraw(kan).type == ActType::Ankan &&
+          hp.defenseCounters().riichiAnkanSuukaikan == 1 &&
+          ev.defenseCounters().riichiAnkanSuukaikan == 1);
+    auto rinshan = draw({9,10,11,12,13,14,24,25,30,30}, 26);
+    rinshan.melds[0].push_back({MeldKind::Ankan, std::vector<PhysTile>(4, {29,false})});
+    rinshan.drawnFromRinshan = true;
+    check("phase5 fixed meld tsumo", ev.onDraw(rinshan).type == ActType::Tsumo &&
+          hp.onDraw(rinshan).type == ActType::Tsumo);
+    const auto changing = draw({9,9,9,10,11,12,13,24,25,26,30,30,30}, 9);
+    check("phase5 wait change", ev.onDraw(changing).type == ActType::Discard &&
+          hp.onDraw(changing).type == ActType::Discard);
+    auto north = draw({30,30,30,9,10,11,12,13,14,24,25,29,29}, 30);
+    check("phase5 nuki before kan", hp.onDraw(north).type == ActType::Nuki &&
+          ev.onDraw(north).type == ActType::Nuki && ev.defenseCounters().riichiNuki == 1);
+    north.drawable = 0;
+    check("phase5 empty wall", ev.onDraw(north).type == ActType::Discard);
+    const auto held = draw({30,30,30,9,10,11,12,13,14,24,25,29,29}, 27);
+    check("phase5 held north", hp.onDraw(held).type == ActType::Discard &&
+          ev.onDraw(held).type == ActType::Discard);
+    HeuristicRonWindowPlayer control;
+    View w;
+    w.drawable = 10;
+    w.riichi[0] = true;
+    for (int t : {9,10,11,12,13,14,18,19,20,24,25,26,30}) w.hand.push_back({t,false});
+    check("phase5 nuki ron", control.onNuki(w,1).type == ActType::Ron &&
+          old.onNuki(w,1).type == ActType::Pass);
+    w.hand.clear();
+    for (int t : {9,10,11,12,13,14,18,19,20,24,25,29,29}) w.hand.push_back({t,false});
+    check("phase5 kakan ron", control.onKan(w,1,KanWindow::Kakan,26).type == ActType::Ron &&
+          old.onKan(w,1,KanWindow::Kakan,26).type == ActType::Pass &&
+          control.onKan(w,1,KanWindow::Ankan,26).type == ActType::Pass);
+    w.hand.clear();
+    for (int t : {0,0,8,9,17,18,26,27,28,29,30,31,32}) w.hand.push_back({t,false});
+    check("phase5 kokushi", control.onKan(w,1,KanWindow::Ankan,33).type == ActType::Ron &&
+          old.onKan(w,1,KanWindow::Ankan,33).type == ActType::Pass);
+}
+
 int main() {
     // SIM_TEST_ONLY=D (etc.) runs a single scenario group; a
     // diagnostic aid, unset in normal `make test` runs.
@@ -6334,6 +6394,7 @@ int main() {
     auto want = [&](const char* tag) {
         return !only || std::string(only) == tag;
     };
+    if (want("P5")) testPhase5();
     if (want("D17")) {
         check("positive dan pt ceiling", danPtCorrection(64600) == 30 &&
               danPtCorrection(36000) == 1 && danPtCorrection(35100) == 1);

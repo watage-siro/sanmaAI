@@ -491,7 +491,56 @@ static void dealerOpeningRegressions() {
     }
 }
 
+static void testPhase5() {
+    for (bool ev : {false, true}) {
+        auto start = makeStream();
+        start.resize(2);
+        start[1]["oya"] = 0;
+        start[1]["tehai"][0] = {"5p","5p","5pr","1s","2s","3s","4s","5s","6s",
+                                "7s","8s","W","W"};
+        Bot bot;
+        bot.useEv = ev;
+        bot.phase5 = true;
+        const json draw = {{"type","tsumo"},{"actor",0},{"pai","5p"}};
+        start.push_back({{"type","tsumo"},{"actor",0},{"pai","E"}});
+        start.push_back({{"type","reach"},{"actor",0}});
+        start.push_back({{"type","dahai"},{"actor",0},{"pai","E"},{"tsumogiri",true}});
+        start.push_back({{"type","reach_accepted"},{"actor",0}});
+        for (int p : {1,2}) {
+            start.push_back({{"type","tsumo"},{"actor",p},{"pai","?"}});
+            start.push_back({{"type","dahai"},{"actor",p},{"pai","P"},{"tsumogiri",true}});
+        }
+        bot.process(makeBatch(start, 0, start.size()));
+        Bot nuki = bot, off = bot;
+        off.phase5 = false;
+        check("phase5 bot off", off.process(json::array({draw})).value("type","") == "dahai");
+        const json north = {{"type","tsumo"},{"actor",0},{"pai","N"}};
+        check("phase5 bot north", nuki.process(json::array({north})).value("type","") ==
+              "nukidora" && nuki.defCounters.riichiNuki == 1);
+        const auto reply = bot.process(json::array({draw}));
+        check("phase5 bot red kan", reply == json{{"type","ankan"},{"actor",0},
+              {"consumed",{"5p","5p","5pr","5p"}}});
+        bot.process(json::array({reply}));
+        check("phase5 pending", bot.hand.size() == 14 && bot.kansBy[0] == 0);
+        Bot delayed = bot;
+        const json dora = {{"type","dora"},{"pai","2p"}};
+        const json win = {{"type","tsumo"},{"actor",0},{"pai","9s"}};
+        check("phase5 rinshan", bot.process(json::array({dora,win})).value("type","") == "hora");
+        check("phase5 kan state", bot.hand.size() == 11 && bot.kansBy[0] == 1 &&
+              bot.visible[13] == 4 && bot.legalState(true).melds.size() == 1 &&
+              bot.legalState(true).redFives == 1 && bot.pub.info().seats[0].meldCount == 1);
+        const json miss = {{"type","tsumo"},{"actor",0},{"pai","C"}};
+        const auto discard = delayed.process(json::array({miss}));
+        check("phase5 kan tsumogiri", discard == json{{"type","dahai"},{"actor",0},
+              {"pai","C"},{"tsumogiri",true}});
+        delayed.process(json::array({discard,dora}));
+        check("phase5 delayed indicator", delayed.doraIndicators.size() == 2 &&
+              delayed.visible[13] == 4 && delayed.kansBy[0] == 1);
+    }
+}
+
 int main() {
+    testPhase5();
     inputRegressions();
     wallConventionRegressions();
     dealerOpeningRegressions();

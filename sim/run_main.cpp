@@ -115,6 +115,7 @@ int main(int argc, char** argv) {
     int evSeat = 0;
     bool crn = false;
     bool validate = false;
+    bool evPhase5 = false, l0Phase5 = false;
     bool evDefense = false;
     bool commonTurnCapEnabled = sanma::EvParams{}.commonTurnCapEnabled;
     bool commonTurnEnabled = sanma::EvParams{}.commonTurnEnabled;
@@ -140,6 +141,10 @@ int main(int argc, char** argv) {
             validate = true;
         else if (!std::strcmp(argv[i], "--log") && i + 1 < argc)
             logPath = argv[++i];
+        else if (!std::strcmp(argv[i], "--ev-phase5")) evPhase5 = true;
+        else if (!std::strcmp(argv[i], "--ev-no-phase5")) evPhase5 = false;
+        else if (!std::strcmp(argv[i], "--l0-phase5")) l0Phase5 = true;
+        else if (!std::strcmp(argv[i], "--l0-no-phase5")) l0Phase5 = false;
         else if (!std::strcmp(argv[i], "--ev-defense"))
             evDefense = true;
         else if (!std::strcmp(argv[i], "--ev-common-turn-cap"))
@@ -216,6 +221,7 @@ int main(int argc, char** argv) {
         liveProfile.evLatencyOut = &evLatencyFile;
         simProfile.evLatencyOut = &evLatencyFile;
     }
+    liveProfile.phase5 = simProfile.phase5 = evPhase5;
     liveProfile.defenseValidate = validate;
     simProfile.defenseValidate = validate;
     if (evDefense) {
@@ -230,6 +236,7 @@ int main(int argc, char** argv) {
         }
     }
     HeuristicPlayer heur;
+    heur.setPhase5(l0Phase5);
     EvPlayer evLive(liveProfile);
     EvPlayer evSim(simProfile);
     RoleStats evStats, heurStats;
@@ -312,6 +319,12 @@ int main(int argc, char** argv) {
             dc.riichiShadowTileChanges, dc.bypassHighShanten,
             dc.evFallbacks, dc.nukiDecisions, dc.tsumogiriDecisions);
     }
+    if ((evDefense || evPhase5) && profile != "none") {
+        const auto& dc = (profile == "live" ? evLive : evSim).defenseCounters();
+        std::printf("defense_phase5: %s\n", dc.phase5Json().c_str());
+    }
+    if (l0Phase5)
+        std::printf("l0_phase5: %s\n", heur.defenseCounters().phase5Json().c_str());
     for (int s = 0; s < 3; ++s) {
         char label[32];
         std::snprintf(label, sizeof label, "seat %d", s);

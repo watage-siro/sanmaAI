@@ -13,8 +13,13 @@
 
 namespace sim {
 
+// Frozen L0 always passes kan and nuki response windows.
 class HeuristicPlayer : public Player {
+    bool phase5_ = false;
+    sanma::DefenseCounters counters_;
 public:
+    void setPhase5(bool enabled) { phase5_ = enabled; }
+    const sanma::DefenseCounters& defenseCounters() const { return counters_; }
     const char* name() const override { return "heuristic"; }
     Action onDraw(const View& v) override;
     Action onDiscard(const View& v, int discarder, PhysTile tile,
@@ -22,6 +27,13 @@ public:
     Action onKan(const View& v, int actor, KanWindow kind,
                  int tileType) override;
     Action onNuki(const View& v, int actor) override;
+};
+
+class HeuristicRonWindowPlayer : public HeuristicPlayer {
+public:
+    const char* name() const override { return "heuristic-ron-window"; }
+    Action onKan(const View&, int, KanWindow, int) override;
+    Action onNuki(const View&, int) override;
 };
 
 struct EvProfile {
@@ -36,6 +48,7 @@ struct EvProfile {
     // through the existing selection unchanged -- no candidate
     // order, RNG, or cache behavior differs.
     bool defense = false;
+    bool phase5 = false;
     // JSONL defense traces (same schema as the bot) go to this
     // stream when set; counters accumulate regardless.
     bool defenseTrace = false;
@@ -81,6 +94,7 @@ public:
 private:
     EvProfile profile_;
     sanma::DefenseCounters defCounters_;
+    long phase5OnlyIndex_ = -1;
     long defDecisionIndex_ = 0;
     uint64_t evLatencyIndex_ = 0;
 };

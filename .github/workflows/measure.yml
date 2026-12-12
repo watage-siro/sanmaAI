@@ -50,6 +50,14 @@ on:
         description: "Run the EV seat with defense ON (--ev-defense + trace)"
         type: boolean
         default: false
+      phase5:
+        description: "Enable phase 5 for EV"
+        type: boolean
+        default: false
+      l0_phase5:
+        description: "Enable phase 5 riichi actions for L0"
+        type: boolean
+        default: false
       common_turn_cap:
         description: "Common root EV turn cap (shipped default ON, false explicitly opts out)"
         type: boolean
@@ -99,6 +107,8 @@ jobs:
         env:
           VALIDATE: ${{ inputs.validate && '1' || '0' }}
           DEFENSE: ${{ inputs.defense && '1' || '0' }}
+          PHASE5: ${{ inputs.phase5 && '1' || '0' }}
+          L0_PHASE5: ${{ inputs.l0_phase5 && '1' || '0' }}
           COMMON_TURN_CAP: ${{ inputs.common_turn_cap && '1' || '0' }}
           COMMON_TURN: ${{ inputs.common_turn && '1' || '0' }}
           NUKI_VALUE: ${{ inputs.nuki_value && '1' || '0' }}

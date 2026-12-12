@@ -1404,7 +1404,61 @@ static void testRiichiScan() {
     }
 }
 
+static void testPhase5() {
+    PublicInfo info;
+    auto& opp = info.seats[1];
+    const Counts own = handOf({"3p","4p","5p"});
+    auto ctx = lossCtx(info, {}, own);
+    std::vector<Phase5Candidate> c{{11,1,true},{12,2,false},{13,0,false}};
+    auto pick = [&](int legacy = 13, bool screen = true) {
+        return selectPhase5Fallback(ctx, c, legacy, screen);
+    };
+    auto r = pick();
+    check("phase5 no threat", r.valid && !r.scored() && r.selectedTile == 13);
+    opp.meldCount = 2;
+    check("phase5 two ankan", phase5Threat(opp) && !defenseThreat(opp));
+    opp.openMeldCount = 1;
+    check("phase5 pon + ankan", phase5Threat(opp) && !defenseThreat(opp));
+    auto safe = [&](int t) {
+        ctx.pub[t] = 2;
+        for (int p : {1,2}) info.seats[p].discardCounts[t] = 1;
+    };
+    safe(11);
+    r = pick();
+    check("phase5 unique beats screen", r.scored() && r.selectedTile == 11 &&
+          r.changed && r.screenConflict && r.tieCount == 1 && *r.minLoss == 0 &&
+          r.risks[2].opp[2].L > 0);
+    DefenseCounters counters;
+    counters.addPhase5Fallback(Phase5Path::SimHighShanten, r);
+    check("phase5 counters", counters.phase5[0].changed == 1 &&
+          counters.phase5[0].screenConflict == 1 && counters.phase5[1].enter == 0);
+    safe(12);
+    check("phase5 screen within tie", pick().selectedTile == 12 && !pick().screenConflict);
+    check("phase5 bot rank", pick(13, false).selectedTile == 11);
+    check("phase5 tied legacy", pick(11).selectedTile == 11 && !pick(11).changed);
+    c[1].kokushiBlocked = true;
+    check("phase5 all minima blocked", pick().selectedTile == 11 && pick().screenConflict);
+    safe(13);
+    r = pick(12);
+    check("phase5 all equal", r.allEqual && r.allZero && r.tieCount == 3 && !r.changed);
+    check("phase5 invalid legacy", !pick(20).valid);
+    c.push_back(c.front());
+    check("phase5 duplicate", !pick().valid);
+    c.back().tile = 34;
+    check("phase5 range", !pick().valid);
+    c.pop_back();
+    check("phase5 empty", !selectPhase5Fallback(ctx, {}, 13, true).valid);
+    ctx.honba = -1;
+    r = pick();
+    const auto line = phase5TraceJson({"bot", 7, 0}, Phase5Path::RootNonFinite, r, 12);
+    check("phase5 degraded", !r.valid && !r.reason.empty() && r.selectedTile == 13 &&
+          !r.minLoss && r.risks.empty() && line.find("\"min_loss\":null") != std::string::npos &&
+          line.find("\"loss\":null,\"A\":null,\"V\":null") != std::string::npos &&
+          line.find("\"old_a0prime_tile\":12") != std::string::npos);
+}
+
 int main() {
+    testPhase5();
     testExactSafety();
     testTrackerBasics();
     testTrackerDraws();

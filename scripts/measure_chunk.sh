@@ -80,9 +80,10 @@ JSONL="$OUT_DIR/${NAME}.jsonl"
 
 {
   echo "=== chunk $IDX: sets $START..$((START + GAMES - 1)) seed=$CHUNK_SEED games=$GAMES ==="
-  printf 'VALIDATE=%s DEFENSE=%s COMMON_TURN_CAP=%s COMMON_TURN=%s EV_LATENCY=%s NUKI_VALUE=%s NUKI_LOG=%s\n' \
+  printf 'VALIDATE=%s DEFENSE=%s COMMON_TURN_CAP=%s COMMON_TURN=%s EV_LATENCY=%s NUKI_VALUE=%s NUKI_LOG=%s PHASE5=%s L0_PHASE5=%s\n' \
     "${VALIDATE-unset}" "${DEFENSE-unset}" "${COMMON_TURN_CAP-unset}" \
-    "${COMMON_TURN-unset}" "${EV_LATENCY-unset}" "${NUKI_VALUE-unset}" "${NUKI_LOG-unset}"
+    "${COMMON_TURN-unset}" "${EV_LATENCY-unset}" "${NUKI_VALUE-unset}" "${NUKI_LOG-unset}" \
+    "${PHASE5-unset}" "${L0_PHASE5-unset}"
 } > "$LOG"
 
 ARGS="--games $GAMES --ev-seat-profile $PROFILE --seed $CHUNK_SEED --crn --log $JSONL"
@@ -93,6 +94,12 @@ if [ "${DEFENSE:-0}" = "1" ] || [ "${DEFENSE:-0}" = "true" ]; then
   TRACE="$OUT_DIR/${NAME}.trace.jsonl"
   ARGS="$ARGS --ev-defense --defense-trace $TRACE"
 fi
+case "${PHASE5:-0}" in
+  1|true) ARGS="$ARGS --ev-phase5" ;;
+esac
+case "${L0_PHASE5:-0}" in
+  1|true) ARGS="$ARGS --l0-phase5" ;;
+esac
 case "${COMMON_TURN_CAP:-}" in
   1|true) ARGS="$ARGS --ev-common-turn-cap" ;;
   0|false) ARGS="$ARGS --ev-no-common-turn-cap" ;;

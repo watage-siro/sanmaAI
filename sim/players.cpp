@@ -180,14 +180,52 @@ Action postPonDiscard(const View& v) {
 
 } // namespace
 
+static bool policyTsumo(const View& v, bool phase5) {
+    // tsumoWin's closed-hand prefilter expects four sets. After a
+    // riichi ankan, use the API's fixed-meld shape and scoring.
+    if (phase5 && v.riichi[v.self] && v.hasMelds())
+        return isLegal(legalStateFor(v), {DecisionWindow::Draw}, {LegalActionKind::Tsumo});
+    return tsumoWin(v);
+}
+
+static Action riichiDraw(const View& v, bool phase5, DefenseCounters& dc) {
+    if (!phase5) return tsumogiriAction(v);
+    const LegalState state = legalStateFor(v); // kansBy counts kan melds only
+    if (v.drawn.type == kNorth &&
+        isLegal(state, {DecisionWindow::Draw}, {LegalActionKind::Nuki})) {
+        ++dc.riichiNuki;
+        return {ActType::Nuki};
+    }
+    if (isLegal(state, {DecisionWindow::Draw}, {LegalActionKind::Ankan, v.drawn.type})) {
+        ++dc.riichiAnkan;
+        if (std::accumulate(state.kansBy.begin(), state.kansBy.end(), 0) == 3 &&
+            state.kansBy[v.self] < 3) ++dc.riichiAnkanSuukaikan;
+        return {ActType::Ankan, v.drawn.type};
+    }
+    return tsumogiriAction(v);
+}
+
+Action HeuristicRonWindowPlayer::onKan(const View& v, int, KanWindow kind, int tile) {
+    const KanKind kan = kind == KanWindow::Ankan ? KanKind::Ankan : KanKind::Kakan;
+    if (isLegal(legalStateFor(v), {DecisionWindow::KanResponse, tile, false, false, kan},
+                {LegalActionKind::Ron})) return {ActType::Ron};
+    return {};
+}
+
+Action HeuristicRonWindowPlayer::onNuki(const View& v, int) {
+    if (isLegal(legalStateFor(v), {DecisionWindow::NukiResponse, kNorth},
+                {LegalActionKind::Ron})) return {ActType::Ron};
+    return {};
+}
+
 Action HeuristicPlayer::onDraw(const View& v) {
     if (!v.hasDrawn) return postPonDiscard(v); // after a pon (never: we pass)
-    if (tsumoWin(v)) {
+    if (policyTsumo(v, phase5_)) {
         Action a;
         a.type = ActType::Tsumo;
         return a;
     }
-    if (v.riichi[v.self]) return tsumogiriAction(v);
+    if (v.riichi[v.self]) return riichiDraw(v, phase5_, counters_);
     const Counts c = countsOf(v.hand);
     // The postPonDiscard and riichi returns above guarantee a draw
     // and no riichi here.
@@ -453,7 +491,7 @@ int evTurnsAhead(const View& v) {
 
 Action EvPlayer::onDraw(const View& v) {
     if (!v.hasDrawn) return postPonDiscard(v); // unreachable: we never pon
-    if (tsumoWin(v)) {
+    if (policyTsumo(v, profile_.phase5)) {
         Action a;
         a.type = ActType::Tsumo;
         return a;
@@ -472,10 +510,9 @@ Action EvPlayer::onDraw(const View& v) {
     }
     const bool defOn = profile_.defense;
     if (v.riichi[v.self]) {
-        // Post-riichi forced discard: phase 4 counts this path
-        // only (defense coverage is phase 5 scope).
-        if (defOn) ++defCounters_.tsumogiriDecisions;
-        return tsumogiriAction(v);
+        const Action a = riichiDraw(v, profile_.phase5, defCounters_);
+        if (defOn && a.type == ActType::Discard) ++defCounters_.tsumogiriDecisions;
+        return a;
     }
     const Counts c = c0;
     // The postPonDiscard and riichi returns above guarantee a draw
@@ -487,9 +524,59 @@ Action EvPlayer::onDraw(const View& v) {
         a.type = ActType::Nuki;
         return a;
     }
+    auto lossContext = [&](const PublicInfo& info, const Counts& visible) {
+        int totalNuki = 0;
+        for (int p = 0; p < 3; ++p) totalNuki += info.seats[p].nukiCount;
+        LossContext lctx;
+        lctx.info = &info;
+        lctx.self = v.self;
+        lctx.dealer = v.dealer;
+        lctx.pub = visible;
+        lctx.ownHand = c;
+        lctx.remainingDraws = v.drawable;
+        lctx.honba = v.honba;
+        lctx.doraBand = publicDoraBand(visible, v.doraIndicators, totalNuki);
+        return lctx;
+    };
+    auto phase5Pick = [&]() {
+        const auto info = publicInfoOf(v);
+        const auto state = legalStateFor(v);
+        std::vector<int> dora, protectedTypes;
+        for (int ind : v.doraIndicators) dora.push_back(doraFromIndicator(ind));
+        for (const auto& t : v.hand)
+            if (t.red && c[t.type] == 1) protectedTypes.push_back(t.type);
+        auto ranked = phase5Rank(fastEvaluateDiscards(c), v.seatWind(), v.roundWind,
+                                 dora, protectedTypes);
+        std::vector<Phase5Candidate> legal;
+        for (auto candidate : ranked) {
+            if (!isLegal(state, {DecisionWindow::Draw},
+                         {LegalActionKind::Discard, candidate.tile})) continue;
+            Counts after = c;
+            --after[candidate.tile];
+            candidate.kokushiBlocked = kokushiRootScreenBlocks(after);
+            legal.push_back(candidate);
+        }
+        return selectPhase5Fallback(lossContext(info, visibleCounts(v)), legal,
+                                    evHeuristicDiscard(v).tileType, true);
+    };
+    auto logPhase5 = [&](Phase5Path path, const Phase5Result& result,
+                         bool paired, int oldFront = -1) {
+        defCounters_.addPhase5Fallback(path, result);
+        // Standalone records never consume phase-4 decision numbers.
+        const long index = paired ? defDecisionIndex_ : phase5OnlyIndex_--;
+        if (profile_.defenseTrace && profile_.defenseTraceOut)
+            *profile_.defenseTraceOut << phase5TraceJson({"sim", index, v.self},
+                path, result, oldFront) << '\n';
+    };
+    auto fallback = [&](Phase5Path path, bool paired) {
+        if (!defOn || !profile_.phase5) return evHeuristicDiscard(v);
+        const auto result = phase5Pick();
+        logPhase5(path, result, paired);
+        return discardAction(result.selectedTile, false);
+    };
     if (profile_.bypassHighShanten && shantenFastGated(c) >= 3) {
         if (defOn) ++defCounters_.bypassHighShanten; // counted only
-        return evHeuristicDiscard(v);
+        return fallback(Phase5Path::SimHighShanten, false);
     }
     const int turns = evTurnsAhead(v);
     const EvParams& params = profile_.params;
@@ -638,7 +725,7 @@ Action EvPlayer::onDraw(const View& v) {
             // whole-decision fallback (counters + FALLBACK
             // trace, addendum 6.4), not as a plain evaluator
             // fallback.
-            const Action a = evHeuristicDiscard(v);
+            const Action a = fallback(Phase5Path::SimEvEmpty, true);
             SelectorInput sin;
             sin.a0Tile = -1;
             const SelectionResult fb = defenseInvalidInputFallback(
@@ -662,7 +749,7 @@ Action EvPlayer::onDraw(const View& v) {
             return recordAction(a);
         }
         if (defOn) ++defCounters_.evFallbacks; // counted only (phase 5)
-        return recordAction(evHeuristicDiscard(v));
+        return recordAction(fallback(Phase5Path::SimEvEmpty, false));
     }
     // Root kokushi entry screen (batch C1, ev.h): the discard we
     // would actually play dama is the first unblocked entry, not
@@ -690,17 +777,7 @@ Action EvPlayer::onDraw(const View& v) {
     if (defOn) {
         defenseSetValidationMode(profile_.defenseValidate);
         const PublicInfo info = publicInfoOf(v);
-        int totalNuki = 0;
-        for (int p = 0; p < 3; ++p) totalNuki += info.seats[p].nukiCount;
-        LossContext lctx;
-        lctx.info = &info;
-        lctx.self = v.self;
-        lctx.dealer = v.dealer;
-        lctx.pub = visible;
-        lctx.ownHand = c;
-        lctx.remainingDraws = v.drawable;
-        lctx.honba = v.honba;
-        lctx.doraBand = publicDoraBand(visible, v.doraIndicators, totalNuki);
+        const auto lctx = lossContext(info, visible);
         SelectorInput sin;
         sin.loss = lctx;
         sin.a0Tile = front.tile;
@@ -826,7 +903,12 @@ Action EvPlayer::onDraw(const View& v) {
     Action legacy = discardAction(front.tile, false);
     int legacyTile = front.tile;
     bool legacyReach = false;
-    if (v.scores[v.self] >= 1000 && v.drawable >= 3) {
+    std::optional<Phase5Result> root;
+    if (defOn && profile_.phase5 && rootInvalid) root = phase5Pick();
+    if (root && root->scored()) {
+        legacyTile = root->selectedTile;
+        legacy = discardAction(legacyTile, false);
+    } else if (v.scores[v.self] >= 1000 && v.drawable >= 3) {
         const int reachTurns = params.commonTurnEnabled
                                    ? commonRootTurns(c, turns, params)
                                    : turns;
@@ -871,6 +953,11 @@ Action EvPlayer::onDraw(const View& v) {
             legacyTile = bestReachTile;
             legacyReach = true;
         }
+    }
+    if (root) {
+        // Unscored root falls through to the full legacy pipeline, including reach.
+        if (!root->scored()) root->selectedTile = root->legacyTile = legacyTile;
+        logPhase5(Phase5Path::RootNonFinite, *root, true, front.tile);
     }
     if (defFallbackTraceOwed) {
         if (profile_.defenseTrace && profile_.defenseTraceOut) {
