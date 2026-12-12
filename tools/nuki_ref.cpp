@@ -4,6 +4,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <limits>
@@ -124,6 +125,45 @@ struct Reference {
     }
 };
 
+void recompute(const std::string& input, const std::string& output) {
+    std::ifstream in(input);
+    if (!in) throw std::runtime_error("cannot open " + input);
+    if (std::filesystem::exists(output) && std::filesystem::equivalent(input, output))
+        throw std::invalid_argument("input and output must be different files");
+    std::ofstream out(output);
+    if (!out) throw std::runtime_error("cannot open " + output);
+    uint64_t count = 0;
+    std::string line;
+    while (std::getline(in, line)) {
+        auto row = json::parse(line);
+        if (row.at("hand").size() != kTileTypes || row.at("visible").size() != kTileTypes)
+            throw std::invalid_argument("expected 34 entries in hand and visible");
+        const auto hand = row.at("hand").get<Counts>();
+        NukiContext ctx;
+        ctx.visible = row.at("visible").get<Counts>();
+        const int indicator = row.at("doraIndicator").get<int>();
+        if (indicator < 0 || indicator >= kTileTypes)
+            throw std::invalid_argument("invalid doraIndicator");
+        ctx.doraIndicators = {indicator};
+        ctx.nukidora = 0;
+        ctx.redFives = row.at("redFives").get<int>();
+        ctx.seatWind = row.at("seatWind").get<int>();
+        ctx.roundWind = 27;
+        ctx.junme = row.at("junme").get<int>();
+        ctx.drawable = row.at("drawable").get<int>();
+        ctx.dealer = row.at("dealer").get<bool>();
+        row["features"] = computeNukiFeatures(hand, ctx).x;
+        row["featureNames"] = kNukiFeatureNames;
+        out << row.dump() << '\n';
+        if (!out) throw std::runtime_error("write failed: " + output);
+        ++count;
+    }
+    if (in.bad()) throw std::runtime_error("read failed: " + input);
+    out.close();
+    if (!out) throw std::runtime_error("write failed: " + output);
+    std::cerr << "recomputed=" << count << '\n';
+}
+
 uint64_t number(const std::string& arg) {
     uint64_t value;
     const char* end = arg.data() + arg.size();
@@ -135,6 +175,11 @@ uint64_t number(const std::string& arg) {
 } // namespace
 
 int main(int argc, char** argv) try {
+    if (argc > 1 && std::string(argv[1]) == "--recompute") {
+        if (argc != 4) throw std::invalid_argument("usage: nuki_ref --recompute IN OUT");
+        recompute(argv[2], argv[3]);
+        return 0;
+    }
     uint64_t seedBase = 0, sets = 0, second = 0, limit = UINT64_MAX;
     bool haveSeed = false, haveSets = false;
     std::string split, path;

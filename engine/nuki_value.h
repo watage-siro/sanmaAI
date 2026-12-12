@@ -22,7 +22,7 @@ struct NukiContext {
     bool dealer = false;
 };
 
-constexpr int kNukiFeatureCount = 32;
+constexpr int kNukiFeatureCount = 48;
 struct NukiFeatures {
     std::array<double, kNukiFeatureCount> x{};
 };

@@ -19,6 +19,7 @@ int main() {
         failed += !ok;
         std::cout << (ok ? "PASS " : "FAIL ") << name << '\n';
     };
+    static_assert(kNukiFeatureCount == 48);
     using G = NukiGuardClass;
     const auto single = hand("1p 2p 3p 4p 5p 6p 1s 2s 3s 6s 7s P P N");
     const auto kok = hand("1m 9m 1p 9p 1s 9s E S W N P F C 5p");
@@ -37,8 +38,17 @@ int main() {
         check(finite && x[0] == 1 && x[1] == c[kNorth], "finite features and counts");
         check(std::abs(x[22]+x[23]+x[24]-1) < 1e-9, "probability mass");
         check(std::abs(x[19]-1) < 1e-9, "one extra nuki without indicators");
+        check(x[37] == (c == ex6 ? 3 : 4) && x[39] == 4, "pairs and honor types");
+        check(x[42] == (x[5] <= 2) && x[43] == (x[3] <= 1) && x[45] == (x[16] >= 4),
+              "hold thresholds");
+        check(x[44] == x[42]*x[9] && x[46] == x[23]*x[19] && x[47] == x[2]*x[17],
+              "feature interactions");
         check(estimateNukiDelta(f) == 0, "placeholder");
     }
+    const auto sixPairs = hand("1m 1m 9m 9m 1p 1p 9p 9p 1s 1s P P E C");
+    const auto noNorth = computeNukiFeatures(sixPairs, ctx);
+    check(noNorth.x[37] == 6 && noNorth.x[38] == 1 && noNorth.x[39] == 3,
+          "chiitoi tenpai without North");
     check(nukiValuePolicyApplies(ex6, ctx, false), "early");
     check(!nukiValuePolicyApplies(ex6, ctx, true), "pressure");
     check(!nukiValuePolicyApplies(single, ctx, false), "single");
@@ -49,6 +59,8 @@ int main() {
     ctx.visible.fill(4);
     auto empty = computeNukiFeatures(ex6, ctx);
     check(empty.x[0] == 1 && empty.x[23] == 0 && empty.x[19] == 0, "empty pool");
+    check(empty.x[37] == 3 && empty.x[38] == 0 && empty.x[39] == 4 &&
+          empty.x[40] == 5.0/14 && empty.x[41] == 0, "empty pool hand features");
     // A single possible replacement completes the white dragon pair.
     auto ready = hand("1p 2p 3p 4p 5p 6p 1s 2s 3s N N N P P");
     ctx.visible[tileIndex("P")] = 1;

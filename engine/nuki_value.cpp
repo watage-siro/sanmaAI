@@ -97,7 +97,11 @@ const std::array<const char*, kNukiFeatureCount> kNukiFeatureNames = {
     "dPairsAfter", "holdPairsAfter", "holdAltPair", "dAltPair", "dDoraAfter",
     "holdDoraAfter", "dYakuhai", "pImproveGated", "pMaintainGated",
     "pRegressGated", "pWin", "eWinScore", "junme", "drawable",
-    "existingNukidora", "dealer", "northRemainingAfter"
+    "existingNukidora", "dealer", "northRemainingAfter",
+    "holdStdUkeire", "holdChiUkeire", "holdKokSh", "holdYakuhai",
+    "handDoraTotal", "pairsBefore", "chiGateOpen", "honorTypes",
+    "maxSuitFrac", "yakuhaiTriplet", "chiLe2", "gatedLe1",
+    "chiLe2_dChiSh", "pairsAfterGe4", "pMaintain_dDora", "triplet_altPair"
 };
 
 NukiFeatures computeNukiFeatures(const Counts& hand, const NukiContext& ctx) {
@@ -110,6 +114,19 @@ NukiFeatures computeNukiFeatures(const Counts& hand, const NukiContext& ctx) {
     x[28] = ctx.drawable / 54.0;
     x[29] = ctx.nukidora;
     x[30] = ctx.dealer;
+    x[36] = ctx.nukidora + ctx.redFives;
+    for (int ind : ctx.doraIndicators) x[36] += hand[scoreDoraTile(ind)];
+    x[37] = pairCount(hand);
+    x[38] = shantenChiitoi(hand) <= 0 || (x[37] >= 4 && shantenStandard(hand) >= 3);
+    for (int t = 27; t < kTileTypes; ++t) {
+        if (hand[t] > 0) ++x[39];
+        if (hand[t] >= 3 && (t >= 31 || t == ctx.seatWind || t == ctx.roundWind))
+            x[41] = 1;
+    }
+    for (int start = 0; start < 27; start += 9) {
+        const auto first = hand.begin() + start;
+        x[40] = std::max(x[40], std::accumulate(first, first + 9, 0) / 14.0);
+    }
     if (!hand[kNorth]) return f;
     Counts base = hand;
     x[31] = --base[kNorth];
@@ -159,10 +176,20 @@ NukiFeatures computeNukiFeatures(const Counts& hand, const NukiContext& ctx) {
     x[19] = delta(Dora);
     x[20] = hold[Dora];
     x[21] = delta(Yakuhai);
+    x[32] = hold[StdU] / 10;
+    x[33] = hold[ChiU] / 10;
+    x[34] = hold[Kok];
+    x[35] = hold[Yakuhai];
+    x[42] = x[5] <= 2;
+    x[43] = x[3] <= 1;
+    x[44] = x[42] * x[9];
+    x[45] = x[16] >= 4;
+    x[46] = x[23] * x[19];
+    x[47] = x[2] * x[17];
     return f;
 }
 
-// Stage A placeholder. Stage B will fit coefficients and record provenance here.
+// Placeholder. Stage B2 will fit coefficients and record provenance here.
 const NukiValueModel kNukiValueModel{{}, 1e100};
 
 double estimateNukiDelta(const NukiFeatures& f) {
