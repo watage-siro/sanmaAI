@@ -164,6 +164,51 @@ void recompute(const std::string& input, const std::string& output) {
     std::cerr << "recomputed=" << count << '\n';
 }
 
+
+void positions(const std::string& input, const std::string& output) {
+    std::ifstream in(input);
+    if (!in) throw std::runtime_error("cannot open " + input);
+    std::ofstream out(output);
+    if (!out) throw std::runtime_error("cannot open " + output);
+    std::string line; uint64_t count=0;
+    while (std::getline(in, line)) {
+        if (line.empty()) continue;
+        auto row = json::parse(line);
+        const auto hand = row.at("hand").get<Counts>();
+        NukiContext ctx;
+        ctx.visible = row.at("visible").get<Counts>();
+        ctx.doraIndicators = row.at("doraIndicators").get<std::vector<int>>();
+        ctx.nukidora = row.at("nukidora").get<int>();
+        ctx.redFives = row.at("redFives").get<int>();
+        ctx.seatWind = row.at("seatWind").get<int>();
+        ctx.roundWind = row.at("roundWind").get<int>();
+        ctx.junme = row.at("junme").get<int>();
+        ctx.drawable = row.at("drawable").get<int>();
+        ctx.dealer = row.at("dealer").get<bool>();
+        PublicInfo info;
+        info.seats[0].discardCounts = row.at("ownDiscards").get<Counts>();
+        info.seats[0].nukiCount = ctx.nukidora;
+        for (int k = 0; k < 2; ++k) {
+            auto& s = info.seats[k+1];
+            s.discardCounts = row.at("oppPonds")[k].get<Counts>();
+            s.draws = row.at("oppDraws")[k].get<int>();
+            s.dahaiCount = row.at("oppDahai")[k].get<int>();
+            s.meldCount = row.at("oppMelds")[k].get<int>();
+            s.openMeldCount = row.at("oppOpenMelds")[k].get<int>();
+            s.riichi = row.at("oppRiichi")[k].get<bool>();
+            s.nukiCount = row.at("oppNuki")[k].get<int>();
+        }
+        Reference ref{info};
+        const double hold = ref.best(hand, ctx);
+        const double nuki = ref.nuki(hand, ctx);
+        row["holdV"] = hold; row["nukiV"] = nuki; row["delta"] = nuki - hold;
+        row["invalidRisk"] = ref.invalidRisk;
+        out << row.dump() << '\n';
+        if (++count % 10 == 0) std::cerr << "positions=" << count << '\n';
+    }
+    std::cerr << "positions done=" << count << '\n';
+}
+
 uint64_t number(const std::string& arg) {
     uint64_t value;
     const char* end = arg.data() + arg.size();
@@ -175,6 +220,11 @@ uint64_t number(const std::string& arg) {
 } // namespace
 
 int main(int argc, char** argv) try {
+    if (argc > 1 && std::string(argv[1]) == "--positions") {
+        if (argc != 4) throw std::invalid_argument("usage: nuki_ref --positions IN OUT");
+        positions(argv[2], argv[3]);
+        return 0;
+    }
     if (argc > 1 && std::string(argv[1]) == "--recompute") {
         if (argc != 4) throw std::invalid_argument("usage: nuki_ref --recompute IN OUT");
         recompute(argv[2], argv[3]);
