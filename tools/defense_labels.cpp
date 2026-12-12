@@ -744,7 +744,7 @@ struct Replay {
         const SeatSt& self = k.seats[actor];
         const long decisionId = nextDecisionId++;
         stats->decisions++;
-        const int remaining = 55 - k.tsumoCount;
+        const int remaining = 54 - k.tsumoCount;
         const Sit sit = remaining == 0 ? Sit::Houtei : Sit::None;
         const bool isDecl = k.reachPending[actor];
         const bool tsumogiriActual = ev.value("tsumogiri", false);
@@ -1139,7 +1139,7 @@ struct Replay {
                     k.callsMade == 0;
                 s.ippatsuOpen = true;
             }
-            const int remaining = 55 - k.tsumoCount;
+            const int remaining = 54 - k.tsumoCount;
             openWindow(Window::Dahai, actor, idx, red,
                        remaining == 0 ? Sit::Houtei : Sit::None, i,
                        bufferedDecision);

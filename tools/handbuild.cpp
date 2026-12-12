@@ -217,7 +217,7 @@ struct Replay {
             if (m.open) return false;
         return true;
     }
-    int drawable() const { return 55 - tsumoCount; }
+    int drawable() const { return 54 - tsumoCount; }
     int turnsAhead() const {
         int t = drawable() / 3;
         return std::max(1, std::min(12, t));

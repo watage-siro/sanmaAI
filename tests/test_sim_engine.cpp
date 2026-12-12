@@ -2,9 +2,7 @@
 // driven through playHanchan with scripted players and verified
 // against the emitted mjai log:
 //
-//   A. Kan dora timing (Majsoul): the new dora indicator flips only
-//      AFTER the kan player's next discard, for ankan / daiminkan /
-//      kakan alike -- never immediately at the kan.
+//   A. Ankan flips immediately, daiminkan and kakan after discard.
 //   B. Nagashi mangan: an exhaustive draw where one player's discards
 //      are all terminals/honors and none was called pays exactly a
 //      tsumo mangan (paymentsFor), with no noten penalty mixed in.
@@ -59,8 +57,7 @@
 //   R. Riichi ankan: legal only when the wait set is preserved
 //      and the kan uses the tile just drawn (okurikikan is
 //      prohibited -- rules-notes); a wait-changing kan is
-//      rejected. The kan dora flip still waits for the player's
-//      next discard.
+//      rejected. The indicator flips before the replacement draw.
 //   X. Defense D1 phase 1 parity: the engine's per-seat public
 //      information (discard history, riichi declaration tile +
 //      ordinal, passed-after-riichi sets, as published in View)
@@ -97,6 +94,8 @@
 #include "dan_pt.h"
 #include "engine.h"
 #include "pao.h"
+#include "wall.h"
+#include <bitset>
 #include "players.h"
 #include "score.h"
 
@@ -368,7 +367,7 @@ public:
         }
         if (c[tile.type] >= 3 && kansInView(v) < 4 && v.drawable > 0)
             a.type = ActType::Daiminkan;
-        else if (c[tile.type] >= 2) a.type = ActType::Pon;
+        else if (v.drawable > 0 && c[tile.type] >= 2) a.type = ActType::Pon;
         else a.type = ActType::Pass;
         return a;
     }
@@ -379,6 +378,41 @@ private:
     int kakanReadyType_ = -1;
     int kakanReadySince_ = -1;
 };
+
+static void testWallModel() {
+    WallModel initial;
+    // Use unique physical IDs instead of tile types to distinguish every slot.
+    for (int i = 0; i < 108; ++i) initial.tiles.push_back({i, false});
+    bool deal = true;
+    for (int p = 0; p < 3; ++p)
+        for (int i = 0; i < 13; ++i)
+            deal &= initial.dealt(p, i).type == 13 * p + i;
+    check("Wall deal and initial pair", deal && initial.drawable() == 54 &&
+          initial.dead == 93 && initial.currentPair().omote == 97 &&
+          initial.currentPair().ura == 98);
+    check("Wall dealer draw", initial.drawLive().type == 39 && initial.drawable() == 53);
+    // All interleavings, including four consecutive kans (leftmost reaches zero).
+    bool ok = true;
+    for (int mask = 0; mask < 256; ++mask) {
+        if (std::bitset<8>(mask).count() != 4) continue;
+        auto wall = initial;
+        int kans = 0;
+        for (int i = 0; i < 8; ++i) {
+            const int tail = wall.dead - 1;
+            ok &= wall.replace().type == 107 - i && wall.drawable() == 52 - i &&
+                  wall.tiles.at(wall.dead).type == tail && 107 - i - wall.dead == 15;
+            if (mask & (1 << i)) {
+                ++kans;
+                const auto pair = wall.assignKan();
+                ok &= pair.omote == 97 - 2 * kans && pair.ura == 98 - 2 * kans;
+            }
+            ok &= wall.leftmost == 5 + i - 2 * kans && wall.leftmost >= 0;
+        }
+        for (int i = 40; i < 85; ++i) ok &= wall.drawLive().type == i;
+        ok &= wall.drawable() == 0;
+    }
+    check("Wall four kans and four Norths, all 70 orders", ok);
+}
 
 static void testKanDoraTiming() {
     KanSeeker p0, p1, p2;
@@ -399,13 +433,14 @@ static void testKanDoraTiming() {
             break;
         }
         int pending = 0; // kan flips owed, waiting for a discard
-        int owed = 0;    // flips that must arrive immediately (post-dahai)
+        int owed = 0;
+        int rinshanActor = -1;
         for (const auto& e : parseLog(log.str())) {
             const std::string t = e.value("type", "");
             if (t == "dora") {
                 if (owed <= 0) {
                     okOrder = false;
-                    failDetail = "dora event outside the post-dahai flip run";
+                    failDetail = "unexpected dora event";
                 } else {
                     --owed;
                 }
@@ -416,9 +451,16 @@ static void testKanDoraTiming() {
                 failDetail = "event '" + t + "' arrived before pending dora flips";
                 owed = 0;
             }
-            if (t == "ankan" || t == "daiminkan" || t == "kakan") {
+            if (rinshanActor >= 0) {
+                if (t != "tsumo" || e.value("actor", -1) != rinshanActor) okOrder = false;
+                rinshanActor = -1;
+            }
+            if (t == "ankan") {
+                seenAnkan = true;
+                owed = 1;
+                rinshanActor = e.at("actor");
+            } else if (t == "daiminkan" || t == "kakan") {
                 ++pending;
-                if (t == "ankan") seenAnkan = true;
                 if (t == "daiminkan") seenDaiminkan = true;
                 if (t == "kakan") seenKakan = true;
             } else if (t == "dahai") {
@@ -431,7 +473,7 @@ static void testKanDoraTiming() {
             }
         }
     }
-    check("A kan dora flips only after the kan player's next discard",
+    check("A ankan dora before rinshan, other kan dora after discard",
           okOrder, failDetail);
     check("A no kan flip left pending at kyoku end", okDrained);
     check("A scenario exercised ankan", seenAnkan);
@@ -2456,6 +2498,59 @@ static bool tsumoDeltasMatch(const json& horaEv, const ReplayState& rp,
     return true;
 }
 
+// Fixed B4 seeds, with actual player decisions and settlement.
+static void testKanSequences() {
+    struct RinshanSeeker : KanSeeker {
+        Action onDraw(const View& v) override {
+            if (v.drawnFromRinshan &&
+                sanma::shantenStandardFor(countsOf(v.hand),
+                    4 - static_cast<int>(v.melds[v.self].size())) == -1) {
+                Action a;
+                a.type = ActType::Tsumo;
+                return a;
+            }
+            return KanSeeker::onDraw(v);
+        }
+    };
+    for (int seed : {7, 11}) {
+        RinshanSeeker a, b, c;
+        EngineOptions opt;
+        std::ostringstream log;
+        opt.validate = true;
+        opt.log = &log;
+        const auto res = playHanchan({&a, &b, &c}, seed, opt);
+        const auto events = parseLog(log.str());
+        ReplayState rp;
+        bool found = false;
+        int kyoku = -1;
+        for (size_t i = 0; i < events.size(); ++i) {
+            const auto& e = events[i];
+            if (e["type"] == "start_kyoku") ++kyoku;
+            if (seed == 7 && e["type"] == "kakan" && i + 6 < events.size() &&
+                events[i+1]["type"] == "tsumo" && events[i+2]["type"] == "ankan" &&
+                events[i+3]["type"] == "dora" && events[i+3]["pai"] == "C" &&
+                events[i+4]["type"] == "tsumo" && events[i+5]["type"] == "dahai" &&
+                events[i+6]["type"] == "dora" && events[i+6]["pai"] == "3p")
+                found = res.kyoku.at(kyoku).u07 == 1 && res.u07 == 1;
+            if (seed == 11 && e["type"] == "hora" && i >= 3 &&
+                events[i-3]["type"] == "ankan" && events[i-2]["type"] == "dora" &&
+                events[i-2]["pai"] == "9s" && events[i-1]["type"] == "tsumo" &&
+                e["actor"] == 0 && e["target"] == 0 && e["pai"] == "6p") {
+                const auto win = oracleEval(rp, 0, 14, false, true, true);
+                auto before = rp;
+                before.indicators.pop_back();
+                const auto old = oracleEval(before, 0, 14, false, true, true);
+                found = win.pay.total == 9000 && old.pay.total == 3000 &&
+                        tsumoDeltasMatch(e, rp, win, 0);
+            }
+            applyEvent(rp, e);
+        }
+        check(seed == 7 ? "A U07 kakan then ankan: C before 3p, one occurrence"
+                        : "A ankan rinshan win includes new 1s dora",
+              found && !res.violations && !res.fallbacks);
+    }
+}
+
 static bool tsumoScoresMatch(const json& horaEv, const ReplayState& rp,
                              const OracleWin& ow, int winner) {
     if (!horaEv.contains("scores")) return false;
@@ -2652,7 +2747,7 @@ static void testNukiClearsOthersIppatsu() {
                 e.value("target", -2) != rSeat && stage == 2) {
                 bool wred = false;
                 const int wt = typeFromName(e.value("pai", ""), wred);
-                const bool houtei = (55 - tsumoCount) == 0;
+                const bool houtei = (54 - tsumoCount) == 0;
                 const OracleWin ow =
                     oracleEval(rp, rSeat, wt, wred, false, houtei);
                 const sanma::Payments withIpp = sanma::paymentsFor(
@@ -3271,7 +3366,7 @@ static void testRinshanAtWallEnd() {
             if (ty == "start_kyoku") tsumoCount = 0;
             if (ty == "tsumo") ++tsumoCount;
             if (ty == "hora" && e.value("actor", -1) == lSeat &&
-                e.value("target", -2) == lSeat && tsumoCount == 55 &&
+                e.value("target", -2) == lSeat && tsumoCount == 54 &&
                 i >= 2 &&
                 events[i - 1].value("type", "") == "tsumo" &&
                 events[i - 1].value("actor", -1) == lSeat &&
@@ -3335,7 +3430,7 @@ static void testHouteiAfterRinshan() {
             if (ty == "start_kyoku") tsumoCount = 0;
             if (ty == "tsumo") ++tsumoCount;
             if (ty == "hora" && e.value("target", -2) == lSeat &&
-                e.value("actor", -1) != lSeat && tsumoCount == 55 &&
+                e.value("actor", -1) != lSeat && tsumoCount == 54 &&
                 i >= 3 &&
                 events[i - 1].value("type", "") == "dahai" &&
                 events[i - 1].value("actor", -1) == lSeat &&
@@ -3434,7 +3529,7 @@ static void testDoubleRonKyotaku() {
                 const int w2 = events[i + 1].value("actor", -1);
                 bool wred = false;
                 const int wt = typeFromName(e.value("pai", ""), wred);
-                const bool houtei = (55 - tsumoCount) == 0;
+                const bool houtei = (54 - tsumoCount) == 0;
                 auto verifiable = [&](int w) {
                     // A riichi winner whose ippatsu window is still
                     // open is not oracle-checkable; skip those.
@@ -5106,8 +5201,7 @@ static void testPassFuritenRiichiPermanent() {
 // each attempt by physical waits (§4), so the mjai log can be
 // checked class by class: a
 // wait-preserving drawn kan must appear as an ankan event followed
-// by the rinshan draw, with the kan dora flip still deferred to
-// the player's next discard; wait-changing drawn kans and
+// by dora then the rinshan draw; wait-changing drawn kans and
 // other-draw (okurikikan) attempts must never appear.
 // ------------------------------------------------------------------
 
@@ -5203,7 +5297,7 @@ public:
 
 static void testRiichiAnkanWaitPreserved() {
     bool foundAccept = false;  // wait-preserving drawn kan accepted
-    bool acceptFlowOk = false; // rinshan follows; dora flip deferred
+    bool acceptFlowOk = false; // dora then rinshan
     bool foundRejectChanging = false;
     bool foundOtherExercised = false; // okurikikan attempts happened
     bool invariantOk = true; // no post-riichi ankan ever used a tile
@@ -5228,12 +5322,8 @@ static void testRiichiAnkanWaitPreserved() {
         bool riichiSeen = false;
         int lastDrawType = -1;
         bool ankanHere = false;
-        // Kan flow tracking within a kyoku: 0 idle, 1 ankan seen
-        // (rinshan draw due), 2 rinshan seen (dahai due). A "dora"
-        // event while the phase is 1 or 2 means the kan dora flip
-        // leaked before the player's next discard.
+        // 1 expects dora, 2 rinshan, 3 discard.
         int kanPhase = 0;
-        bool doraEarly = false;
         bool flowOkHere = false;
         for (const auto& e : parseLog(log.str())) {
             const std::string ty = e.value("type", "");
@@ -5247,13 +5337,13 @@ static void testRiichiAnkanWaitPreserved() {
             if (ty == "tsumo" && actor == pSeat) {
                 bool red = false;
                 lastDrawType = typeFromName(e.value("pai", ""), red);
-                if (kanPhase == 1) kanPhase = 2;
+                if (kanPhase == 2) kanPhase = 3;
             }
-            if (ty == "dora" && kanPhase > 0) doraEarly = true;
+            if (ty == "dora" && kanPhase == 1) kanPhase = 2;
             if (ty == "hora" && kanPhase > 0) kanPhase = 0;
-            if (ty == "dahai" && actor == pSeat && kanPhase == 2) {
+            if (ty == "dahai" && actor == pSeat && kanPhase == 3) {
                 kanPhase = 0;
-                if (!doraEarly) flowOkHere = true;
+                flowOkHere = true;
             }
             if (ty == "ankan" && actor == pSeat && riichiSeen) {
                 ankanHere = true;
@@ -5266,7 +5356,6 @@ static void testRiichiAnkanWaitPreserved() {
                 }
                 if (kanType != lastDrawType) invariantOk = false;
                 kanPhase = 1;
-                doraEarly = false;
             }
         }
         if (ankanHere && prober.attemptsPreservingDrawn > 0)
@@ -5278,8 +5367,7 @@ static void testRiichiAnkanWaitPreserved() {
         if (prober.attemptsOtherDraw > 0) foundOtherExercised = true;
     }
     check("R riichi ankan with preserved waits accepted", foundAccept);
-    check("R accepted riichi ankan: rinshan draw follows and the "
-          "kan dora flip waits for the next discard",
+    check("R accepted riichi ankan: dora before rinshan draw",
           acceptFlowOk);
     check("R riichi ankan that changes the waits rejected",
           foundRejectChanging);
@@ -6274,10 +6362,10 @@ static bool scanSituationalFixture(uint64_t hanchanSeed, int sSeat,
         if (ty == "hora") {
             const int winner = e.value("actor", -1);
             const int target = e.value("target", -1);
-            // Ron on the kyoku's final discard (houtei): all 55
+            // Ron on the kyoku's final discard (houtei): all 54
             // draws (rinshan included) are spent.
             if (winner == sSeat && target != winner &&
-                tsumoCount == 55 && rp.pool == 0) {
+                tsumoCount == 54 && rp.pool == 0) {
                 bool wred = false;
                 const int wt = typeFromName(e.value("pai", ""), wred);
                 const OracleWin ow =
@@ -6541,7 +6629,11 @@ int main() {
         check("dan pt includes place once", danPtForPlace(1, 64600) == 205 &&
               danPtForPlace(2, 34900) == 0 && danPtForPlace(3, 22400) == -217);
     }
-    if (want("A")) testKanDoraTiming();
+    if (want("WallModel")) testWallModel();
+    if (want("A")) {
+        testKanDoraTiming();
+        testKanSequences();
+    }
     if (want("B")) testNagashiMangan();
     if (want("C")) {
         testWestSuddenDeath();

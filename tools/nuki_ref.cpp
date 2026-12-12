@@ -51,7 +51,7 @@ Position sample(uint64_t seed, uint64_t i) {
     c.seatWind = c.dealer ? 27 : (i % 2 ? 28 : 29);
     const int stratum = i % 20;
     c.junme = stratum < 12 ? 1 : stratum < 17 ? 2 + i % 2 : 4 + i % 3;
-    c.drawable = 54 - 3 * (c.junme - 1);
+    c.drawable = 53 - 3 * (c.junme - 1);
     for (auto& seat : pos.info.seats) {
         seat.draws = seat.dahaiCount = c.junme - 1;
         for (int j = 0; j < seat.dahaiCount; ++j) {

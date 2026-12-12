@@ -188,9 +188,9 @@ static void inputRegressions() {
     auto redMismatch = dahai(1, "5p");
     check("input: revealed draw must match tsumogiri red identity",
           copies.process(json::array({event("tsumo", 1, "5pr"), redMismatch})) == none &&
-          copies.wallLeft == 55 && copies.phase == InputMachine::Phase::AwaitDraw);
+          copies.wallLeft == 54 && copies.phase == InputMachine::Phase::AwaitDraw);
     check("input: own drawn tile cannot be hidden",
-          feed(copies, event("tsumo", 0, "?")) == none && copies.wallLeft == 55);
+          feed(copies, event("tsumo", 0, "?")) == none && copies.wallLeft == 54);
 
     const json declaration = {{"type", "reach"}, {"actor", 1}};
     const json accepted = {{"type", "reach_accepted"}, {"actor", 1}};
@@ -288,12 +288,12 @@ static void inputRegressions() {
           nuki.seats[1].concealed.size() == 14 && nuki.replacements == 0);
     check("input: replacement must be same seat and aborted batch spends nothing",
           nuki.process(json::array({draw1, draw1})) == none && nuki.replacements == 0 &&
-          nuki.seats[1].norths == 0 && nuki.wallLeft == 54);
+          nuki.seats[1].norths == 0 && nuki.wallLeft == 53);
     feed(nuki, draw1);
     feed(nuki, dahai(1, "W"));
     check("input: nuki settlement draws once and tags rinshan discard",
           nuki.seats[1].norths == 1 && nuki.replacements == 1 &&
-          nuki.seats[1].concealed.size() == 13 && nuki.wallLeft == 53 &&
+          nuki.seats[1].concealed.size() == 13 && nuki.wallLeft == 52 &&
           !nuki.discardFromLiveDraw);
 
     Bot delayed;
@@ -393,7 +393,7 @@ static void inputRegressions() {
         feed(drawThird, event("tsumo", 1, five));
         check("input: legal third ordinary five is accepted with an ambiguous indicator",
               drawThird.phase == InputMachine::Phase::AwaitDiscard &&
-              drawThird.wallLeft == 54);
+              drawThird.wallLeft == 53);
     }
 }
 
@@ -423,20 +423,20 @@ static void wallConventionRegressions() {
         feed(start);
         check("input: tehais deal starts in the correct wall convention",
               bot.phase == (implicit ? Phase::AwaitDiscard : Phase::AwaitDraw) &&
-              bot.wallLeft == (implicit ? 54 : 55) &&
+              bot.wallLeft == (implicit ? 53 : 54) &&
               bot.ownDrawCount == (implicit ? 1 : 0) &&
               bot.pub.info().seats[0].draws == (implicit ? 1 : 0));
         bool drawCounts = true;
-        for (int i = 0; i < 55; ++i) {
+        for (int i = 0; i < 54; ++i) {
             const int actor = i % 3;
             const char* pai = stock[i].c_str();
             if (i != 0 || !implicit) feed(event("tsumo", actor, actor == 0 ? pai : "?"));
-            drawCounts &= bot.phase == Phase::AwaitDiscard && bot.wallLeft == 54 - i;
-            if (i == 51 || i == 52) {
+            drawCounts &= bot.phase == Phase::AwaitDiscard && bot.wallLeft == 53 - i;
+            if (i == 50 || i == 51) {
                 Bot probe = bot;
                 probe.process(json::array({{{"type", "reach"}, {"actor", actor}}}));
                 check("input: reach accepted at three draws left and rejected at two",
-                      probe.seats[actor].declaring == (i == 51));
+                      probe.seats[actor].declaring == (i == 50));
             }
             feed(dahai(actor, pai));
         }
@@ -448,7 +448,7 @@ static void wallConventionRegressions() {
         feed({{"type", "end_kyoku"}});
         feed(deal);
         check("input: next round starts after exhaustive draw",
-              bot.phase == Phase::AwaitDraw && bot.wallLeft == 55);
+              bot.phase == Phase::AwaitDraw && bot.wallLeft == 54);
     }
 }
 
@@ -474,7 +474,7 @@ static void dealerOpeningRegressions() {
             check("input: own dealer opening draw matches explicit draw",
                   actual == expected && state.drawnType == tileIndex(pai) &&
                   state.liveDraws == 1 && state.callsMade == 0 && state.isDealer &&
-                  implicitDraw.wallLeft == 54 && implicitDraw.pub.info().seats[0].draws == 1);
+                  implicitDraw.wallLeft == 53 && implicitDraw.pub.info().seats[0].draws == 1);
             if (winning) {
                 check("input: own dealer complete deal returns hora with the winning tile",
                       actual == json({{"type", "hora"}, {"actor", 0}, {"target", 0}, {"pai", pai}}));

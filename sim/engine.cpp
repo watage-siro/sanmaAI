@@ -8,6 +8,7 @@
 #include "ev.h"
 #include "legal.h"
 #include "pao.h"
+#include "wall.h"
 #include "score.h"
 #include "shanten.h"
 
@@ -108,18 +109,13 @@ struct Game {
     // Kyoku-level state.
     int dealer = 0;
     int roundWindIdx = 0; // 0=E, 1=S, 2=W
-    std::vector<PhysTile> wall;
-    int drawPtr = 39;
-    int liveEnd = 94;
-    int indicatorsRevealed = 1;
+    WallModel wall;
+    std::vector<WallModel::Pair> revealed, pending;
     std::array<PState, 3> st;
     int callsMade = 0;
     int totalKans = 0;
     std::array<int, 3> kansBy{};
     bool suukaikanPending = false;
-    int pendingKanDora = 0; // kan indicators waiting for the next discard
-    // (Majsoul flips the new dora indicator after the kan player's
-    // next discard for ALL kan types; there is no immediate flip.)
     // A riichi declaration whose discard is still inside its ron
     // window (GPT audit P1-01, 2026-12-10): in Majsoul the riichi
     // is established only once the declaration discard passes
@@ -134,20 +130,15 @@ struct Game {
     KyokuOutcome out;
 
     // ---- wall ----
-    int drawable() const { return liveEnd - drawPtr; }
-    PhysTile drawLive() { return wall[drawPtr++]; }
-    PhysTile drawRinshan() { return wall[--liveEnd]; }
-    int indicatorType(int k) const { return wall[98 + 2 * k].type; }
-    int uraType(int k) const { return wall[99 + 2 * k].type; }
+    int drawable() const { return wall.drawable(); }
     std::vector<int> indicatorTypes() const {
         std::vector<int> v;
-        for (int k = 0; k < indicatorsRevealed; ++k)
-            v.push_back(indicatorType(k));
+        for (auto pair : revealed) v.push_back(pair.omote);
         return v;
     }
     std::vector<int> uraTypes() const {
         std::vector<int> v;
-        for (int k = 0; k < indicatorsRevealed; ++k) v.push_back(uraType(k));
+        for (auto pair : revealed) v.push_back(pair.ura);
         return v;
     }
 
@@ -166,7 +157,8 @@ struct Game {
         ++violations;
         if (opt.onViolation && violations <= 20) opt.onViolation(msg);
     }
-    void checkInvariants(const char* where) {
+    void checkInvariants(const char* where, bool beforeKanDraw = false,
+                         bool beforeNukiDraw = false) {
         if (!opt.validate) return;
         // Per-type tile conservation over every location.
         Counts tot{};
@@ -192,8 +184,17 @@ struct Game {
                 violate(std::string(where) + ": seat " + std::to_string(p) +
                         " holds " + std::to_string(held) + " tiles");
         }
-        for (int i = drawPtr; i < liveEnd; ++i) eat(wall[i]);
-        for (int i = 94; i < 108; ++i) eat(wall[i]);
+        const int draws = st[0].allDraws + st[1].allDraws + st[2].allDraws;
+        // At declaration the meld/North is installed, but replacement and
+        // indicator assignment have not yet consumed a wall slot.
+        const int assigned = totalKans - beforeKanDraw;
+        const int replacements = assigned + st[0].nuki() + st[1].nuki() +
+                                 st[2].nuki() - beforeNukiDraw;
+        if (drawable() != 54 - draws || drawable() < 0 ||
+            wall.dead + 15 != 108 - replacements ||
+            wall.tiles.size() != 108 || wall.leftmost != 4 + replacements - 2 * assigned)
+            violate(std::string(where) + ": wall size or indicator position");
+        for (int i = wall.front; i < 108 - replacements; ++i) eat(wall.tiles.at(i));
         for (int t = 0; t < kTileTypes; ++t) {
             // Sanma wall: manzu middles (2m-8m) do not exist at all.
             const int expected = (t >= 1 && t <= 7) ? 0 : 4;
@@ -213,17 +214,9 @@ struct Game {
         if (sum != 105000)
             violate(std::string(where) + ": score sum " +
                     std::to_string(sum) + " != 105000");
-        // Kan / dora-indicator bookkeeping: every completed kan owes
-        // exactly one indicator flip, paid at the kan player's next
-        // discard; revealed = 1 (initial) + flips already paid.
-        if (totalKans > 4)
-            violate(std::string(where) + ": totalKans " +
-                    std::to_string(totalKans) + " > 4");
-        if (indicatorsRevealed != 1 + totalKans - pendingKanDora)
-            violate(std::string(where) + ": indicatorsRevealed " +
-                    std::to_string(indicatorsRevealed) +
-                    " != 1 + totalKans " + std::to_string(totalKans) +
-                    " - pendingKanDora " + std::to_string(pendingKanDora));
+        if (totalKans > 4 || revealed.empty() || pending.size() + revealed.size() !=
+                static_cast<size_t>(1 + assigned))
+            violate(std::string(where) + ": kan indicator counts");
         // Riichi state sanity: an open meld (pon / daiminkan /
         // kakan) can never coexist with riichi -- those calls are
         // barred under riichi, and riichi requires menzen.
@@ -531,12 +524,19 @@ struct Game {
         return t;
     }
 
-    void flipDora() {
-        if (indicatorsRevealed < 5) {
-            ++indicatorsRevealed;
-            logEvent({{"type", "dora"},
-                      {"pai", tileName(indicatorType(indicatorsRevealed - 1))}});
-        }
+    void flipDora(WallModel::Pair pair) {
+        revealed.push_back(pair);
+        logEvent({{"type", "dora"}, {"pai", tileName(pair.omote)}});
+    }
+
+    PhysTile kanDraw(bool ankan) {
+        PhysTile tile = wall.replace();
+        auto pair = wall.assignKan();
+        // U07 暫定: 暗槓だけ即公開。先行する後めくり分は打牌まで保留。
+        if (!pending.empty()) ++out.u07;
+        if (ankan) flipDora(pair);
+        else pending.push_back(pair);
+        return tile;
     }
 
     void clearAllIppatsu() {
@@ -806,8 +806,6 @@ struct Game {
         ++totalKans;
         ++kansBy[p];
         ++callsMade;
-        ++pendingKanDora; // one indicator flip is now owed, paid at
-        // this player's next discard (all kan types alike)
         clearAllIppatsu();
         // Suukaikan abort only when the 4 kans are split across 2+
         // players; one player owning all 4 plays on (suukantsu live).
@@ -847,7 +845,7 @@ struct Game {
         if (isAnkan) st[p].melds.push_back(m);
         st[p].ponCalledType = -1; // a kan supersedes the post-pon state
         noteKanCompleted(p);
-        checkInvariants("kan");
+        checkInvariants("kan", true);
         checkIppatsuCleared("kan");
     }
 
@@ -909,8 +907,8 @@ struct Game {
                   {"pai", mjaiName(disc)},
                   {"consumed",
                    tileArr({m.tiles[1], m.tiles[2], m.tiles[3]})}});
-        noteKanCompleted(q); // also books the owed dora flip
-        checkInvariants("daiminkan");
+        noteKanCompleted(q);
+        checkInvariants("daiminkan", true);
         checkIppatsuCleared("daiminkan");
     }
 
@@ -1045,7 +1043,7 @@ Game::Flow Game::handleResponses(int discarder, PhysTile disc,
         } else if (acts[q].type == ActType::Daiminkan) {
             if (legalDaiminkan(q, disc)) {
                 doDaiminkan(q, discarder, disc);
-                PhysTile rinshan = drawRinshan();
+                PhysTile rinshan = kanDraw(false);
                 st[q].hand.push_back(rinshan);
                 st[q].allDraws++;
                 logEvent({{"type", "tsumo"},
@@ -1098,10 +1096,7 @@ Game::Flow Game::runActorTurn(int actor, bool hasDrawn, PhysTile drawn,
                     return {true, -1};
                 }
                 completeKan(actor, a, isAnkan);
-                // The owed dora flip was booked by noteKanCompleted;
-                // it is paid at this player's next discard below (the
-                // chankan window above ran on the pre-flip indicators).
-                drawn = drawRinshan();
+                drawn = kanDraw(isAnkan);
                 st[actor].hand.push_back(drawn);
                 st[actor].allDraws++;
                 fromRinshan = true;
@@ -1152,9 +1147,9 @@ Game::Flow Game::runActorTurn(int actor, bool hasDrawn, PhysTile drawn,
                 ++callsMade;
                 clearAllIppatsu();
                 logEvent({{"type", "nukidora"}, {"actor", actor}});
-                checkInvariants("nukidora");
+                checkInvariants("nukidora", false, true);
                 checkIppatsuCleared("nukidora");
-                drawn = drawRinshan();
+                drawn = wall.replace();
                 st[actor].hand.push_back(drawn);
                 st[actor].allDraws++;
                 fromRinshan = true;
@@ -1210,9 +1205,10 @@ Game::Flow Game::runActorTurn(int actor, bool hasDrawn, PhysTile drawn,
                           {"tsumogiri",
                            hasDrawn && disc == drawn}});
                 checkInvariants("dahai");
-                while (pendingKanDora > 0) {
-                    flipDora();
-                    --pendingKanDora;
+                if (!pending.empty()) {
+                    for (auto pair : pending) flipDora(pair);
+                    pending.clear();
+                    checkInvariants("post-discard dora");
                 }
                 return handleResponses(actor, disc, decl);
             }
@@ -1225,9 +1221,10 @@ Game::Flow Game::runActorTurn(int actor, bool hasDrawn, PhysTile drawn,
 // ------------------------------------------------------------------
 
 void Game::buildWall(uint64_t seed) {
-    wall.clear();
+    wall = WallModel{};
+    auto& tiles = wall.tiles;
     auto add = [&](int type, int n) {
-        for (int i = 0; i < n; ++i) wall.push_back({type, false});
+        for (int i = 0; i < n; ++i) tiles.push_back({type, false});
     };
     add(0, 4); // 1m
     add(8, 4); // 9m
@@ -1236,13 +1233,13 @@ void Game::buildWall(uint64_t seed) {
     for (int t = 27; t <= 33; ++t) add(t, 4); // honors
     // Exactly one red 5p and one red 5s:
     bool doneP = false, doneS = false;
-    for (auto& t : wall) {
+    for (auto& t : tiles) {
         if (t.type == 13 && !doneP) { t.red = true; doneP = true; }
         if (t.type == 22 && !doneS) { t.red = true; doneS = true; }
         if (doneP && doneS) break;
     }
     std::mt19937_64 rng(seed);
-    std::shuffle(wall.begin(), wall.end(), rng);
+    std::shuffle(tiles.begin(), tiles.end(), rng);
 }
 
 KyokuOutcome Game::playKyoku(int ordinal, uint64_t wallSeed,
@@ -1253,15 +1250,13 @@ KyokuOutcome Game::playKyoku(int ordinal, uint64_t wallSeed,
     totalKans = 0;
     kansBy = {0, 0, 0};
     suukaikanPending = false;
-    pendingKanDora = 0;
-    indicatorsRevealed = 1;
+    pending.clear();
     kyokuStartScores = scores;
     out = KyokuOutcome{};
     buildWall(wallSeed);
-    drawPtr = 39;
-    liveEnd = 94;
+    revealed = {wall.currentPair()};
     for (int p = 0; p < 3; ++p)
-        for (int i = 0; i < 13; ++i) st[p].hand.push_back(wall[p * 13 + i]);
+        for (int i = 0; i < 13; ++i) st[p].hand.push_back(wall.dealt(p, i));
     json tehai = json::array();
     for (int p = 0; p < 3; ++p) tehai.push_back(tileArr(st[p].hand));
     logEvent({{"type", "start_kyoku"},
@@ -1271,7 +1266,7 @@ KyokuOutcome Game::playKyoku(int ordinal, uint64_t wallSeed,
               {"kyotaku", pool},
               {"oya", dealer},
               {"scores", scoresJson()},
-              {"dora_marker", tileName(indicatorType(0))},
+              {"dora_marker", tileName(revealed.front().omote)},
               {"tehai", tehai}});
     checkInvariants("start_kyoku");
     int actor = dealer;
@@ -1280,7 +1275,7 @@ KyokuOutcome Game::playKyoku(int ordinal, uint64_t wallSeed,
             resolveExhaustive();
             break;
         }
-        PhysTile drawn = drawLive();
+        PhysTile drawn = wall.drawLive();
         st[actor].hand.push_back(drawn);
         st[actor].liveDraws++;
         st[actor].allDraws++;
@@ -1320,6 +1315,7 @@ HanchanResult playHanchan(std::array<Player*, 3> players, uint64_t seedBase,
         KyokuOutcome o = g.playKyoku(ordinal, ws, inWind);
         res.kyoku.push_back(o);
         res.paoU03Determinations += o.paoU03Determinations;
+        res.u07 += o.u07;
         res.paoSettlements += o.paoSettlements;
         ++ordinal;
         bool tobi = false;

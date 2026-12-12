@@ -46,7 +46,7 @@
 // order cannot credit leaked in. v4 fixes the methodology:
 //   - PROSPECTIVE horizon: T is computed only from information at
 //     the sampled discard -- drawable tiles remaining at that
-//     moment (55 minus every tsumo event so far this kyoku, the
+//     moment (54 minus every tsumo event so far this kyoku, the
 //     bot/sim wall convention) converted by the production floor
 //     rule T = floor(wallLeft / 3), capped at 12.
 //   - COMPETING RISKS: the realized outcome inside the prospective
@@ -565,7 +565,7 @@ struct KyokuReplay {
             // ---- v4 prospective labels (see header) ----
             s.visibleFixed = rs.visibleFixed;
             {
-                const int wallLeft = 55 - rs.tsumoSoFar;
+                const int wallLeft = 54 - rs.tsumoSoFar;
                 s.turnsPro =
                     std::max(0, std::min(12, wallLeft / 3));
                 s.outcome = 0;
@@ -1059,7 +1059,7 @@ int main(int argc, char** argv) {
               "the horizon and the labels are now prospective "
               "(Codex absorption verdict, 2026-12-08):\n\n"
               "- Horizon: T = floor(wallLeft / 3), capped at 12, "
-              "where wallLeft = 55 - (tsumo events so far this "
+              "where wallLeft = 54 - (tsumo events so far this "
               "kyoku, rinshan included) is the drawable count at "
               "the sampled discard -- the bot/sim wall convention "
               "and production floor conversion. Nothing about how "
@@ -1254,10 +1254,8 @@ int main(int argc, char** argv) {
               "opp-win and draw rates above have no predicted "
               "counterpart.\n"
               "- The wall convention counts rinshan draws against "
-              "the 55 drawable tiles, matching the bot/sim; real "
-              "Majsoul rinshan draws come from the dead wall, so "
-              "late prospective T can be understated by a draw "
-              "after several kans/nukis.\n"
+              "the 54 drawable tiles: each replacement moves the "
+              "live tail into the dead wall.\n"
               "- Own nagashi mangan (outcome 5) is a win for "
               "points but belongs to neither channel; counts are "
               "printed in the outcome line.\n";

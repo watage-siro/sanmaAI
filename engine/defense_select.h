@@ -89,7 +89,7 @@ struct DiscardRisk {
 //                     unseen(t) = 4 - pub[t] - ownHand[t] counts
 //                     the candidate's own copies
 //   remainingDraws -- drawable tiles remaining at the decision,
-//                     after our draw (labeler: 55 - tsumo events)
+//                     after our draw (labeler: 54 - tsumo events)
 //   honba          -- current honba (expectedRonPayment adds
 //                     200 x honba inside C; never add elsewhere)
 //   doraBand       -- publicDoraCount banded to 0 / 1 / 2+

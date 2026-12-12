@@ -32,11 +32,11 @@
 // ukeire discards, riichi on tenpai with >= 2 winning copies left,
 // ron only while riichi'd, no furiten check), for A/B comparisons.
 //
-// Wall tracking: the stream has 55 draws including the dealer's first
+// Wall tracking: the stream has 54 draws including the dealer's first
 // tile. A 14-tile dealer deal has already used one. Each tsumo decrements
 // the remaining count,
-// rinshan draws included: they are carved out of the live wall's
-// tail (the sim's drawable() shrinks on them too), so the count
+// rinshan draws included: they move the live wall's
+// tail into the dead wall (the sim's drawable() shrinks on them too), so the count
 // reaches zero exactly at the haitei draw/discard. The rinshan flag
 // is consumed by the next tsumo event, whoever it belongs to (the
 // draw right after a kan/nukidora event is always that player's
@@ -99,7 +99,7 @@ struct InputMachine {
     std::vector<int> doraIndicators;   // tile indices, grows on kan dora
     Counts visible{};                  // face-up tiles (ponds, melds, nuki, indicators)
     Counts ownDiscards{};              // our discarded tile types
-    int wallLeft = 55;                 // estimated drawable tiles left
+    int wallLeft = 54;                 // estimated drawable tiles left
     bool pendingRinshan = false;       // next tsumo is a dead-wall draw
     bool lastDrawRinshan = false;      // our latest draw was a rinshan draw
     MissedTiles missed;
@@ -428,8 +428,8 @@ struct InputMachine {
                 return false;
             }
         }
-        // Own ankan may be followed directly by rinshan (sim delays
-        // the indicator until discard). Immediate mjai dora is already settled.
+        // Keep accepting legacy delayed own-ankan streams. B4 sends
+        // dora before rinshan, consuming immediateDora in the dora handler.
         if (phase5 && actor == id && turn == id && immediateDora) {
             delayedDora += immediateDora;
             immediateDora = 0;

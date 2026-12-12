@@ -32,6 +32,7 @@ struct KyokuOutcome {
     int nagashi = -1; // first winner from dealer, or -1 (compatibility)
     std::array<bool, 3> nagashiWinners{};
     int paoU03Determinations = 0;
+    int u07 = 0; // Kan completed with delayed dora pending
     int paoSettlements = 0;
     std::array<int, 3> nagashiDeltas(int dealer) const;
 };
@@ -50,6 +51,7 @@ struct HanchanResult {
     std::vector<KyokuOutcome> kyoku;
     std::array<int, 3> finalScores{};
     long paoU03Determinations = 0;
+    long u07 = 0; // Kan completed with delayed dora pending
     long paoSettlements = 0;
     long violations = 0;
     long fallbacks = 0; // illegal player actions replaced by the engine

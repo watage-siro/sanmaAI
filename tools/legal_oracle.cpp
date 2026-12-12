@@ -256,13 +256,9 @@ Game reconstruct(const View& v) {
     game.dealer = v.dealer;
     game.roundWindIdx = v.roundWind - 27;
     game.callsMade = v.callsMade;
-    game.drawPtr = game.liveEnd - v.drawable;
-    // Hidden ura must have a valid placeholder index for scoring. Ura adds
-    // dora, not a yaku; the unavailable ippatsu flag only adds to riichi.
-    game.wall.resize(108, {0, false});
-    game.indicatorsRevealed = static_cast<int>(v.doraIndicators.size());
-    for (int k = 0; k < game.indicatorsRevealed; ++k)
-        game.wall[98 + 2 * k] = {v.doraIndicators[k], false};
+    game.wall.front = game.wall.dead - v.drawable;
+    // Ura is hidden and cannot supply a yaku. Use a valid placeholder.
+    for (int marker : v.doraIndicators) game.revealed.push_back({marker, 0});
     for (int p = 0; p < 3; ++p) {
         auto& st = game.st[p];
         st.melds = v.melds[p];

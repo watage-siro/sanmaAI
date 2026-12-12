@@ -284,12 +284,11 @@ def scenario_nuki_wall_end():
     # the haitei draw -- wallLeft hit 0 with the draw, so no
     # rinshan tile exists and the sim engine would reject the
     # action (legalDrawAction requires drawable() > 0). Stream:
-    # the scenario-9 control hand (floating North), 54 filler
-    # draws, then the bot draws 2s as the 55th and last tile.
+    # B4: 54 live tiles. Dealer 1 puts seat 0 on the final draw after 53 fillers.
     hand = ["2p", "3p", "4p", "4p", "5p", "6p",
             "3s", "4s", "5s", "6s", "7s", "9s", "N"]
-    lines = [start_game(), start_kyoku(hand, oya=0)]
-    lines += filler_turns(hand, 0, 54, ["2s"], ("1p", "9m", "9m"))
+    lines = [start_game(), start_kyoku(hand, oya=1)]
+    lines += filler_turns(hand, 1, 53, ["2s"], ("1p", "9m", "9m"))
     lines.append(draw(0, "2s"))
     for args in ((), ("--heuristic",)):
         replies = run_bot(lines, args=args)
@@ -322,16 +321,16 @@ def scenario_riichi_wall_guard():
         lines.append(draw(0, "9s"))
         return lines
 
-    # 51 filler + final = 52 draws -> wallLeft 3 at the decision.
+    # B4: 50 filler + final = 51 draws -> wallLeft 3 at the decision.
     for args in ((), ("--heuristic",)):
-        replies = run_bot(stream(51), args=args)
+        replies = run_bot(stream(50), args=args)
         check(f"38 control: reach declared at wallLeft 3 {args or '(ev)'}",
               replies[-1].get("type") == "reach", str(replies[-1]))
-    # 52 filler + final = 53 draws -> wallLeft 2; 53 + 1 -> 1.
-    for filler in (52, 53):
+    # 51 filler + final = 52 draws -> wallLeft 2; 52 + 1 -> 1.
+    for filler in (51, 52):
         for args in ((), ("--heuristic",)):
             replies = run_bot(stream(filler), args=args)
-            check(f"38 no reach at wallLeft {55 - filler - 1} "
+            check(f"38 no reach at wallLeft {54 - filler - 1} "
                   f"{args or '(ev)'}",
                   replies[-1].get("type") == "dahai",
                   str(replies[-1]))
@@ -591,10 +590,11 @@ def _houtei_stream(final_discard):
              "7p", "8p", "2s", "3s", "4s", "5s"]  # waits 2s/5s
     lines = [start_game(),
              ev({"type": "start_kyoku", "bakaze": "E", "kyoku": 1,
-                 "honba": 0, "kyotaku": 0, "oya": 1,
+                 "honba": 0, "kyotaku": 0, "oya": 2,
                  "scores": [500, 35000, 35000], "dora_marker": "9m",
                  "tehai": [tehai, ["?"] * 13, ["?"] * 13]})]
-    lines += filler_turns(tehai, 1, 54, [final_discard], ("C", "W", "W"),
+    # B4: 53 fillers from dealer 2 leave the 54th draw to seat 1.
+    lines += filler_turns(tehai, 2, 53, [final_discard], ("C", "W", "W"),
                           avoid=("2s", "5s"))
     lines.extend([draw(1), discard(1, final_discard)])
     return lines
