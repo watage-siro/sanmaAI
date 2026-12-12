@@ -241,6 +241,7 @@ int main(int argc, char** argv) {
     EvPlayer evSim(simProfile);
     RoleStats evStats, heurStats;
     RoleStats seatStats[3];
+    long paoU03 = 0, paoSettlements = 0;
     long totalHanchan = 0, totalViolations = 0, totalFallbacks = 0;
     const auto t0 = std::chrono::steady_clock::now();
 
@@ -250,6 +251,8 @@ int main(int argc, char** argv) {
         HanchanResult res = playHanchan(lineup, seedBase, opt);
         totalViolations += res.violations;
         totalFallbacks += res.fallbacks;
+        paoU03 += res.paoU03Determinations;
+        paoSettlements += res.paoSettlements;
         ++totalHanchan;
         const auto pl = placementsOf(res.finalScores);
         for (int s = 0; s < 3; ++s) {
@@ -295,6 +298,7 @@ int main(int argc, char** argv) {
                 (unsigned long long)seed, secs,
                 secs > 0 ? totalHanchan / secs : 0.0, totalViolations,
                 totalFallbacks);
+    std::printf("pao_u03=%ld pao_settlements=%ld\n", paoU03, paoSettlements);
     if (profile != "none") {
         evStats.print(profile == "live" ? "ev-live" : "ev-sim");
         heurStats.print("heuristic");

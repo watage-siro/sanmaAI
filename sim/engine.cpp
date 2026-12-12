@@ -7,6 +7,7 @@
 
 #include "ev.h"
 #include "legal.h"
+#include "pao.h"
 #include "score.h"
 #include "shanten.h"
 
@@ -56,6 +57,7 @@ struct WinEval {
 };
 
 struct PState {
+    Pao pao;
     std::vector<PhysTile> hand;
     std::vector<MeldState> melds;
     std::vector<PhysTile> river; // unclaimed discards
@@ -551,22 +553,24 @@ struct Game {
             out.delta[p] = scores[p] - kyokuStartScores[p];
     }
 
+    std::array<int, 3> settleHora(int winner, int target, const WinEval& we,
+                                  int honbaPoints) {
+        const Pao& pao = st[winner].pao;
+        const int covered = paoMultiplier(pao.kind, we.sr);
+        const auto d = horaDeltas(winner, dealer, target, we.pay, we.sr.yakuman,
+                                  covered, pao.seat, honbaPoints);
+        for (int q = 0; q < 3; ++q) scores[q] += d[q];
+        if (covered) ++out.paoSettlements;
+        return d;
+    }
+
     bool resolveTsumo(int p, PhysTile drawn, bool fromRinshan) {
         const WinEval we =
             evalWin(p, drawn, true, drawSituational(fromRinshan),
                     st[p].ippatsuOpen);
         if (!we.win) return false;
-        int gain = 0;
-        for (int q = 0; q < 3; ++q) {
-            if (q == p) continue;
-            const int share = (p == dealer || q == dealer)
-                                  ? we.pay.tsumoFromDealer
-                                  : we.pay.tsumoFromNonDealer;
-            const int pay = share + 100 * honba;
-            scores[q] -= pay;
-            gain += pay;
-        }
-        scores[p] += gain + 1000 * pool;
+        settleHora(p, p, we, 200 * honba);
+        scores[p] += 1000 * pool;
         pool = 0;
         out.wins[p]++;
         out.winHandPoints[p] += we.pay.total;
@@ -600,15 +604,10 @@ struct Game {
             const WinEval we = evalWin(w, tile, false, sit, st[w].ippatsuOpen);
             if (!we.win) continue;
             if (nearest < 0) nearest = w;
-            const int pay = we.pay.ron + (w == nearest ? 200 * honba : 0);
-            scores[discarder] -= pay;
-            scores[w] += pay;
+            const auto d = settleHora(w, discarder, we, w == nearest ? 200 * honba : 0);
             out.wins[w]++;
             out.winHandPoints[w] += we.pay.total;
             if (w == dealer) dealerWon = true;
-            json d = json::array({0, 0, 0});
-            d[discarder] = -pay;
-            d[w] = pay;
             logEvent({{"type", "hora"},
                       {"actor", w},
                       {"target", discarder},
@@ -867,6 +866,15 @@ struct Game {
         checkIppatsuCleared("kan");
     }
 
+    void commitOpenCall(int q, const MeldState& m) {
+        const Pao pao = determinePao(st[q].melds, m);
+        if (pao.kind != PaoKind::None) {
+            st[q].pao = pao;
+            if (pao.u03) ++out.paoU03Determinations;
+        }
+        st[q].melds.push_back(m);
+    }
+
     void doPon(int q, int discarder, PhysTile disc) {
         auto& river = st[discarder].river;
         for (int i = static_cast<int>(river.size()) - 1; i >= 0; --i)
@@ -881,7 +889,7 @@ struct Game {
         m.tiles.push_back(disc);
         m.tiles.push_back(takeFromHand(q, disc.type, false));
         m.tiles.push_back(takeFromHand(q, disc.type, false));
-        st[q].melds.push_back(m);
+        commitOpenCall(q, m);
         st[q].ponCalledType = disc.type; // kuikae guard for the
         // discard this player is about to make
         ++callsMade;
@@ -909,7 +917,7 @@ struct Game {
         m.tiles.push_back(disc);
         for (int i = 0; i < 3; ++i)
             m.tiles.push_back(takeFromHand(q, disc.type, false));
-        st[q].melds.push_back(m);
+        commitOpenCall(q, m);
         logEvent({{"type", "daiminkan"},
                   {"actor", q},
                   {"target", discarder},
@@ -1321,6 +1329,8 @@ HanchanResult playHanchan(std::array<Player*, 3> players, uint64_t seedBase,
             splitmix64(seedBase + 0x9e3779b97f4a7c15ULL * (ordinal + 1));
         KyokuOutcome o = g.playKyoku(ordinal, ws, inWind);
         res.kyoku.push_back(o);
+        res.paoU03Determinations += o.paoU03Determinations;
+        res.paoSettlements += o.paoSettlements;
         ++ordinal;
         bool tobi = false;
         for (int s : g.scores)

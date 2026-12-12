@@ -96,6 +96,7 @@
 
 #include "dan_pt.h"
 #include "engine.h"
+#include "pao.h"
 #include "players.h"
 #include "score.h"
 
@@ -6405,6 +6406,75 @@ static void testPhase5() {
           old.onKan(w,1,KanWindow::Ankan,33).type == ActType::Pass);
 }
 
+static void testPao() {
+    using K = MeldKind;
+    const std::vector<MeldState> dragons = {
+        {K::Pon, {}, 0, 31}, {K::Daiminkan, {}, 2, 32}};
+    const auto pon = determinePao(dragons, {K::Pon, {}, 2, 33});
+    check("B2 third dragon pon", pon.kind == PaoKind::Daisangen &&
+          pon.seat == 2 && !pon.u03);
+    const auto kan = determinePao(dragons, {K::Daiminkan, {}, 0, 33});
+    check("B2 U03 provisional third dragon daiminkan",
+          kan.kind == PaoKind::Daisangen && kan.seat == 0 && kan.u03);
+    for (auto kind : {K::Ankan, K::Kakan})
+        check("B2 own kan creates no liability",
+              determinePao(dragons, {kind, {}, 0, 33}).kind == PaoKind::None);
+    check("B2 concealed dragons excluded",
+          determinePao({{K::Ankan, {}, -1, 31}, {K::Ankan, {}, -1, 32}},
+                       {K::Pon, {}, 0, 33}).kind == PaoKind::None);
+    check("B2 unrelated honors excluded",
+          determinePao({{K::Pon, {}, 0, 27}, {K::Pon, {}, 2, 32}},
+                       {K::Daiminkan, {}, 0, 33}).kind == PaoKind::None);
+
+    std::vector<MeldState> winds;
+    for (int t = 27; t <= 29; ++t)
+        winds.push_back({t == 27 ? K::Kakan : K::Pon,
+                         std::vector<PhysTile>(t == 27 ? 4 : 3, {t, false}), 2, t});
+    const MeldState north{K::Pon, {{30}, {30}, {30}}, 0, 30};
+    const auto wind = determinePao(winds, north);
+    check("B2 fourth wind pon after kakan",
+          wind.kind == PaoKind::Daisuushi && wind.seat == 0 && !wind.u03);
+    winds.push_back(north);
+    Counts closed{};
+    closed[31] = 1;
+    sanma::ScoreContext ctx;
+    ctx.seatWind = 28;
+    ctx.tsumo = true;
+    const auto sr = sanma::scoreHand(closed, toScoreMelds(winds), 31, ctx);
+    const int covered = paoMultiplier(wind.kind, sr);
+    check("B2 scored daisuushi + tsuuiisou", sr.win && sr.yakuman == 3 &&
+          covered == 2 && paoMultiplier(pon.kind, sr) == 0 &&
+          paoMultiplier(PaoKind::None, sr) == 0);
+    sanma::ScoreResult other;
+    other.yaku = {{"suukantsu", 13}};
+    const int none = paoMultiplier(pon.kind, other);
+    check("B2 suukantsu excluded", none == 0);
+    other.yaku.push_back({"daisangen", 13});
+    const int dragon = paoMultiplier(pon.kind, other);
+    check("B2 daisangen + suukantsu covers only daisangen", dragon == 1);
+
+    // Winner 1, target 1 means tsumo. Amounts in points, excluding sticks.
+    auto expect = [](const char* name, int dealer, int target, int m, int p,
+                     int liable, int bonus, std::array<int, 3> expected) {
+        const auto pay = sanma::paymentsFor(0, 0, dealer == 1, target == 1, m);
+        const auto d = horaDeltas(1, dealer, target, pay, m, p, liable, bonus);
+        check(name, d == expected && d[0] + d[1] + d[2] == 0);
+    };
+    expect("B2 child dragon tsumo", 0, 1, 1, dragon, 2, 400, {0,24400,-24400});
+    expect("B2 dealer dragon tsumo", 1, 1, 1, dragon, 2, 0, {0,32000,-32000});
+    expect("B2 child winds tsumo", 0, 1, 2, covered, 0, 0, {-48000,48000,0});
+    expect("B2 dealer winds tsumo", 1, 1, 2, covered, 0, 0, {-64000,64000,0});
+    expect("B2 mixed winds tsumo", 0, 1, sr.yakuman, covered, wind.seat, 400,
+           {-64400,72400,-8000});
+    expect("B2 mixed dragon tsumo", 0, 1, 2, dragon, 2, 200, {-16000,48200,-32200});
+    expect("B2 liable deals in", 0, 2, 2, dragon, 2, 400, {0,64400,-64400});
+    expect("B2 split ron", 0, 0, 1, dragon, 2, 200, {-16100,32200,-16100});
+    expect("B2 mixed dealer ron", 1, 2, 3, covered, 0, 400, {-48200,144400,-96200});
+    expect("B2 suukantsu tsumo", 0, 1, 1, none, -1, 400, {-16200,24400,-8200});
+    expect("B2 suukantsu ron", 0, 2, 1, none, -1, 200, {0,32200,-32200});
+    expect("B2 second ron no honba", 0, 2, 1, dragon, 0, 0, {-16000,32000,-16000});
+}
+
 int main() {
     // SIM_TEST_ONLY=D (etc.) runs a single scenario group; a
     // diagnostic aid, unset in normal `make test` runs.
@@ -6412,6 +6482,7 @@ int main() {
     auto want = [&](const char* tag) {
         return !only || std::string(only) == tag;
     };
+    if (want("B2")) testPao();
     if (want("P5")) testPhase5();
     if (want("D17")) {
         check("positive dan pt ceiling", danPtCorrection(64600) == 30 &&
