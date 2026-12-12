@@ -46,7 +46,7 @@ struct EvProfile {
     bool defenseValidate = false;
     // Optional JSONL timing and workload observations for root EV decisions.
     std::ostream* evLatencyOut = nullptr;
-    bool nukiValue = false;
+    bool nukiValue = true;
     std::ostream* nukiLogOut = nullptr;
 };
 

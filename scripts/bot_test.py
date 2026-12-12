@@ -34,6 +34,7 @@ Scenarios:
      own discard passes a chankan it could otherwise ron
  17. rinshan draw: after its own nukidora, the rinshan draw
      completing the hand is taken (tsumo win on a rinshan draw)
+ 17b/c. structural nuki on a replacement draw and opponent ankan pressure
  18. heuristic furiten: the --heuristic bot must refuse a ron on
      a tile in its own river (it used to check shape only and
      hora); a clean riichi ron still fires in heuristic mode
@@ -636,6 +637,31 @@ def scenario_window_furiten_control():
           replies[-1].get("type") == "none", str(replies[-1]))
 
 
+def scenario_repeat_nuki():
+    # Structural rejection with three North. The fourth North replaces
+    # the extracted one, so the estimator runs again on the next draw.
+    hand = "2p 2p 8p 2s 3s 5s 8s 8s S N N N P".split()
+    lines = [start_game(), start_kyoku(hand, oya=0), draw(0, "C")]
+    nuki = {"type": "nukidora", "actor": 0, "pai": "N"}
+    replies = run_bot(lines + [ev(nuki), draw(0, "N")])
+    check("17b default selects first and replacement nuki",
+          replies[2] == nuki and replies[4] == nuki, str(replies))
+    check("17b explicit ON restores nuki",
+          run_bot(lines, ["--no-nuki-value", "--nuki-value"])[2] == nuki)
+    check("17b explicit OFF keeps structural rejection",
+          run_bot(lines, ["--no-nuki-value"])[2].get("type") == "dahai")
+
+    # The same structural hand cleared the threshold even after two
+    # opponent ankan when the bot used the legacy EV pressure counter.
+    prefix = [start_game(), start_kyoku(hand, oya=2), draw(2)]
+    for tile, marker, expected in [("E", "3p", "nukidora"), ("W", "6p", "dahai")]:
+        prefix.extend([ev({"type": "ankan", "actor": 2, "consumed": [tile] * 4}),
+                       ev({"type": "dora", "pai": marker}), draw(2)])
+        reply = run_bot(prefix + [discard(2, "1m"), draw(0, "C")])[-1]
+        check(f"17c after ankan of {tile} expect {expected}",
+              reply.get("type") == expected, str(reply))
+
+
 def scenario_rinshan_draw_win():
     # Characterization: the draw after the bot's own nukidora is a
     # rinshan draw; a hand completed by it must be taken. (For
@@ -763,6 +789,7 @@ if __name__ == "__main__":
     scenario_houtei_ron()
     scenario_window_furiten_control()
     scenario_rinshan_draw_win()
+    scenario_repeat_nuki()
     scenario_heuristic_furiten()
     scenario_nuki_wall_end()
     scenario_riichi_wall_guard()

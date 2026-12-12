@@ -35,6 +35,9 @@ struct NukiValueModel {
 };
 extern const NukiValueModel kNukiValueModel;
 double estimateNukiDelta(const NukiFeatures& features); // points
+inline bool nukiValueSelects(double delta) {
+    return delta > kNukiValueModel.threshold;
+}
 // Caller checks legality, menzen and pre-riichi.
 bool nukiValuePolicyApplies(const Counts& hand14, const NukiContext& ctx,
                             bool threatPresent);

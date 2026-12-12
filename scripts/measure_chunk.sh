@@ -26,7 +26,7 @@
 #   measure-<base_seed>-chunk<idx>.trace.jsonl  defense decision trace
 #                                         (only when DEFENSE is on)
 #   measure-<base_seed>-chunk<idx>.latency.jsonl  root EV latency (only when EV_LATENCY=1)
-# The log header records the five flag variables below (unset if absent).
+# The log header records the flag variables below (unset if absent).
 #
 # Optional env:
 #   VALIDATE=1|0   pass --validate to sim_run (default 1)
@@ -37,7 +37,7 @@
 #   Unset COMMON_TURN_CAP follows the shipped default (ON).
 #   COMMON_TURN=1/true enables common T, 0/false explicitly disables it.
 #   Unset COMMON_TURN follows the shipped default (ON).
-#   NUKI_VALUE=1  enable --ev-nuki-value
+#   NUKI_VALUE=1/0 enables/disables the estimator. Unset follows the default (ON).
 #   NUKI_LOG=1    record nuki decisions in the chunk's .nuki.jsonl file
 #   EV_LATENCY=1  pass --ev-latency-log with the chunk's output path (default 0)
 #   TOTAL_SETS=N   if set (and CHUNKS set), the last chunk runs only the
@@ -107,9 +107,10 @@ if [ "${EV_LATENCY:-0}" = "1" ]; then
 fi
 
 NUKI_ARGS=()
-if [ "${NUKI_VALUE:-0}" = "1" ]; then
-  NUKI_ARGS+=(--ev-nuki-value)
-fi
+case "${NUKI_VALUE:-}" in
+  1|true) NUKI_ARGS+=(--ev-nuki-value) ;;
+  0|false) NUKI_ARGS+=(--ev-no-nuki-value) ;;
+esac
 if [ "${NUKI_LOG:-0}" = "1" ]; then
   NUKI_ARGS+=(--nuki-log "$OUT_DIR/${NAME}.nuki.jsonl")
 fi

@@ -3751,6 +3751,8 @@ static void testDefenseWiring() {
 }
 
 static void testNukiPolicyGuard() {
+    check("P nuki value defaults on in both profiles",
+          EvProfile{}.nukiValue && evLiveProfile().nukiValue && evSimProfile().nukiValue);
     auto logged = [](View v, bool enabled) {
         v.ownDraws = 1;
         std::ostringstream log;
@@ -3779,6 +3781,26 @@ static void testNukiPolicyGuard() {
               on.at("threshold") == 15 && on.at("selectedNuki"));
     }
 
+    {
+        auto v = drawViewOf({10,10,16,19,20,22,25,25,28,30,30,30,31,33}, 33);
+        auto pressure = [&](const char* label, bool expected) {
+            const auto row = logged(v, true);
+            check(label, row.at("threat") == expected && row.at("target") == !expected &&
+                         row.at("deltaHat").is_null() == expected);
+        };
+        v.riichiDeclTile[1] = 9;
+        pressure("P declaration alone blocks nuki estimate", true);
+        v.riichiDeclTile[1] = -1;
+        const MeldState ankan{MeldKind::Ankan, {{27}, {27}, {27}, {27}}, -1, 27};
+        v.melds[1] = {{MeldKind::Kakan, {{9}, {9}, {9}, {9}}, 2, 9}};
+        pressure("P kakan is one meld", false);
+        v.melds[1].push_back(ankan);
+        pressure("P kakan and ankan", true);
+        v.melds[1][0] = {MeldKind::Pon, {{9}, {9}, {9}}, 2, 9};
+        pressure("P pon and ankan", true);
+        v.melds[1][0] = {MeldKind::Ankan, {{9}, {9}, {9}, {9}}, -1, 9};
+        pressure("P two ankan", true);
+    }
     // (a) Kokushi tenpai: 12 types + E pair, North held once,
     // drawn tile is a second F (pair). Missing type is C.
     {

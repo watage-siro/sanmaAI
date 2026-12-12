@@ -13,7 +13,7 @@
 //                          pre-phase-4 selection exactly)
 //   --defense-trace PATH   write JSONL defense decision traces
 //                          (implies --ev-defense)
-//   --ev-nuki-value        enable early structural nuki estimator (default OFF)
+//   --ev-[no-]nuki-value   early structural nuki estimator (default ON)
 //   --nuki-log PATH        log EV nuki decisions without changing policy
 //   --ev-latency-log PATH  write JSONL latency for root EV decisions
 //   --ev-common-turn-cap                  enable root cap (default ON)
@@ -120,7 +120,7 @@ int main(int argc, char** argv) {
     bool commonTurnEnabled = sanma::EvParams{}.commonTurnEnabled;
     std::string logPath;
     std::string tracePath;
-    bool nukiValue = false;
+    bool nukiValue = EvProfile{}.nukiValue;
     std::string nukiPath;
     std::string evLatencyPath;
     for (int i = 1; i < argc; ++i) {
@@ -154,6 +154,8 @@ int main(int argc, char** argv) {
             tracePath = argv[++i];
         else if (!std::strcmp(argv[i], "--ev-nuki-value"))
             nukiValue = true;
+        else if (!std::strcmp(argv[i], "--ev-no-nuki-value"))
+            nukiValue = false;
         else if (!std::strcmp(argv[i], "--nuki-log")) {
             if (i + 1 == argc || argv[i + 1][0] == '\0') {
                 std::fprintf(stderr, "--nuki-log requires a path\n");

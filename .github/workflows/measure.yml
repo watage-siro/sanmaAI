@@ -61,7 +61,7 @@ on:
       nuki_value:
         description: "Enable early structural nuki estimator"
         type: boolean
-        default: false
+        default: true
       nuki_log:
         description: "Record nuki decision JSONL"
         type: boolean

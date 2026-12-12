@@ -58,6 +58,16 @@ int main() {
     check(nukiValuePolicyApplies(ex6, ctx, false), "early");
     check(!nukiValuePolicyApplies(ex6, ctx, true), "pressure");
     check(!nukiValuePolicyApplies(single, ctx, false), "single");
+    const auto four = hand("2p 2p 8p 2s 3s 5s 8s 8s S N N N N C");
+    const auto pass = hand("1m 9m 1p 9p 1s 9s E E S W N N P F");
+    check(nukiValuePolicyApplies(ex8, ctx, false), "two North");
+    check(nukiValuePolicyApplies(ex6, ctx, false), "three North");
+    check(!nukiValuePolicyApplies(four, ctx, false), "four North");
+    check(!nukiValuePolicyApplies(kok, ctx, false), "kokushi excluded");
+    check(classifyNukiGuard(pass) == G::Pass &&
+          !nukiValuePolicyApplies(pass, ctx, false), "pass excluded with two North");
+    check(!nukiValueSelects(15.0), "hold at 15 points");
+    check(nukiValueSelects(std::nextafter(15.0, 16.0)), "select immediately above 15");
     ctx.junme = 6;
     check(nukiValuePolicyApplies(ex8, ctx, false), "last eligible draw");
     ctx.junme = 7;

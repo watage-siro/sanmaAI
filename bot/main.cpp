@@ -666,7 +666,7 @@ struct InputMachine {
 
 struct Bot : InputMachine {
     bool useEv = true;
-    bool nukiValue = false;
+    bool nukiValue = true;
     // Defense D1 phase 4 (experimental, default OFF; --defense):
     // the EV discard/riichi decisions run through the shared
     // selector / riichi V scan (engine/defense_select.h), the
@@ -851,14 +851,23 @@ struct Bot : InputMachine {
                 {"tsumogiri", pai == drawn}};
     }
 
+    // Match sim makeEvCtx for nuki only. Unlike the legacy EV oppMelds
+    // counter, melds includes ankan and upgrades pon to kakan in place.
+    bool nukiThreatPresent() const {
+        for (int p = 0; p < 3; ++p)
+            if (p != id && (oppRiichi[p] || seats[p].melds.size() >= 2))
+                return true;
+        return false;
+    }
+
     bool chooseNukiEv(const Counts& c) const {
         if (nukiGuardOkShared(c)) return true;
-        if (!nukiValue || !seats[id].melds.empty()) return false;
+        if (!nukiValue || riichiDeclared || riichi || !seats[id].melds.empty()) return false;
         const auto ev = makeEvCtx();
         const NukiContext ctx{visible, doraIndicators, kita, ev.redFives,
                               jikaze, bakaze, ownDrawCount, wallLeft, id == oya};
-        return nukiValuePolicyApplies(c, ctx, ev.opponentPressure) &&
-               estimateNukiDelta(computeNukiFeatures(c, ctx)) > kNukiValueModel.threshold;
+        return nukiValuePolicyApplies(c, ctx, nukiThreatPresent()) &&
+               nukiValueSelects(estimateNukiDelta(computeNukiFeatures(c, ctx)));
     }
 
     json actOnTsumoEv() {
@@ -1457,6 +1466,8 @@ int main(int argc, char** argv) {
             bot.useEv = false;
         else if (std::string(argv[i]) == "--nuki-value")
             bot.nukiValue = true;
+        else if (std::string(argv[i]) == "--no-nuki-value")
+            bot.nukiValue = false;
         else if (std::string(argv[i]) == "--defense")
             bot.defense = true;
         else if (std::string(argv[i]) == "--defense-trace")

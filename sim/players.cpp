@@ -382,7 +382,7 @@ bool chooseNukiEv(const View& v, const Counts& hand, const EvProfile& profile) {
         delta = estimateNukiDelta(computeNukiFeatures(hand, ctx));
         ms = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - start).count();
-        selected = delta > kNukiValueModel.threshold;
+        selected = nukiValueSelects(delta);
     }
     if (profile.nukiLogOut)
         logNuki(*profile.nukiLogOut, v, hand, ctx, cls, ev.opponentPressure,

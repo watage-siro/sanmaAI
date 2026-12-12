@@ -221,6 +221,8 @@ static void inputRegressions() {
     feed(called, draw1);
     feed(called, declaration);
     feed(called, dahai(1, "5pr"));
+    check("nuki: riichi declaration before acceptance is pressure",
+          !called.seats[1].accepted && called.nukiThreatPresent());
     auto mismatched = pon;
     mismatched["pai"] = "5p";
     check("input: pon must match exact discard including red",
@@ -231,6 +233,50 @@ static void inputRegressions() {
           called.pub.info().seats[1].riichi && called.seats[1].river.back().called &&
           called.seats[2].concealed.size() == 11 && called.turn == 2 &&
           called.visible[tileIndex("5p")] == 3);
+
+    {
+        Bot added;
+        init(added, 2);
+        const auto draw2 = event("tsumo", 2, "?");
+        const json call = {{"type", "pon"}, {"actor", 1}, {"target", 2},
+                           {"pai", "C"}, {"consumed", {"C", "C"}}};
+        // A discard after pon cannot be tsumogiri.
+        auto discard = dahai(1, "W");
+        discard["tsumogiri"] = false;
+        added.process(json::array({draw2, dahai(2, "C"), call, discard,
+                                   draw2, dahai(2, "S"), event("tsumo", 0, "W"),
+                                   dahai(0, "W"), draw1}));
+        check("nuki: pon is one meld", added.seats[1].melds.size() == 1 &&
+              added.seats[1].melds.front().kind == "pon" && !added.nukiThreatPresent());
+        auto mixed = added;
+        added.process(json::array({kakan, draw1}));
+        check("nuki: kakan replaces pon without adding pressure",
+              added.seats[1].melds.size() == 1 &&
+              added.seats[1].melds.front().kind == "kakan" && !added.nukiThreatPresent());
+        for (Bot* state : {&mixed, &added}) {
+            state->process(json::array({{{"type", "ankan"}, {"actor", 1},
+                                         {"consumed", {"E", "E", "E", "E"}}},
+                                        {{"type", "dora"}, {"pai", "3p"}}, draw1}));
+            check("nuki: ankan plus pon or kakan affects only nuki pressure",
+                  state->seats[1].melds.size() == 2 && state->nukiThreatPresent() &&
+                  !state->makeEvCtx().opponentPressure);
+        }
+    }
+    {
+        Bot candidate;
+        init(candidate, 0);
+        const Counts hand = countsFromTiles({"2p","2p","8p","2s","3s","5s","8s",
+                                      "8s","S","N","N","N","P","C"});
+        check("nuki: positive structural fixture", candidate.chooseNukiEv(hand));
+        candidate.riichiDeclared = true;
+        check("nuki: declaration excludes estimator", !candidate.chooseNukiEv(hand));
+        candidate.riichiDeclared = false;
+        candidate.riichi = true;
+        check("nuki: accepted riichi excludes estimator", !candidate.chooseNukiEv(hand));
+        candidate.riichi = false;
+        candidate.seats[0].melds.push_back({"pon", 1, "E", {"E","E","E"}});
+        check("nuki: own meld excludes estimator", !candidate.chooseNukiEv(hand));
+    }
 
     Bot nuki;
     init(nuki);
@@ -283,7 +329,12 @@ static void inputRegressions() {
             feed(four, event("tsumo", actor, "?"));
         };
         ankan(1, "C", "3p");
+        check("nuki: one ankan is below pressure threshold",
+              four.seats[1].melds.size() == 1 && !four.nukiThreatPresent());
         ankan(1, "E", "5pr");
+        check("nuki: two ankan affect only nuki pressure",
+              four.seats[1].melds.size() == 2 && four.nukiThreatPresent() &&
+              !four.makeEvCtx().opponentPressure);
         ankan(1, "S", "6p");
         const int actor = multiSeat ? 2 : 1;
         if (multiSeat) {
