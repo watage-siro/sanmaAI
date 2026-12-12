@@ -11,6 +11,25 @@
 #include "shanten.h"
 
 namespace sim {
+
+std::array<int, 3> KyokuOutcome::nagashiDeltas(int dealer) const {
+    std::array<int, 3> d{};
+    for (int w = 0; w < 3; ++w) {
+        if (!nagashiWinners[w]) continue;
+        const sanma::Payments pay =
+            sanma::paymentsFor(5, 30, w == dealer, /*tsumo=*/true, 0);
+        for (int q = 0; q < 3; ++q) {
+            if (q == w) continue;
+            const int share = (w == dealer || q == dealer)
+                                  ? pay.tsumoFromDealer
+                                  : pay.tsumoFromNonDealer;
+            d[q] -= share;
+            d[w] += share;
+        }
+    }
+    return d;
+}
+
 namespace {
 
 using nlohmann::json;
@@ -570,20 +589,18 @@ struct Game {
     bool resolveRon(const std::vector<int>& winners, int discarder,
                     PhysTile tile, Sit sit) {
         if (winners.empty()) return false;
-        int nearest = winners.front();
-        for (int k = 1; k <= 2; ++k) {
-            const int cand = (discarder + k) % 3;
-            if (std::find(winners.begin(), winners.end(), cand) !=
-                winners.end()) {
-                nearest = cand;
-                break;
-            }
-        }
+        // §7: visit in seat order so only the nearest confirmed ron
+        // receives both honba and the pool, even if a candidate fails.
+        int nearest = -1;
         bool dealerWon = false;
-        for (int w : winners) {
+        for (int k = 1; k <= 2; ++k) {
+            const int w = (discarder + k) % 3;
+            if (std::find(winners.begin(), winners.end(), w) == winners.end())
+                continue;
             const WinEval we = evalWin(w, tile, false, sit, st[w].ippatsuOpen);
             if (!we.win) continue;
-            const int pay = we.pay.ron + 200 * honba;
+            if (nearest < 0) nearest = w;
+            const int pay = we.pay.ron + (w == nearest ? 200 * honba : 0);
             scores[discarder] -= pay;
             scores[w] += pay;
             out.wins[w]++;
@@ -598,6 +615,7 @@ struct Game {
                       {"pai", mjaiName(tile)},
                       {"deltas", d}});
         }
+        if (nearest < 0) return false;
         scores[nearest] += 1000 * pool;
         pool = 0;
         out.dealIn[discarder] = 1;
@@ -620,15 +638,9 @@ struct Game {
         // so riichi does not disqualify -- composition rule only).
         // `river` holds exactly the unclaimed discards, so
         // river.size() == dahaiCount proves no discard was called.
-        // Discards are disjoint, but if two players somehow both
-        // qualify, the first in turn order from the dealer wins.
-        // On nagashi the noten penalty does NOT move and riichi
-        // sticks stay in the pool. Honba: the payment itself does
-        // not move it -- dealer tenpai renchans (honba +1 via the
-        // dealerRepeat branch of the hanchan loop), dealer noten
-        // RESETS it, because the settlement is a win, not a plain
-        // draw (user-confirmed 2026-12-07; see nagashiSettled).
-        int nagashiWinner = -1;
+        // §8: net all tsumo mangan payments, without honba or
+        // noten penalties. Riichi sticks remain in the pool.
+        std::vector<int> winners;
         for (int k = 0; k < 3; ++k) {
             const int p = (dealer + k) % 3;
             const PState& s = st[p];
@@ -641,32 +653,22 @@ struct Game {
                     break;
                 }
             if (allTerm) {
-                nagashiWinner = p;
-                break;
+                winners.push_back(p);
+                out.nagashiWinners[p] = true;
             }
         }
-        if (nagashiWinner >= 0) {
-            const int w = nagashiWinner;
-            out.nagashi = w;
+        if (!winners.empty()) {
+            out.nagashi = winners.front();
             out.nagashiSettled = true;
-            const Payments pay =
-                paymentsFor(5, 30, w == dealer, /*tsumo=*/true, 0);
-            std::array<int, 3> d{0, 0, 0};
-            for (int q = 0; q < 3; ++q) {
-                if (q == w) continue;
-                const int share = (w == dealer || q == dealer)
-                                      ? pay.tsumoFromDealer
-                                      : pay.tsumoFromNonDealer;
-                d[q] -= share;
-                d[w] += share;
-            }
+            const auto d = out.nagashiDeltas(dealer);
             for (int p = 0; p < 3; ++p) scores[p] += d[p];
             // Renchan is decided by the dealer's tenpai only: nagashi
             // is not a dealer win.
             out.dealerRepeat = out.tenpai[dealer];
             logEvent({{"type", "ryukyoku"},
                       {"reason", "nagashi mangan"},
-                      {"nagashi", w},
+                      {"nagashi", out.nagashi},
+                      {"nagashi_winners", winners},
                       {"tenpai", json::array({out.tenpai[0], out.tenpai[1],
                                               out.tenpai[2]})},
                       {"deltas", json::array({d[0], d[1], d[2]})},
@@ -1332,25 +1334,10 @@ HanchanResult playHanchan(std::array<Player*, 3> players, uint64_t seedBase,
             if (top >= 40000) break;
         }
         if (o.abort || o.dealerRepeat) {
-            // All-last dealer-top stop (agari-yame / tenpai-yame;
-            // user-confirmed 2026-12-10, applied here): at the
-            // final scheduled kyoku, a dealer who meets the
-            // renchan condition -- a win, or tenpai at an
-            // exhaustive draw (nagashi mangan with dealer tenpai
-            // rides the same dealerRepeat flag) -- but is TOP
-            // does not renchan; the hanchan ends. South 3 counts
-            // as the final kyoku only when the top score has
-            // reached 40000 (user ruling 2026-12-10,
-            // interpretation B): below 40000 West entry is
-            // pending, so the dealer renchans as usual. West 3
-            // is the final kyoku unconditionally. Abortive draws
-            // are exempt: they set dealerRepeat mechanically and
-            // are not a renchan "condition" for this rule. Ties
-            // are ranked by seat order from the first dealer
-            // (seat 0 first, the same convention as the
-            // leftover-pool award): the dealer is top only if no
-            // seat is strictly above and no earlier-order seat
-            // is level.
+            // v3.0 §9 supersedes interpretation B (unconditional W3
+            // all-last). Both S3 and W3 require a top dealer at 40000+
+            // before leftover sticks. Abortive draws cannot trigger yame.
+            // Ties favor the earlier seat from the first dealer.
             const bool southLast = (windIdx == 1 && inWind == 3);
             const bool westLast = (windIdx == 2 && inWind == 3);
             if (!o.abort && (southLast || westLast)) {
@@ -1363,17 +1350,15 @@ HanchanResult playHanchan(std::array<Player*, 3> players, uint64_t seedBase,
                 }
                 // Dealer top implies the dealer's score IS the
                 // top score, so the 40000 line is checked on it.
-                if (dealerTop &&
-                    (westLast || g.scores[dealer] >= 40000))
+                if (dealerTop && g.scores[dealer] >= 40000)
                     break;
             }
             g.honba++;
             continue;
         }
-        // Plain exhaustive draw: honba +1. Anything else reaching
-        // here ended with a win (or a nagashi mangan settlement,
-        // which is win-like for honba): honba resets to 0.
-        g.honba = o.ryukyoku ? g.honba + 1 : 0;
+        // §8: on dealer rotation, nagashi preserves the current honba.
+        if (o.ryukyoku) ++g.honba;
+        else if (!o.nagashiSettled) g.honba = 0;
         dealer = (dealer + 1) % 3;
         if (++inWind > 3) {
             if (windIdx == 0) {

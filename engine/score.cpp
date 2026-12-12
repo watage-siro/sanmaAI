@@ -385,7 +385,7 @@ bool isGreenTile(int t) { // 2/3/4/6/8s and hatsu
 // Pattern (yakuman) check. On return, `count` is the yakuman count
 // (0 = no yakuman) and `yaku` the pattern list (han = 13 per count).
 // Doubles follow Majsoul: kokushi 13-wait, suuankou tanki, daisuushi,
-// pure chuuren. Tsuuiisou does not stack on daisuushi.
+// pure chuuren. Tsuuiisou stacks on daisuushi.
 void checkPatterns(const Counts& full, const Counts& closed,
                    const std::vector<Meld>& melds,
                    const std::vector<Group>& meldGroups, int winTile,
@@ -469,7 +469,7 @@ void checkPatterns(const Counts& full, const Counts& closed,
         };
         for (int t = 0; t < kTileTypes; ++t) if (full[t] > 0) scan(t);
         for (const auto& m : melds) for (int t : m.tiles) scan(t);
-        if (allHonor && !daisuushi) addP("tsuuiisou", 1);
+        if (allHonor) addP("tsuuiisou", 1);
         if (allTerm) addP("chinroutou", 1);
         if (allGreen) addP("ryuuiisou", 1);
     }
@@ -587,6 +587,23 @@ ScoreResult scoreHand(const Counts& closed, const std::vector<Meld>& melds,
     std::vector<YakuHan> yyaku;
     checkPatterns(full, closed, melds, meldGroups, winTile, ctx, menzen,
                   ycount, yyaku);
+    // v3.0 §5.1: only tenhou can reinterpret the opening hand.
+    // Evaluating the actual draw first preserves it on ties.
+    if (ctx.tenhou && ctx.tsumo && menzen) {
+        for (int t = 0; t < kTileTypes; ++t) {
+            if (t == winTile || !full[t]) continue;
+            Counts before = full;
+            --before[t];
+            int count = 0;
+            std::vector<YakuHan> patterns;
+            checkPatterns(full, before, melds, meldGroups, t, ctx, menzen,
+                          count, patterns);
+            if (count > ycount) {
+                ycount = count;
+                yyaku.swap(patterns);
+            }
+        }
+    }
     if (ycount > 0) {
         const Payments pay = paymentsFor(13 * ycount, 0, dealer,
                                          ctx.tsumo, ycount);

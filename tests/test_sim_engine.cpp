@@ -35,15 +35,16 @@
 //   K. Honba contrast: plain exhaustive draw (dealer noten) adds a
 //      honba; nagashi mangan follows the renchan judgment instead
 //      (dealer tenpai -> renchan + honba, dealer noten -> honba
-//      resets to 0), pool carried either way.
+//      unchanged), pool carried either way (v3.0 §8 supersedes the
+//      2026-12-07 reset ruling).
 //   L. Haitei responses are ron-only: pon/daiminkan declarations
 //      on the final discard are rejected.
 //   M. Rinshan vs haitei boundary: a nuki at drawable == 1 makes
 //      the replacement draw the last tile; winning on it pays the
 //      situational han via the rinshan route, and a ron on the
 //      discard after it is houtei.
-//   N. Double ron: each winner is paid their own hand; the pool
-//      goes only to the winner nearest counterclockwise from the
+//   N. Double ron: each winner is paid their own hand; honba and pool
+//      go only to the winner nearest counterclockwise from the
 //      discarder. Leftover pool at hanchan end (incl. a West
 //      finish) goes to the top player.
 //   O. Nukidora / menzen equivalence: a menzen tsumo is still
@@ -93,6 +94,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "dan_pt.h"
 #include "engine.h"
 #include "players.h"
 #include "score.h"
@@ -480,21 +482,17 @@ static void testNagashiMangan() {
             if (t == "start_kyoku") oya = e.value("oya", -1);
             if (t == "ryukyoku" && e.value("reason", "") == "nagashi mangan") {
                 found = true;
-                const int w = e.value("nagashi", -1);
-                const sanma::Payments pay =
-                    sanma::paymentsFor(5, 30, w == oya, /*tsumo=*/true, 0);
-                amountsOk = (w >= 0);
-                long sum = 0;
-                for (int q = 0; q < 3; ++q) {
-                    const int d = e["deltas"][q].get<int>();
-                    sum += d;
-                    const int want = (q == w) ? pay.total
-                                       : -((w == oya || q == oya)
-                                               ? pay.tsumoFromDealer
-                                               : pay.tsumoFromNonDealer);
-                    if (d != want) amountsOk = false;
+                // §8 supersedes the single-winner oracle. Net one
+                // tsumo mangan per listed seat, independently of honba.
+                const auto winners = e.value("nagashi_winners", std::vector<int>{});
+                amountsOk = !winners.empty() && winners.front() == e.value("nagashi", -1);
+                std::array<int, 3> want{};
+                for (int w : winners) {
+                    for (int q = 0; q < 3; ++q)
+                        want[q] += q == w ? (w == oya ? 8000 : 6000)
+                                         : (w == oya || q == oya ? -4000 : -2000);
                 }
-                if (sum != 0) amountsOk = false;
+                if (e["deltas"] != want) amountsOk = false;
                 if (!amountsOk)
                     detail = "deltas do not match a tsumo mangan settlement";
                 break;
@@ -504,11 +502,61 @@ static void testNagashiMangan() {
     check("B nagashi mangan occurs in seeker games", found);
     check("B nagashi pays exactly a tsumo mangan, no noten penalty",
           amountsOk, detail);
+
+    // Seed 1, eighth hand: both children qualify, dealer seat 1.
+    std::ostringstream log;
+    EngineOptions opt;
+    opt.validate = true;
+    opt.log = &log;
+    const auto res = playHanchan(lineup, 1, opt);
+    const std::array<int, 3> net{4000, -8000, 4000};
+    check("B both children settle", res.violations == 0 && res.kyoku.size() > 7 &&
+          res.kyoku[7].nagashiWinners == std::array<bool, 3>{true, false, true} &&
+          res.kyoku[7].nagashi == 2 && res.kyoku[7].delta == net);
+    int index = -1;
+    bool logged = false;
+    for (const auto& e : parseLog(log.str())) {
+        if (e.value("type", "") == "start_kyoku") ++index;
+        if (index == 7 && e.value("type", "") == "ryukyoku")
+            logged = e.value("nagashi", -1) == 2 &&
+                     e.value("nagashi_winners", json::array()) == json::array({2, 0}) &&
+                     e["deltas"] == net;
+    }
+    check("B multiple nagashi logged in dealer order", logged);
+
+    KyokuOutcome all;
+    all.nagashiWinners.fill(true);
+    check("B all three nagashi cancel", all.nagashiDeltas(1) == std::array<int, 3>{});
+
 }
 
 // ------------------------------------------------------------------
 // C. West sudden death
 // ------------------------------------------------------------------
+
+static void testWestThreeRepeat() {
+    NagashiSeeker a, b, c;
+    std::ostringstream log;
+    EngineOptions opt;
+    opt.validate = true;
+    opt.log = &log;
+    const auto res = playHanchan({&a, &b, &c}, 55, opt);
+    std::vector<json> starts;
+    for (const auto& e : parseLog(log.str()))
+        if (e.value("type", "") == "start_kyoku") starts.push_back(e);
+    // v3.0 §9 supersedes unconditional W3 yame. Dealer alone tenpai.
+    const bool found = starts.size() >= 9 && starts[8]["bakaze"] == "W" &&
+        starts[8]["kyoku"] == 3 && starts[8]["oya"] == 2 &&
+        res.kyoku.size() >= 9 && res.kyoku[8].ryukyoku &&
+        res.kyoku[8].tenpai == std::array<bool, 3>{false, false, true} &&
+        res.kyoku[8].dealerRepeat;
+    check("C West 3 dealer tenpai reached", found);
+    check("C West 3 dealer top at 39000 repeats", found && res.violations == 0 &&
+          starts.size() >= 10 && starts[9]["bakaze"] == "W" &&
+          starts[9]["kyoku"] == 3 && starts[9]["oya"] == 2 &&
+          starts[9]["honba"] == starts[8].at("honba").get<int>() + 1 &&
+          starts[9]["scores"] == json::array({28000, 38000, 39000}));
+}
 
 static void testWestSuddenDeath() {
     HeuristicPlayer h0, h1, h2;
@@ -599,6 +647,9 @@ struct ReplayState {
     std::array<P, 3> p;
     int oya = -1;
     int honba = 0;
+    // §7: ron events are logged nearest first. Only the first gets honba.
+    bool ronSeen = false;
+    int ronBonus() const { return ronSeen ? 0 : 200 * honba; }
     int pool = 0;
     int roundWind = 27;
     int callsMade = 0;
@@ -653,6 +704,8 @@ static void applyEvent(ReplayState& rp, const json& e) {
         }
         return;
     }
+    if (t == "hora" && e.value("actor", -1) != e.value("target", -1))
+        rp.ronSeen = true;
     if (e.contains("scores") && e["scores"].is_array() &&
         (t == "hora" || t == "hora_scores" || t == "ryukyoku"))
         for (int q = 0; q < 3; ++q) rp.scores[q] = e["scores"][q].get<int>();
@@ -964,7 +1017,7 @@ static void testSituationalWins() {
                             if (d[q].get<int>() != want) ok = false;
                         }
                     } else if (ok) {
-                        const int pay = ow.pay.ron + 200 * rp.honba;
+                        const int pay = ow.pay.ron + rp.ronBonus();
                         ok = d[target].get<int>() == -pay &&
                              d[winner].get<int>() == pay;
                     }
@@ -2114,7 +2167,7 @@ static void testNukiRiichiGate() {
                 // in hora_scores).
                 if (ow.complete &&
                     (!owNo.complete || owNo.pay.ron != ow.pay.ron)) {
-                    const int pay = ow.pay.ron + 200 * rp.honba;
+                    const int pay = ow.pay.ron + rp.ronBonus();
                     const auto& d = e["deltas"];
                     if (d[pSeat].get<int>() == pay &&
                         d[discarder].get<int>() == -pay)
@@ -2533,7 +2586,7 @@ static void testNukiRonIppatsuCounts() {
                 if (ow.complete && rp.p[rSeat].riichi &&
                     countsOf(rp.p[xSeat].hand)[sanma::kNorth] >= 1 &&
                     withIpp.ron != ow.pay.ron) {
-                    const int pay = withIpp.ron + 200 * rp.honba;
+                    const int pay = withIpp.ron + rp.ronBonus();
                     const auto& d = e["deltas"];
                     if (d[xSeat].get<int>() == -pay &&
                         d[rSeat].get<int>() == pay)
@@ -2597,7 +2650,7 @@ static void testNukiClearsOthersIppatsu() {
                     ow.han + 1, ow.fu, rSeat == rp.oya, false, ow.yakuman);
                 if (ow.complete && rp.p[rSeat].riichi &&
                     withIpp.ron != ow.pay.ron) {
-                    const int pay = ow.pay.ron + 200 * rp.honba;
+                    const int pay = ow.pay.ron + rp.ronBonus();
                     const int target = e.value("target", -1);
                     const auto& d = e["deltas"];
                     if (d[target].get<int>() == -pay &&
@@ -2894,7 +2947,8 @@ static void testRiichiNukiDrawnConsumed() {
 // exhaustive draw always adds a honba; a nagashi mangan settlement
 // follows the dealer-tenpai renchan judgment instead -- dealer
 // tenpai: renchan and honba +1; dealer noten: dealer rotates and
-// honba RESETS to 0. The kyotaku pool carries over either way.
+// honba stays unchanged (v3.0 §8 supersedes the 2026-12-07 reset
+// ruling). The kyotaku pool carries over either way.
 // ------------------------------------------------------------------
 
 static void testHonbaPlainDrawVsNagashi() {
@@ -2971,10 +3025,10 @@ static void testHonbaPlainDrawVsNagashi() {
                 const std::string ty = e.value("type", "");
                 if (ty == "start_kyoku") {
                     if (pending == 2) {
-                        if (e.value("honba", -1) == 0 &&
+                        if (e.value("honba", -1) == prevHonba &&
                             e.value("oya", -2) == (prevOya + 1) % 3 &&
                             e.value("kyotaku", -1) == poolAtEnd)
-                            foundK2 = true;
+                            foundK2 = foundK2 || prevHonba > 0;
                         else
                             detail = "dealer-noten nagashi transition "
                                      "mismatch";
@@ -3005,7 +3059,7 @@ static void testHonbaPlainDrawVsNagashi() {
                 }
             }
         }
-        check("K2 nagashi, dealer noten: honba resets to 0, dealer "
+        check("K2 nagashi, dealer noten: nonzero honba preserved, dealer "
               "rotates, pool carried",
               foundK2, detail);
         check("K3 nagashi, dealer tenpai: renchan, honba +1, pool "
@@ -3289,7 +3343,7 @@ static void testHouteiAfterRinshan() {
                     ow.han - 1, ow.fu, w == rp.oya, false, ow.yakuman);
                 if (ow.complete && ow.han >= 2 &&
                     bare.ron != ow.pay.ron) {
-                    const int pay = ow.pay.ron + 200 * rp.honba;
+                    const int pay = ow.pay.ron + rp.ronBonus();
                     const auto& d = e["deltas"];
                     if (d[lSeat].get<int>() == -pay &&
                         d[w].get<int>() == pay)
@@ -3310,7 +3364,7 @@ static void testHouteiAfterRinshan() {
 // ------------------------------------------------------------------
 // N. Double ron kyotaku + leftover pool at hanchan end (incl. the
 // West-extension finish, GPT review addition): on a double ron each
-// winner is paid their own hand by the discarder, and the pool goes
+// winner is paid their own hand by the discarder, and honba and pool go
 // ONLY to the winner nearest counterclockwise from the discarder;
 // sticks still unclaimed when the hanchan ends go to the top
 // player (ties: earliest seat from seat 0).
@@ -3377,15 +3431,18 @@ static void testDoubleRonKyotaku() {
                     // open is not oracle-checkable; skip those.
                     return !rp.p[w].riichi || drewAfterReach[w];
                 };
-                if (rp.pool >= 1 && w1 != w2 && verifiable(w1) &&
+                if (rp.pool >= 1 && rp.honba >= 1 && w1 != w2 && verifiable(w1) &&
                     verifiable(w2)) {
                     const OracleWin o1 =
                         oracleEval(rp, w1, wt, wred, false, houtei);
                     const OracleWin o2 =
                         oracleEval(rp, w2, wt, wred, false, houtei);
                     if (o1.complete && o2.complete) {
-                        const int pay1 = o1.pay.ron + 200 * rp.honba;
-                        const int pay2 = o2.pay.ron + 200 * rp.honba;
+                        // §7 replaces per-winner honba with a single
+                        // payment to the nearer seat, just like the pool.
+                        const int nearest = (target + 1) % 3;
+                        const int pay1 = o1.pay.ron + (nearest == w1 ? 200 * rp.honba : 0);
+                        const int pay2 = o2.pay.ron + (nearest == w2 ? 200 * rp.honba : 0);
                         bool ok = true;
                         const auto& dA = e["deltas"];
                         const auto& dB = events[i + 1]["deltas"];
@@ -3395,15 +3452,6 @@ static void testDoubleRonKyotaku() {
                         if (dB[target].get<int>() != -pay2 ||
                             dB[w2].get<int>() != pay2)
                             ok = false;
-                        // Pool to the nearest winner only.
-                        int nearest = -1;
-                        for (int k = 1; k <= 2; ++k) {
-                            const int cand = (target + k) % 3;
-                            if (cand == w1 || cand == w2) {
-                                nearest = cand;
-                                break;
-                            }
-                        }
                         const auto& sc = events[i + 2]["scores"];
                         const int payN = (nearest == w1) ? pay1 : pay2;
                         const int payO = (nearest == w1) ? pay2 : pay1;
@@ -3428,9 +3476,9 @@ static void testDoubleRonKyotaku() {
             if (ty == "hora") rp.pool = 0;
         }
     }
-    check("N double ron: each winner paid own hand, pool only to "
+    check("N double ron: each winner paid own hand, honba and pool only to "
           "the nearest winner",
-          found, detail);
+          found && detail.empty(), detail);
 }
 
 // Verifies one hanchan's leftover-pool distribution against the
@@ -4431,7 +4479,7 @@ static void testDeclarationDiscardRon() {
 //     reach_accepted logged there;
 //   * at the final scheduled kyoku (South 3 / West 3, repeats
 //     included), a dealer who meets the renchan condition but
-//     is top ends the hanchan instead of renchaning; ties are
+//     is top with >= 40000 ends the hanchan instead of renchaning; ties are
 //     ranked by seat order from the first dealer.
 
 static std::vector<json> kyokuSlice(const std::vector<json>& events,
@@ -6209,7 +6257,7 @@ static bool scanSituationalFixture(uint64_t hanchanSeed, int sSeat,
                     ow.indicatorDora == 0 && reds == 0 &&
                     (rp.oya == winner) == wantDealer &&
                     ow.fu == wantFu) {
-                    const int pay = payBase + 200 * rp.honba;
+                    const int pay = payBase + rp.ronBonus();
                     const auto& d = e["deltas"];
                     if (ow.han == 5 &&
                         d[target].get<int>() == -pay &&
@@ -6264,9 +6312,21 @@ int main() {
     auto want = [&](const char* tag) {
         return !only || std::string(only) == tag;
     };
+    if (want("D17")) {
+        check("positive dan pt ceiling", danPtCorrection(64600) == 30 &&
+              danPtCorrection(36000) == 1 && danPtCorrection(35100) == 1);
+        check("nonpositive dan pt ceiling", danPtCorrection(35000) == 0 &&
+              danPtCorrection(34900) == 0 && danPtCorrection(34100) == 0 &&
+              danPtCorrection(34000) == -1 && danPtCorrection(22400) == -12);
+        check("dan pt includes place once", danPtForPlace(1, 64600) == 205 &&
+              danPtForPlace(2, 34900) == 0 && danPtForPlace(3, 22400) == -217);
+    }
     if (want("A")) testKanDoraTiming();
     if (want("B")) testNagashiMangan();
-    if (want("C")) testWestSuddenDeath();
+    if (want("C")) {
+        testWestSuddenDeath();
+        testWestThreeRepeat();
+    }
     if (want("D")) testSituationalWins();
     if (want("E")) testKuikae();
     if (want("F")) {
