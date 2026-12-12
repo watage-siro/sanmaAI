@@ -6,6 +6,7 @@
 #include "shanten.h"
 
 namespace sanma {
+int scoreDoraTile(int ind);
 
 enum class MeldKind { Pon, Chi, Ankan, Daiminkan, Kakan };
 

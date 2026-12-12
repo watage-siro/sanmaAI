@@ -10,7 +10,7 @@
 //   * tsumo agari when the legal API confirms the win
 //   * nukidora (kita) when holding North on our draw (not riichi),
 //     unless the North is structural for the hand's live route
-//     (nukiGuardOk: never strand kokushi's 13th type, never raise
+//     (nukiGuardOkShared: never strand kokushi's 13th type, never raise
 //     the hand's gated shanten by removing it)
 //   * discards chosen by the one-player EV evaluator (engine/ev.cpp);
 //     falls back to the v0 shanten/ukeire heuristic if EV fails
@@ -46,6 +46,7 @@
 #include "defense_select.h"
 #include "ev.h"
 #include "legal.h"
+#include "nuki_value.h"
 #include "shanten.h"
 
 #include <nlohmann/json.hpp>
@@ -64,28 +65,6 @@ using nlohmann::json;
 using namespace sanma;
 
 namespace {
-
-// Nukidora policy guard (developer review, close-out pack section
-// 6): the old policy nukied any held North, which destroyed live
-// routes -- most fatally kokushi, whose 13th tile type the North
-// is. Nuki is allowed only when the North is not structural:
-//   * Kokushi clause: while kokushi is a live route (its shanten
-//     <= 1, or it is the hand's argmin route), never nuki down to
-//     zero Norths -- that strands the 13th tile type.
-//   * Structural clause: removing one North must not raise the
-//     hand's gated (decision) shanten; a floating North passes.
-// `hand` is the 3n+2 counts including the drawn tile. Identical
-// to the simulator players' guard (sim/players.cpp, nukiGuardOk).
-bool nukiGuardOk(const Counts& hand) {
-    if (hand[kNorth] <= 0) return false;
-    Counts after = hand;
-    after[kNorth]--;
-    const int kokushi = shantenKokushi(hand);
-    if ((kokushi <= 1 || kokushi == shanten(hand)) &&
-        after[kNorth] == 0)
-        return false;
-    return shantenGated(after) <= shantenGated(hand);
-}
 
 struct InputMachine {
     int id = -1;                       // our seat, from start_game
@@ -687,6 +666,7 @@ struct InputMachine {
 
 struct Bot : InputMachine {
     bool useEv = true;
+    bool nukiValue = false;
     // Defense D1 phase 4 (experimental, default OFF; --defense):
     // the EV discard/riichi decisions run through the shared
     // selector / riichi V scan (engine/defense_select.h), the
@@ -871,6 +851,16 @@ struct Bot : InputMachine {
                 {"tsumogiri", pai == drawn}};
     }
 
+    bool chooseNukiEv(const Counts& c) const {
+        if (nukiGuardOkShared(c)) return true;
+        if (!nukiValue || !seats[id].melds.empty()) return false;
+        const auto ev = makeEvCtx();
+        const NukiContext ctx{visible, doraIndicators, kita, ev.redFives,
+                              jikaze, bakaze, ownDrawCount, wallLeft, id == oya};
+        return nukiValuePolicyApplies(c, ctx, ev.opponentPressure) &&
+               estimateNukiDelta(computeNukiFeatures(c, ctx)) > kNukiValueModel.threshold;
+    }
+
     json actOnTsumoEv() {
         json hora;
         if (checkTsumoHora(hora)) return hora;
@@ -899,7 +889,7 @@ struct Bot : InputMachine {
         // trial finding: the bot nukied on the haitei draw).
         // Riichi already returned above, so the API uses the same wall and North gates.
         if (isLegal(legalState(true), {DecisionWindow::Draw}, {LegalActionKind::Nuki}) &&
-            nukiGuardOk(c)) {
+            chooseNukiEv(c)) {
             if (defense) ++defCounters.nukiDecisions; // counted only (phase 5)
             return {{"type", "nukidora"}, {"actor", id}, {"pai", "N"}};
         }
@@ -1230,7 +1220,7 @@ struct Bot : InputMachine {
         }
         // Riichi already returned above, so the API uses the same wall and North gates.
         if (isLegal(legalState(true), {DecisionWindow::Draw}, {LegalActionKind::Nuki}) &&
-            nukiGuardOk(c)) {
+            nukiGuardOkShared(c)) {
             return {{"type", "nukidora"}, {"actor", id}, {"pai", "N"}};
         }
         if (!riichi && !riichiDeclared) {
@@ -1465,6 +1455,8 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; i++) {
         if (std::string(argv[i]) == "--heuristic")
             bot.useEv = false;
+        else if (std::string(argv[i]) == "--nuki-value")
+            bot.nukiValue = true;
         else if (std::string(argv[i]) == "--defense")
             bot.defense = true;
         else if (std::string(argv[i]) == "--defense-trace")

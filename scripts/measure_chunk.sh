@@ -37,6 +37,8 @@
 #   Unset COMMON_TURN_CAP follows the shipped default (ON).
 #   COMMON_TURN=1/true enables common T, 0/false explicitly disables it.
 #   Unset COMMON_TURN follows the shipped default (ON).
+#   NUKI_VALUE=1  enable --ev-nuki-value
+#   NUKI_LOG=1    record nuki decisions in the chunk's .nuki.jsonl file
 #   EV_LATENCY=1  pass --ev-latency-log with the chunk's output path (default 0)
 #   TOTAL_SETS=N   if set (and CHUNKS set), the last chunk runs only the
 #                  remaining sets, e.g. TOTAL_SETS=167 with 6 chunks x 28
@@ -78,9 +80,9 @@ JSONL="$OUT_DIR/${NAME}.jsonl"
 
 {
   echo "=== chunk $IDX: sets $START..$((START + GAMES - 1)) seed=$CHUNK_SEED games=$GAMES ==="
-  printf 'VALIDATE=%s DEFENSE=%s COMMON_TURN_CAP=%s COMMON_TURN=%s EV_LATENCY=%s\n' \
+  printf 'VALIDATE=%s DEFENSE=%s COMMON_TURN_CAP=%s COMMON_TURN=%s EV_LATENCY=%s NUKI_VALUE=%s NUKI_LOG=%s\n' \
     "${VALIDATE-unset}" "${DEFENSE-unset}" "${COMMON_TURN_CAP-unset}" \
-    "${COMMON_TURN-unset}" "${EV_LATENCY-unset}"
+    "${COMMON_TURN-unset}" "${EV_LATENCY-unset}" "${NUKI_VALUE-unset}" "${NUKI_LOG-unset}"
 } > "$LOG"
 
 ARGS="--games $GAMES --ev-seat-profile $PROFILE --seed $CHUNK_SEED --crn --log $JSONL"
@@ -104,8 +106,16 @@ if [ "${EV_LATENCY:-0}" = "1" ]; then
   LATENCY_ARGS=(--ev-latency-log "$OUT_DIR/${NAME}.latency.jsonl")
 fi
 
+NUKI_ARGS=()
+if [ "${NUKI_VALUE:-0}" = "1" ]; then
+  NUKI_ARGS+=(--ev-nuki-value)
+fi
+if [ "${NUKI_LOG:-0}" = "1" ]; then
+  NUKI_ARGS+=(--nuki-log "$OUT_DIR/${NAME}.nuki.jsonl")
+fi
+
 # shellcheck disable=SC2086
-"$SIM_RUN" $ARGS "${LATENCY_ARGS[@]}" >> "$LOG" 2>&1
+"$SIM_RUN" $ARGS "${LATENCY_ARGS[@]}" "${NUKI_ARGS[@]}" >> "$LOG" 2>&1
 RC=$?
 echo "=== chunk $IDX done exit=$RC ===" >> "$LOG"
 exit $RC

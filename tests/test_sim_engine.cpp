@@ -3702,6 +3702,30 @@ static void testDefenseWiring() {
 }
 
 static void testNukiPolicyGuard() {
+    auto logged = [](View v, bool enabled) {
+        v.ownDraws = 1;
+        std::ostringstream log;
+        auto profile = evSimProfile();
+        profile.nukiLogOut = &log;
+        profile.nukiValue = enabled;
+        const Action action = EvPlayer(profile).onDraw(v);
+        const auto row = json::parse(log.str());
+        check("P logged G0 matches action",
+              row.at("selectedNuki") == (action.type == ActType::Nuki) &&
+              row.at("g0Pass") == row.at("selectedNuki"));
+        return row;
+    };
+    {
+        const View v = drawViewOf({10,10,16,19,20,22,25,25,28,30,30,30,31,33}, 33);
+        const auto off = logged(v, false);
+        const auto on = logged(v, true);
+        check("P logging alone identifies target without estimating",
+              off.at("target") && off.at("deltaHat").is_null() && off.at("nukiMs") == 0);
+        check("P placeholder preserves structural rejection",
+              on.at("guardClass") == "structural" && on.at("deltaHat") == 0 &&
+              !on.at("selectedNuki") && !off.at("selectedNuki"));
+    }
+
     // (a) Kokushi tenpai: 12 types + E pair, North held once,
     // drawn tile is a second F (pair). Missing type is C.
     {
@@ -3728,6 +3752,15 @@ static void testNukiPolicyGuard() {
                                         21, 22, 23, 24, 26, 30, 19};
         View v = drawViewOf(tiles, 19);
         EvPlayer ev(evSimProfile());
+        v.riichi[1] = true;
+        v.riichiDeclTile[1] = 30;
+        v.discardCounts[1][30] = 1;
+        const auto pass = logged(v, true);
+        check("P pressure logged on Pass path without changing G0",
+              pass.at("guardClass") == "pass" && pass.at("selectedNuki") &&
+              pass.at("threat") && pass.at("threatSeats") == json::array({1}) &&
+              pass.at("exactlySafeThreats") && pass.at("deltaHat").is_null());
+        v = drawViewOf(tiles, 19);
         check("P EvPlayer nukis a floating North",
               ev.onDraw(v).type == ActType::Nuki);
         HeuristicPlayer h;

@@ -7,6 +7,9 @@
 #include <numeric>
 
 #include "legal.h"
+#include "nuki_value.h"
+#include <iomanip>
+#include <sstream>
 #include "score.h"
 #include "shanten.h"
 
@@ -63,35 +66,6 @@ Action discardAction(int type, bool red) {
     a.tileType = type;
     a.discardRed = red;
     return a;
-}
-
-// Nukidora policy guard (developer review, close-out pack section
-// 6): the old policy nukied any held North, which destroyed live
-// routes -- most fatally kokushi, whose 13th tile type the North
-// is (the bot nukied every North out of a kokushi hand). Nuki is
-// allowed only when the North is not structural for the hand:
-//   * Kokushi clause: while kokushi is a live route (its shanten
-//     <= 1, or it is the hand's argmin route), never nuki down to
-//     zero Norths -- that strands the 13th tile type.
-//   * Structural clause: removing one North must not raise the
-//     hand's gated (decision) shanten. A North serving as the
-//     pair, a triplet member, or a chiitoi pair on the live route
-//     fails this; a floating North passes (the rinshan replacement
-//     draw keeps the hand's shape class).
-// `hand` is the 3n+2 counts including the drawn tile. Riichi-
-// declared hands never reach the nuki decision (they tsumogiri);
-// nuki under riichi is the engine's drawn-North-only legality
-// rule (2026-12-10 ruling), not this policy. The mjai bot
-// applies the identical guard (bot/main.cpp, nukiGuardOk).
-bool nukiGuardOk(const Counts& hand) {
-    if (hand[kNorth] <= 0) return false;
-    Counts after = hand;
-    after[kNorth]--;
-    const int kokushi = shantenKokushi(hand);
-    if ((kokushi <= 1 || kokushi == shanten(hand)) &&
-        after[kNorth] == 0)
-        return false;
-    return shantenGated(after) <= shantenGated(hand);
 }
 
 Action tsumogiriAction(const View& v) {
@@ -217,10 +191,10 @@ Action HeuristicPlayer::onDraw(const View& v) {
     const Counts c = countsOf(v.hand);
     // The postPonDiscard and riichi returns above guarantee a draw
     // and no riichi here.
-    // The policy guard (nukiGuardOk) additionally refuses to nuki
+    // The policy guard (nukiGuardOkShared) additionally refuses to nuki
     // a North the hand's live route needs.
     if (isLegal(legalStateFor(v), {DecisionWindow::Draw},
-                {LegalActionKind::Nuki}) && nukiGuardOk(c)) {
+                {LegalActionKind::Nuki}) && nukiGuardOkShared(c)) {
         Action a;
         a.type = ActType::Nuki;
         return a;
@@ -348,6 +322,74 @@ EvContext makeEvCtx(const View& v) {
     return c;
 }
 
+void logNuki(std::ostream& out, const View& v, const Counts& hand,
+             const NukiContext& ctx, NukiGuardClass cls, bool threat,
+             bool target, bool selected, bool computed, double delta, double ms) {
+    const auto info = publicInfoOf(v);
+    int totalNuki = 0;
+    for (const auto& seat : info.seats) totalNuki += seat.nukiCount;
+    const LossContext loss{&info, v.self, v.dealer, ctx.visible, hand, v.drawable,
+                           v.honba, publicDoraBand(ctx.visible, ctx.doraIndicators, totalNuki)};
+    const auto risk = evaluateDiscardRisk(loss, kNorth);
+    double nonSafe = 0;
+    bool safe = true;
+    std::ostringstream line;
+    line << std::boolalpha << std::setprecision(17) << "{\"threatSeats\":[";
+    bool first = true;
+    for (int p = 0; p < 3; ++p) {
+        if (p == v.self) continue;
+        if (!risk.opp[p].exactlySafe) nonSafe += risk.opp[p].L;
+        if (!defenseThreat(info.seats[p])) continue;
+        if (!first) line << ',';
+        first = false;
+        line << p;
+        safe &= risk.opp[p].exactlySafe;
+    }
+    const char* name = cls == NukiGuardClass::Pass ? "pass" :
+                       cls == NukiGuardClass::KokushiReject ? "kokushi" : "structural";
+    line << "],\"seat\":" << v.self << ",\"dealer\":" << v.dealer
+         << ",\"junme\":" << ctx.junme << ",\"drawable\":" << ctx.drawable
+         << ",\"northCount\":" << hand[kNorth] << ",\"guardClass\":\"" << name
+         << "\",\"target\":" << target << ",\"deltaHat\":";
+    if (computed) line << delta;
+    else line << "null";
+    line << ",\"threshold\":" << kNukiValueModel.threshold
+         << ",\"selectedNuki\":" << selected << ",\"threat\":" << threat
+         << ",\"g0\":" << selected << ",\"g0Pass\":" << selected
+         << ",\"g1Pass\":" << (risk.valid && safe && risk.L <= 50)
+         << ",\"g2Pass\":" << (risk.valid && nonSafe <= 50)
+         << ",\"declLossTotal\":" << (risk.valid ? risk.L : -1)
+         << ",\"declLossNonSafe\":" << (risk.valid ? nonSafe : -1)
+         << ",\"exactlySafeThreats\":" << safe << ",\"nukiMs\":" << ms << '}';
+    out << line.str() << '\n';
+}
+
+bool chooseNukiEv(const View& v, const Counts& hand, const EvProfile& profile) {
+    const auto cls = classifyNukiGuard(hand);
+    bool selected = cls == NukiGuardClass::Pass;
+    if (!profile.nukiLogOut && (!profile.nukiValue || selected)) return selected;
+
+    const auto ev = makeEvCtx(v);
+    const NukiContext ctx{visibleCounts(v), ev.doraIndicators, ev.nukidora,
+                          ev.redFives, ev.seatWind, ev.roundWind, ev.junme,
+                          v.drawable, v.self == v.dealer};
+    const bool target = v.melds[v.self].empty() &&
+                        nukiValuePolicyApplies(hand, ctx, ev.opponentPressure);
+    const bool computed = profile.nukiValue && target;
+    double delta = 0, ms = 0;
+    if (computed) {
+        const auto start = std::chrono::steady_clock::now();
+        delta = estimateNukiDelta(computeNukiFeatures(hand, ctx));
+        ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - start).count();
+        selected = delta > kNukiValueModel.threshold;
+    }
+    if (profile.nukiLogOut)
+        logNuki(*profile.nukiLogOut, v, hand, ctx, cls, ev.opponentPressure,
+                target, selected, computed, delta, ms);
+    return selected;
+}
+
 std::vector<int> handTypes(const View& v) {
     const Counts c = countsOf(v.hand);
     std::vector<int> types;
@@ -438,12 +480,8 @@ Action EvPlayer::onDraw(const View& v) {
     const Counts c = c0;
     // The postPonDiscard and riichi returns above guarantee a draw
     // and no riichi here.
-    // The policy guard (nukiGuardOk) additionally refuses to nuki
-    // a North the hand's live route needs (e.g. kokushi's 13th
-    // type) -- the developer review found the unconditional policy
-    // nuking every North out of a kokushi hand.
     if (isLegal(legalStateFor(v), {DecisionWindow::Draw},
-                {LegalActionKind::Nuki}) && nukiGuardOk(c)) {
+                {LegalActionKind::Nuki}) && chooseNukiEv(v, c, profile_)) {
         if (defOn) ++defCounters_.nukiDecisions; // counted only (phase 5)
         Action a;
         a.type = ActType::Nuki;

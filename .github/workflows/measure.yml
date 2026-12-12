@@ -58,6 +58,14 @@ on:
         description: "Shared root EV horizon across all shanten bands (shipped default ON, false explicitly opts out)"
         type: boolean
         default: true
+      nuki_value:
+        description: "Enable early structural nuki estimator"
+        type: boolean
+        default: false
+      nuki_log:
+        description: "Record nuki decision JSONL"
+        type: boolean
+        default: false
       ev_latency:
         description: "Record root EV latency JSONL"
         type: boolean
@@ -93,6 +101,8 @@ jobs:
           DEFENSE: ${{ inputs.defense && '1' || '0' }}
           COMMON_TURN_CAP: ${{ inputs.common_turn_cap && '1' || '0' }}
           COMMON_TURN: ${{ inputs.common_turn && '1' || '0' }}
+          NUKI_VALUE: ${{ inputs.nuki_value && '1' || '0' }}
+          NUKI_LOG: ${{ inputs.nuki_log && '1' || '0' }}
           EV_LATENCY: ${{ inputs.ev_latency && '1' || '0' }}
           TOTAL_SETS: ${{ inputs.total_sets }}
           CHUNKS: ${{ inputs.chunks }}

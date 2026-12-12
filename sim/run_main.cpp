@@ -13,6 +13,8 @@
 //                          pre-phase-4 selection exactly)
 //   --defense-trace PATH   write JSONL defense decision traces
 //                          (implies --ev-defense)
+//   --ev-nuki-value        enable early structural nuki estimator (default OFF)
+//   --nuki-log PATH        log EV nuki decisions without changing policy
 //   --ev-latency-log PATH  write JSONL latency for root EV decisions
 //   --ev-common-turn-cap                  enable root cap (default ON)
 //   --ev-no-common-turn-cap               opt out of the root cap
@@ -118,6 +120,8 @@ int main(int argc, char** argv) {
     bool commonTurnEnabled = sanma::EvParams{}.commonTurnEnabled;
     std::string logPath;
     std::string tracePath;
+    bool nukiValue = false;
+    std::string nukiPath;
     std::string evLatencyPath;
     for (int i = 1; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--games")) {
@@ -148,6 +152,15 @@ int main(int argc, char** argv) {
             commonTurnEnabled = false;
         else if (!std::strcmp(argv[i], "--defense-trace") && i + 1 < argc)
             tracePath = argv[++i];
+        else if (!std::strcmp(argv[i], "--ev-nuki-value"))
+            nukiValue = true;
+        else if (!std::strcmp(argv[i], "--nuki-log")) {
+            if (i + 1 == argc || argv[i + 1][0] == '\0') {
+                std::fprintf(stderr, "--nuki-log requires a path\n");
+                return 2;
+            }
+            nukiPath = argv[++i];
+        }
         else if (!std::strcmp(argv[i], "--ev-latency-log")) {
             if (i + 1 == argc || argv[i + 1][0] == '\0') {
                 std::fprintf(stderr, "--ev-latency-log requires a path\n");
@@ -181,6 +194,16 @@ int main(int argc, char** argv) {
     simProfile.params.commonTurnCapEnabled = commonTurnCapEnabled;
     liveProfile.params.commonTurnEnabled = commonTurnEnabled;
     simProfile.params.commonTurnEnabled = commonTurnEnabled;
+    liveProfile.nukiValue = simProfile.nukiValue = nukiValue;
+    std::ofstream nukiFile;
+    if (!nukiPath.empty()) {
+        nukiFile.open(nukiPath);
+        if (!nukiFile) {
+            std::fprintf(stderr, "cannot open nuki log: %s\n", nukiPath.c_str());
+            return 2;
+        }
+        liveProfile.nukiLogOut = simProfile.nukiLogOut = &nukiFile;
+    }
     if (!evLatencyPath.empty()) {
         evLatencyFile.open(evLatencyPath);
         if (!evLatencyFile) {

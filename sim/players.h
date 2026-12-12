@@ -46,6 +46,8 @@ struct EvProfile {
     bool defenseValidate = false;
     // Optional JSONL timing and workload observations for root EV decisions.
     std::ostream* evLatencyOut = nullptr;
+    bool nukiValue = false;
+    std::ostream* nukiLogOut = nullptr;
 };
 
 EvProfile evLiveProfile(); // shipped bot v1 defaults

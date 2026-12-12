@@ -3,18 +3,9 @@
 #include <algorithm>
 
 namespace sanma {
-namespace {
-
-bool isHonor(int t) { return t >= 27; }
-bool isTerminal(int t) { return t < 27 && (t % 9 == 0 || t % 9 == 8); }
-bool isTerminalOrHonor(int t) { return isHonor(t) || isTerminal(t); }
-bool isSimple(int t) { return t < 27 && t % 9 >= 1 && t % 9 <= 7; }
-bool isDragon(int t) { return t >= 31; }
-bool isWind(int t) { return t >= 27 && t <= 30; }
-
 // Dora for an indicator tile. Standard cycle, except manzu where the
 // sanma wall only has 1m/9m: indicator 1m -> 9m, 9m -> 1m.
-int doraTile(int ind) {
+int scoreDoraTile(int ind) {
     if (ind < 27) {
         const int suit = ind / 9, num = ind % 9;
         if (suit == 0 && num == 0) return 8; // 1m -> 9m
@@ -23,6 +14,16 @@ int doraTile(int ind) {
     if (ind < 31) return 27 + (ind - 27 + 1) % 4; // E->S->W->N->E
     return 31 + (ind - 31 + 1) % 3;               // P->F->C->P
 }
+
+
+namespace {
+
+bool isHonor(int t) { return t >= 27; }
+bool isTerminal(int t) { return t < 27 && (t % 9 == 0 || t % 9 == 8); }
+bool isTerminalOrHonor(int t) { return isHonor(t) || isTerminal(t); }
+bool isSimple(int t) { return t < 27 && t % 9 >= 1 && t % 9 <= 7; }
+bool isDragon(int t) { return t >= 31; }
+bool isWind(int t) { return t >= 27 && t <= 30; }
 
 // One set of a decomposition. For sequences, `tile` is the lowest tile.
 struct Group {
@@ -357,7 +358,7 @@ int countDora(const Counts& full, const std::vector<Meld>& melds,
     auto countFor = [&](const std::vector<int>& indicators) {
         int n = 0;
         for (int ind : indicators) {
-            const int d = doraTile(ind);
+            const int d = scoreDoraTile(ind);
             n += full[d];
             for (const auto& m : melds)
                 for (int t : m.tiles) if (t == d) ++n;
