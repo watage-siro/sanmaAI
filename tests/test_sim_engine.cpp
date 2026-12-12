@@ -3606,6 +3606,7 @@ static void testDefenseWiring() {
     {
         View v = drawViewOf(tiles, 19);
         EvProfile prof = evSimProfile();
+        prof.phase5 = false;  // baseline is the pre-phase5 pipeline
         prof.defense = true;
         std::ostringstream trace;
         prof.defenseTrace = true;

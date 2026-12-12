@@ -507,6 +507,7 @@ static void testPhase5MixedRoot() {
     bot.pub.onReachAccepted(1);
     bot.visible[0] = 1;
     bot.defense = true;
+    bot.phase5 = false;  // baseline is the pre-phase5 pipeline
     auto& params = bot.evParams;
     params.tierCapsEnabled = false;
     params.gamma = params.gammaPressure = params.gammaLate = params.gammaPressureLate =
