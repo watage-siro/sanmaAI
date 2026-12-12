@@ -244,7 +244,8 @@ struct InputMachine {
         return true;
     }
 
-    bool phase5 = false;
+    // Phase 5 shipped default ON (2026-12-12); --no-phase5 rolls back.
+    bool phase5 = true;
 
     void resetInput() {
         const bool enabled = phase5;

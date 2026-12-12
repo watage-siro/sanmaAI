@@ -6357,6 +6357,7 @@ static void testPhase5() {
     HeuristicPlayer old, hp;
     hp.setPhase5(true);
     auto profile = evSimProfile();
+    profile.phase5 = false;
     EvPlayer off(profile);
     profile.phase5 = true;
     EvPlayer ev(profile);

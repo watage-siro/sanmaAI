@@ -37,6 +37,8 @@
 #   Unset COMMON_TURN_CAP follows the shipped default (ON).
 #   COMMON_TURN=1/true enables common T, 0/false explicitly disables it.
 #   Unset COMMON_TURN follows the shipped default (ON).
+#   PHASE5=1/true enables phase 5, 0/false explicitly disables it.
+#   Unset PHASE5 follows the shipped default (ON). L0_PHASE5 default OFF.
 #   NUKI_VALUE=1/0 enables/disables the estimator. Unset follows the default (ON).
 #   NUKI_LOG=1    record nuki decisions in the chunk's .nuki.jsonl file
 #   EV_LATENCY=1  pass --ev-latency-log with the chunk's output path (default 0)
@@ -94,8 +96,9 @@ if [ "${DEFENSE:-0}" = "1" ] || [ "${DEFENSE:-0}" = "true" ]; then
   TRACE="$OUT_DIR/${NAME}.trace.jsonl"
   ARGS="$ARGS --ev-defense --defense-trace $TRACE"
 fi
-case "${PHASE5:-0}" in
+case "${PHASE5:-}" in
   1|true) ARGS="$ARGS --ev-phase5" ;;
+  0|false) ARGS="$ARGS --ev-no-phase5" ;;
 esac
 case "${L0_PHASE5:-0}" in
   1|true) ARGS="$ARGS --l0-phase5" ;;

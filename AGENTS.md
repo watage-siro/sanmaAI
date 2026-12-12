@@ -123,9 +123,13 @@ gh workflow run measure.yml -f base_seed=<seed> -f games_per_chunk=28 -f chunks=
 
 - `make bottest` は環境変数 `BOT_TEST_RAW_OUT=<path>` を設定すると全ての生応答をファイルへ保持する。OFF ゲートではレポートではなく生応答そのものをバイト比較する。
 
-フェーズ5（既定OFF）は sim_run の `--ev-phase5` / `--ev-no-phase5` と
-`--l0-phase5` / `--l0-no-phase5`、bot の `--phase5` / `--no-phase5` で切り替える。
-測定では `PHASE5=1` / `L0_PHASE5=1`（measure.yml は `phase5` / `l0_phase5`）を使う。
+フェーズ5は既定 ON（2026-12-12、182セット対応比較 diff +7.45pt/半荘・
+片側95%下限 +3.71・速度 p99比 1.011 で採用）。明示的に OFF にするには
+sim_run で `--ev-no-phase5`、bot で `--no-phase5` を指定する（ロールバック用
+フラグとして維持）。測定チャンクでは `PHASE5=0`、measure ワークフローでは
+`phase5=false` で明示的に OFF にする。`PHASE5` が未設定の場合は出荷時の
+既定値に従う。L0 用 `--l0-phase5` / `--l0-no-phase5` は既定 OFF のまま
+（旧L0は対照として凍結。比較時は両群で `L0_PHASE5=1`）。
 立直中の暗槓・引いた北抜きは守備設定に依存せず、L最小打牌には守備ONも必要。
 旧L0は北抜き・槓に対してロンしない。比較時は両群で L0_PHASE5=1 とする。
 フェーズ5単独のtraceは負の連番、従来のFALLBACKを伴う場合は同じ判断番号を使う。

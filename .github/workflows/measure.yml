@@ -51,9 +51,9 @@ on:
         type: boolean
         default: false
       phase5:
-        description: "Enable phase 5 for EV"
+        description: "Phase 5 for EV (shipped default ON, false explicitly opts out)"
         type: boolean
-        default: false
+        default: true
       l0_phase5:
         description: "Enable phase 5 riichi actions for L0"
         type: boolean

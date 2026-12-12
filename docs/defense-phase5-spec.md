@@ -27,6 +27,11 @@
   同一に保つ（EV席のフェーズ5差分だけを測る）。bot `--heuristic`
   モードにも `--phase5` で同じ一律実施を適用する。
 - mainへのマージ・既定ON化は測定判定の報告後に別途決める。
+  → 2026-12-12 実施: 182セット diff +7.45pt/半荘、片側95%下限 +3.71、
+  速度 p99比 1.011、GPT条件付きACCEPT（条件5点の証拠は
+  sanma-ai-fixes/PROGRESS-phase5.md）。bot/sim EV席の `phase5` 既定を ON とし、
+  `--no-phase5` / `--ev-no-phase5` / `PHASE5=0` / `phase5=false` を
+  ロールバック用に維持。L0 `--l0-phase5` は既定OFFのまま（対照凍結）。
 
 ## 2. フォールバック守備化（3経路＋root非有限）
 

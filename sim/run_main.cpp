@@ -115,7 +115,7 @@ int main(int argc, char** argv) {
     int evSeat = 0;
     bool crn = false;
     bool validate = false;
-    bool evPhase5 = false, l0Phase5 = false;
+    bool evPhase5 = EvProfile{}.phase5, l0Phase5 = false;
     bool evDefense = false;
     bool commonTurnCapEnabled = sanma::EvParams{}.commonTurnCapEnabled;
     bool commonTurnEnabled = sanma::EvParams{}.commonTurnEnabled;

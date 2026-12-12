@@ -48,7 +48,8 @@ struct EvProfile {
     // through the existing selection unchanged -- no candidate
     // order, RNG, or cache behavior differs.
     bool defense = false;
-    bool phase5 = false;
+    // Phase 5 shipped default ON (2026-12-12); --ev-no-phase5 rolls back.
+    bool phase5 = true;
     // JSONL defense traces (same schema as the bot) go to this
     // stream when set; counters accumulate regardless.
     bool defenseTrace = false;
