@@ -83,6 +83,7 @@
 //      5 han mangan).
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
@@ -3719,11 +3720,15 @@ static void testNukiPolicyGuard() {
         const View v = drawViewOf({10,10,16,19,20,22,25,25,28,30,30,30,31,33}, 33);
         const auto off = logged(v, false);
         const auto on = logged(v, true);
-        check("P logging alone identifies target without estimating",
-              off.at("target") && off.at("deltaHat").is_null() && off.at("nukiMs") == 0);
-        check("P placeholder preserves structural rejection",
-              on.at("guardClass") == "structural" && on.at("deltaHat") == 0 &&
-              !on.at("selectedNuki") && !off.at("selectedNuki"));
+        check("P logging alone identifies target and preserves structural rejection",
+              off.at("guardClass") == "structural" && off.at("target") &&
+              off.at("deltaHat").is_null() && off.at("nukiMs") == 0 &&
+              !off.at("selectedNuki"));
+        check("P value model selects nuki above threshold on structural target",
+              on.at("guardClass") == "structural" && on.at("target") &&
+              on.at("deltaHat").is_number() &&
+              std::abs(on.at("deltaHat").get<double>() - 88.76) < 0.01 &&
+              on.at("threshold") == 15 && on.at("selectedNuki"));
     }
 
     // (a) Kokushi tenpai: 12 types + E pair, North held once,
