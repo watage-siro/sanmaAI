@@ -1306,7 +1306,10 @@ HanchanResult playHanchan(std::array<Player*, 3> players, uint64_t seedBase,
     Game g;
     g.players = players;
     g.opt = opt;
-    g.logEvent({{"type", "start_game"}, {"seed", seedBase}});
+    json startGame = {{"type", "start_game"}, {"seed", seedBase}};
+    if (opt.logEvSeat >= 0 && opt.logEvSeat < 3)
+        startGame["ev_seat"] = opt.logEvSeat;
+    g.logEvent(startGame);
     HanchanResult res;
     int dealer = 0, windIdx = 0, inWind = 1, ordinal = 0;
     while (true) {

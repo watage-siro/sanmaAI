@@ -214,6 +214,7 @@ int main(int argc, char** argv) {
 
     auto runOne = [&](std::array<Player*, 3> lineup, int evSeatIdx,
                       uint64_t seedBase) {
+        opt.logEvSeat = evSeatIdx;
         HanchanResult res = playHanchan(lineup, seedBase, opt);
         totalViolations += res.violations;
         totalFallbacks += res.fallbacks;

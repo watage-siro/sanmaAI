@@ -92,6 +92,31 @@ def test_ev_seat(root):
     assert " seat=29 " in out.read_text(), out.read_text()
 
 
+def test_sim_run_logs(root):
+    fixed, crn, none = (root / name for name in ("fixed.jsonl", "crn.jsonl", "none.jsonl"))
+
+    def generate(path, *args):
+        run("sim_run", "--games", 1, "--seed", 1, "--log", path, *args)
+        events = map(json.loads, path.read_text().splitlines())
+        return [ev for ev in events if ev["type"] == "start_game"]
+
+    assert [ev["ev_seat"] for ev in generate(fixed, "--ev-seat", 2)] == [2]
+    assert [ev["ev_seat"] for ev in generate(crn, "--crn")] == [0, 1, 2]
+    starts = generate(none, "--ev-seat-profile", "none")
+    assert len(starts) == 1 and "ev_seat" not in starts[0]
+
+    # Replay both files in one invocation to evaluate built-in fixtures once.
+    commands = [
+        ("evcorpus", "capture", root / "real.txt", "--sim-max", 1,
+         "--live-max", 1, "--mid-max", 1, "--wide-max", 1),
+        ("equiv", "build", root / "real-equiv.txt"),
+        ("handbuild",),
+    ]
+    for command in commands:
+        run(*command, fixed, crn)
+        run(*command, none, error="start_game requires an integer ev_seat")
+
+
 def test_calibrate(root):
     logs = root / "calibration"
     logs.mkdir()
@@ -145,5 +170,6 @@ if __name__ == "__main__":
         root = Path(directory)
         test_groups(root)
         test_ev_seat(root)
+        test_sim_run_logs(root)
         test_calibrate(root)
     print("test_analysis_tools: passed")

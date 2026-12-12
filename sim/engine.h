@@ -42,6 +42,7 @@ struct EngineOptions {
     bool validate = false;
     std::ostream* log = nullptr; // mjai JSONL, one event per line
     std::function<void(const std::string&)> onViolation;
+    int logEvSeat = -1; // start_game metadata only; omit when no EV seat
 };
 
 struct HanchanResult {
