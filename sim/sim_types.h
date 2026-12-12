@@ -124,8 +124,8 @@ inline std::vector<int> shapeWaits(const Counts& closed, int meldSets) {
 }
 
 // Tenpai test for exhaustive draws (shape only, yaku irrelevant).
-inline bool isTenpaiShape(const Counts& closed, int meldSets) {
-    return !shapeWaits(closed, meldSets).empty();
+inline bool isTenpaiShape(const Counts& closed, const std::vector<MeldState>& melds, int nuki) {
+    return sanma::waitCopies(closed, toScoreMelds(melds), nuki) != Counts{};
 }
 
 // ------------------------------------------------------------------

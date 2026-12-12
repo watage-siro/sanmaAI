@@ -37,9 +37,9 @@ struct Decision {
     Action chosen;
 };
 
-// discardRed is a preference between physical copies, not a legality key.
+// discardRed is a legality key for locked discards. Probe both copies.
 bool sameAction(Action a, Action b) {
-    return a.type == b.type && a.tileType == b.tileType;
+    return a.type == b.type && a.tileType == b.tileType && a.discardRed == b.discardRed;
 }
 
 bool contains(const std::vector<Action>& actions, Action wanted) {
@@ -86,6 +86,10 @@ std::vector<Action> candidates(const PublicHand& hand, Window window) {
         if (copies || !addedAbsent) {
             out.push_back({ActType::Discard, tile});
             out.push_back({ActType::Riichi, tile});
+            if (tile == 13 || tile == 22) {
+                out.push_back({ActType::Discard, tile, true});
+                out.push_back({ActType::Riichi, tile, true});
+            }
             if (!copies) addedAbsent = true;
         }
         if (copies >= 2 || tile == hand.view.drawn.type)
@@ -186,16 +190,35 @@ std::vector<Action> derive(const PublicHand& hand, const Context& c) {
                                        [](const MeldState& m) { return m.kind == MeldKind::Ankan; });
     // Standard-rule assumptions specified by D01-1 and absent from the notes:
     // a riichi deposit requires 1000 points and at least three live tiles remain.
+    Counts fixed{};
+    fixed[kNorth] = v.nuki[self];
+    for (const auto& m : melds)
+        for (auto tile : m.tiles) ++fixed[tile.type];
+    auto available = [&](const Counts& closed, int kan = -1) {
+        Counts result{};
+        auto shape = waits(closed, fixedSets + (kan >= 0));
+        for (int t = 0; t < kTileTypes; ++t)
+            if (shape[t] && t != kan) result[t] = std::max(0, 4 - fixed[t] - closed[t]);
+        return result;
+    };
     const bool canDeclare = v.hasDrawn && !riichi && closedHand &&
                             v.scores[self] >= 1000 && v.drawable >= 3;
     for (int t = 0; t < kTileTypes; ++t) {
         if (!hand.counts[t]) continue;
-        if (riichi ? v.hasDrawn && t == v.drawn.type : v.hasDrawn || t != v.ponCalledType)
+        const bool five = t == 13 || t == 22;
+        if (riichi) {
+            if (v.hasDrawn && t == v.drawn.type) out.push_back({ActType::Discard, t, v.drawn.red});
+        } else if (v.hasDrawn || t != v.ponCalledType) {
             out.push_back({ActType::Discard, t});
+            if (five) out.push_back({ActType::Discard, t, true});
+        }
         if (canDeclare) {
             Counts remaining = hand.counts;
             --remaining[t];
-            if (fixedShanten(remaining, fixedSets) == 0) out.push_back({ActType::Riichi, t});
+            if (fixedShanten(remaining, fixedSets) == 0 && available(remaining) != Counts{}) {
+                out.push_back({ActType::Riichi, t});
+                if (five) out.push_back({ActType::Riichi, t, true});
+            }
         }
         if (!v.hasDrawn || !canKan) continue;
         if (hand.pons.test(t)) out.push_back({ActType::Kakan, t});
@@ -207,7 +230,7 @@ std::vector<Action> derive(const PublicHand& hand, const Context& c) {
             --locked[t];
             Counts afterKan = hand.counts;
             afterKan[t] = 0;
-            if (waits(locked, fixedSets) == waits(afterKan, fixedSets + 1))
+            if (available(locked) == available(afterKan, t))
                 out.push_back({ActType::Ankan, t});
         }
     }
@@ -259,7 +282,8 @@ Game reconstruct(const View& v) {
     auto& self = game.st[v.self];
     self.hand = v.hand;
     self.ponCalledType = v.ponCalledType;
-    self.tempFuriten = v.selfTempFuriten;
+    // This snapshot only tests predicates, which read missed.any().
+    self.missed.set(0, v.selfTempFuriten);
     self.riichiFuriten = v.selfRiichiFuriten;
     self.liveDraws = v.liveDraws;
     self.allDraws = v.ownDraws;
@@ -287,8 +311,8 @@ WindowContext legalWindowFor(const Context& c) {
 LegalAction legalActionFor(Action a) {
     switch (a.type) {
         case ActType::Pass: return {LegalActionKind::Pass};
-        case ActType::Discard: return {LegalActionKind::Discard, a.tileType};
-        case ActType::Riichi: return {LegalActionKind::Riichi, a.tileType};
+        case ActType::Discard: return {LegalActionKind::Discard, a.tileType, a.discardRed};
+        case ActType::Riichi: return {LegalActionKind::Riichi, a.tileType, a.discardRed};
         case ActType::Tsumo: return {LegalActionKind::Tsumo};
         case ActType::Ron: return {LegalActionKind::Ron};
         case ActType::Pon: return {LegalActionKind::Pon};

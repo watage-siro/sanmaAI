@@ -70,7 +70,7 @@ struct PState {
     // post-pon discard must not be this type (kuikae). Cleared by
     // that discard (or by any kan/nuki the engine lets follow).
     int ponCalledType = -1;
-    bool tempFuriten = false;
+    MissedTiles missed;
     bool riichiFuriten = false;
     // Defense D1 phase 1 public information (engine/defense.h):
     // the declaration discard (tile type + own discard ordinal,
@@ -292,7 +292,7 @@ struct Game {
         v.liveDraws = st[self].liveDraws;
         v.callsMade = callsMade;
         v.ponCalledType = st[self].ponCalledType;
-        v.selfTempFuriten = st[self].tempFuriten;
+        v.selfTempFuriten = st[self].missed.any();
         v.selfRiichiFuriten = st[self].riichiFuriten;
         return v;
     }
@@ -412,7 +412,7 @@ struct Game {
         state.score = scores[p];
         state.drawable = drawable();
         state.ownDiscardCounts = s.discardCounts;
-        state.tempFuriten = s.tempFuriten;
+        state.tempFuriten = s.missed.any();
         state.riichiFuriten = s.riichiFuriten;
         state.doraIndicators = indicatorTypes();
         state.nukidora = s.nuki();
@@ -430,8 +430,8 @@ struct Game {
 
     static LegalAction toLegalAction(const Action& a) {
         switch (a.type) {
-            case ActType::Discard:    return {LegalActionKind::Discard, a.tileType};
-            case ActType::Riichi:     return {LegalActionKind::Riichi, a.tileType};
+            case ActType::Discard:    return {LegalActionKind::Discard, a.tileType, a.discardRed};
+            case ActType::Riichi:     return {LegalActionKind::Riichi, a.tileType, a.discardRed};
             case ActType::Ankan:      return {LegalActionKind::Ankan, a.tileType};
             case ActType::Kakan:      return {LegalActionKind::Kakan, a.tileType};
             case ActType::Tsumo:      return {LegalActionKind::Tsumo};
@@ -628,7 +628,9 @@ struct Game {
     void resolveExhaustive() {
         for (int p = 0; p < 3; ++p) {
             const Counts closed = countsOf(st[p].hand);
-            out.tenpai[p] = isTenpaiShape(closed, (int)st[p].melds.size());
+            // §4: accepted riichi counts even if nuki exhausted the wait.
+            out.tenpai[p] = st[p].riichi ||
+                isTenpaiShape(closed, st[p].melds, st[p].nukiTiles.size());
         }
         // Nagashi mangan: a player whose discards are ALL terminals /
         // honors and NONE of which was called (pon/daiminkan/nuki-ron
@@ -715,13 +717,11 @@ struct Game {
     // Returns the winners (0, 1 or 2 seats), asked in turn order.
     std::vector<int> collectNukiRon(int actor, PhysTile north) {
         std::vector<int> winners;
-        std::array<bool, 3> declared{};
         for (int k = 1; k <= 2; ++k) {
             const int q = (actor + k) % 3;
             View v = buildView(q, false, PhysTile{-1, false}, false);
             Action a = players[q]->onNuki(v, actor);
             if (a.type == ActType::Ron) {
-                declared[q] = true;
                 if (legalRon(q, north, DecisionWindow::NukiResponse)) {
                     winners.push_back(q);
                 } else {
@@ -732,17 +732,7 @@ struct Game {
                 }
             }
         }
-        // Passing a legal ron in this window sets furiten exactly
-        // as in the dahai window (bug 10 / Codex trial finding 2):
-        // the nukied North is a ron opportunity like any discard.
-        if (winners.empty())
-            for (int k = 1; k <= 2; ++k) {
-                const int q = (actor + k) % 3;
-                if (!declared[q] && legalRon(q, north, DecisionWindow::NukiResponse)) {
-                    if (st[q].riichi) st[q].riichiFuriten = true;
-                    else st[q].tempFuriten = true;
-                }
-            }
+        // v3 §3: declining a nukied North never sets pass furiten.
         return winners;
     }
 
@@ -786,25 +776,20 @@ struct Game {
                 const int q = (actor + k) % 3;
                 if (!declared[q] && kanRonLegal(q, kind, addedTile)) {
                     if (st[q].riichi) st[q].riichiFuriten = true;
-                    else st[q].tempFuriten = true;
+                    else st[q].missed.set(tileType);
                 }
             }
         return winners;
     }
 
-    // Mark temporary / riichi furiten for players who let a tile
-    // pass that they could actually have ronned on -- a complete
-    // hand WITH a yaku under the situational rules, i.e. legalRon
-    // (bug 4 / GPT P1-6). The old shape-based check also flagged
-    // yaku-less tenpai passes, which are not ron passes at all;
-    // the bogus flag then refused later legitimate rons.
+    // v3 §4 supersedes bug 4: every completing discard counts, even
+    // without yaku or when an earlier miss already blocks ron.
     void notePassFuriten(int discarder, PhysTile tile) {
         for (int k = 1; k <= 2; ++k) {
-            const int q = (discarder + k) % 3;
-            if (legalRon(q, tile, DecisionWindow::DiscardResponse)) {
-                if (st[q].riichi) st[q].riichiFuriten = true;
-                else st[q].tempFuriten = true;
-            }
+            auto& q = st[(discarder + k) % 3];
+            if (!completesShape(countsOf(q.hand), q.melds.size(), tile.type)) continue;
+            if (q.riichi) q.riichiFuriten = true;
+            else q.missed.set(tile.type);
         }
     }
 
@@ -1029,7 +1014,7 @@ Game::Flow Game::handleResponses(int discarder, PhysTile disc,
     // publicly passed this tile type -- it is exactly safe against
     // that seat for the rest of the kyoku. Recorded for ALL such
     // seats (even when the tile could never have been ronned),
-    // outside notePassFuriten's legalRon condition below, which
+    // outside notePassFuriten's shape condition below, which
     // tracks the private furiten consequence instead. Event-order
     // note: for q != discarder, st[q].riichi is set only at that
     // seat's acceptance (above, in an earlier window), so it reads
@@ -1202,6 +1187,11 @@ Game::Flow Game::runActorTurn(int actor, bool hasDrawn, PhysTile drawn,
                     logEvent({{"type", "reach"}, {"actor", actor}});
                 }
                 PhysTile disc = takeFromHand(actor, a.tileType, a.discardRed);
+                // Only the compulsory discard fixes the post-pon waits.
+                auto& self = st[actor];
+                if (self.ponCalledType >= 0 && self.missed.any())
+                    retainPonWaits(self.missed, waitCopies(countsOf(self.hand),
+                                   toScoreMelds(self.melds), self.nukiTiles.size()));
                 st[actor].ponCalledType = -1; // the post-pon discard
                 // (the only decision the kuikae guard covers) is done
                 st[actor].river.push_back(disc);
@@ -1294,7 +1284,7 @@ KyokuOutcome Game::playKyoku(int ordinal, uint64_t wallSeed,
         st[actor].hand.push_back(drawn);
         st[actor].liveDraws++;
         st[actor].allDraws++;
-        st[actor].tempFuriten = false;
+        st[actor].missed.reset();
         logEvent({{"type", "tsumo"},
                   {"actor", actor},
                   {"pai", mjaiName(drawn)}});

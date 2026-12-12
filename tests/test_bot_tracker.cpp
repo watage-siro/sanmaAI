@@ -604,7 +604,61 @@ static void testPhase5() {
     }
 }
 
+static void testMissedTiles() {
+    // 11134s waits on 2s/5s. Pon F supplies yakuhai, and the discard
+    // determines which of those two misses survives.
+    auto scenario = [](const char* discard, bool both) {
+        Bot bot;
+        auto stream = makeStream();
+        stream[1]["tehai"][0] = {"1s","1s","1s","3s","4s","4p","5p","6p","7p","8p","9p","F","F"};
+        bot.process(makeBatch(stream, 0, 3));
+        bot.process(json::array({dahai(1, "2s")}));
+        check("2s miss recorded", bot.missed.test(tileIndex("2s")));
+        // Seat 1 calls 5s to skip our live draw between the second miss and F.
+        if (both) {
+            const json skip = {{"type","pon"},{"actor",1},{"target",2},{"pai","5s"},
+                               {"consumed",{"5s","5s"}}};
+            auto f = dahai(1, "F");
+            f["tsumogiri"] = false;
+            bot.process(json::array({event("tsumo", 2, "?"), dahai(2, "5s"), skip, f}));
+            check("two misses before pon", bot.missed.count() == 2 && bot.missed.test(tileIndex("5s")));
+        } else {
+            bot.process(json::array({event("tsumo", 2, "?"), dahai(2, "F")}));
+        }
+        auto out = dahai(0, discard);
+        out["tsumogiri"] = false;
+        const json pon = {{"type","pon"},{"actor",0},{"target",both ? 1 : 2},{"pai","F"},{"consumed",{"F","F"}}};
+        bot.process(json::array({pon, out}));
+        check("own pon and discard committed", bot.hand.size() == 10 && bot.ownDiscards[tileIndex(discard)]);
+        return bot;
+    };
+    auto ron = [](const Bot& bot, const char* tile) {
+        return isLegal(bot.legalState(false), {DecisionWindow::DiscardResponse, tileIndex(tile)},
+                       {LegalActionKind::Ron});
+    };
+    auto changed = scenario("3s", false);
+    check("pon changes to 4s tanki and restores ron", changed.missed.none() && ron(changed, "4s"));
+    auto same = scenario("1s", false);
+    check("pon keeps 2s and blocks 5s ron", same.missed.test(tileIndex("2s")) && !ron(same, "5s"));
+    auto partial = scenario("4s", true);
+    check("only 2s remains and blocks 3s ron", partial.missed.count() == 1 &&
+          partial.missed.test(tileIndex("2s")) && !ron(partial, "3s"));
+    partial.missed.reset();
+    check("3s ron otherwise legal", ron(partial, "3s"));
+
+    Bot kan;
+    auto stream = makeStream();
+    stream[1]["tehai"][0] = {"1s","1s","1s","3s","4s","4p","5p","6p","7p","8p","9p","F","F"};
+    kan.process(makeBatch(stream, 0, 3));
+    const json call = {{"type","daiminkan"},{"actor",0},{"target",2},{"pai","1s"},
+                       {"consumed",{"1s","1s","1s"}}};
+    kan.process(json::array({dahai(1, "2s"), event("tsumo", 2, "?"), dahai(2, "1s"),
+                             call, event("tsumo", 0, "W")}));
+    check("daiminkan rinshan retains miss", kan.lastDrawRinshan && kan.missed.test(tileIndex("2s")));
+}
+
 int main() {
+    testMissedTiles();
     testPhase5();
     inputRegressions();
     wallConventionRegressions();

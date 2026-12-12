@@ -641,7 +641,9 @@ struct ReplayState {
         int nuki = 0;
         bool riichi = false;
         bool dblRiichi = false;
-        bool tempFuriten = false;
+        sanma::MissedTiles missed;
+        bool replacement = false;
+        bool postPon = false;
         bool riichiFuriten = false;
         int dahaiCount = 0;
     };
@@ -661,7 +663,7 @@ struct ReplayState {
     }
 };
 
-// Pass-furiten tracking in applyEvent costs an oracleEval per
+// Pass-furiten tracking in applyEvent costs shape checks per
 // dahai; only the ankan test (F) and the pass-furiten tests (Q)
 // need it.
 static bool g_replayTrackFuriten = false;
@@ -711,32 +713,38 @@ static void applyEvent(ReplayState& rp, const json& e) {
         (t == "hora" || t == "hora_scores" || t == "ryukyoku"))
         for (int q = 0; q < 3; ++q) rp.scores[q] = e["scores"][q].get<int>();
     const int actor = e.value("actor", -1);
+    if (t == "pon") rp.p[actor].postPon = true;
+    if (t == "daiminkan" || t == "kakan" || t == "ankan" || t == "nukidora")
+        rp.p[actor].replacement = true;
     if (t == "tsumo") {
         rp.p[actor].hand.push_back(tileOf(e["pai"]));
-        rp.p[actor].tempFuriten = false; // own draw clears it
+        if (!rp.p[actor].replacement) rp.p[actor].missed.reset();
+        rp.p[actor].replacement = false;
     } else if (t == "dahai") {
         const PhysTile pt = tileOf(e["pai"]);
         removeFromHand(rp.p[actor].hand, pt.type, pt.red);
         rp.p[actor].discardCounts[pt.type]++;
         rp.p[actor].dahaiCount++;
-        // Pass furiten (mirrors the engine's notePassFuriten):
-        // only a genuinely ronnable tile sets it -- oracleEval
-        // complete (a win with a yaku), gated on not already
-        // being furiten, exactly like legalRon (bug 4 / GPT
-        // P1-6). A yaku-less shape completion sets nothing. The
-        // mirror cannot see the remaining wall, so a houtei-only
-        // win (situational) is not mirrored; that pass can only
-        // happen on the kyoku's last discard, after which no
-        // ankan window -- the only consumer of replay furiten --
-        // can follow in the same kyoku.
+        auto& self = rp.p[actor];
+        if (self.postPon && self.missed.any()) {
+            auto used = fullCounts(self.hand, self.melds);
+            used[sanma::kNorth] += self.nuki;
+            const auto waits = shapeWaits(countsOf(self.hand), self.melds.size());
+            for (int tile = 0; tile < sanma::kTileTypes; ++tile)
+                if (used[tile] >= 4 || std::find(waits.begin(), waits.end(), tile) == waits.end())
+                    self.missed.reset(tile);
+        }
+        self.postPon = false;
+        // v3 §4: a discard need only complete the shape, even without yaku.
         if (g_replayTrackFuriten)
             for (int k = 1; k <= 2; ++k) {
                 const int q = (actor + k) % 3;
-                if (!replayFuriten(rp, q) &&
-                    oracleEval(rp, q, pt.type, pt.red, false, false)
-                        .complete) {
+                auto c = countsOf(rp.p[q].hand);
+                ++c[pt.type];
+                const int sets = rp.p[q].melds.size();
+                if ((sets ? sanma::shantenStandardFor(c, 4 - sets) : sanma::shantenFast(c)) == -1) {
                     if (rp.p[q].riichi) rp.p[q].riichiFuriten = true;
-                    else rp.p[q].tempFuriten = true;
+                    else rp.p[q].missed.set(pt.type);
                 }
             }
     } else if (t == "pon" || t == "daiminkan") {
@@ -793,7 +801,7 @@ static void applyEvent(ReplayState& rp, const json& e) {
 
 static bool replayFuriten(const ReplayState& rp, int q) {
     const auto& pl = rp.p[q];
-    if (pl.tempFuriten || pl.riichiFuriten) return true;
+    if (pl.missed.any() || pl.riichiFuriten) return true;
     const Counts closed = countsOf(pl.hand);
     for (int t : shapeWaits(closed, (int)pl.melds.size()))
         if (pl.discardCounts[t] > 0) return true;
@@ -3881,12 +3889,8 @@ static void testNukiPolicyGuard() {
 }
 
 // ------------------------------------------------------------------
-// Q. Pass furiten (bug 4 / GPT P1-6): furiten arises only from
-// passing a tile that was actually ronnable -- a complete hand
-// WITH a yaku under the situational rules. A shape-only pass
-// (yaku-less tenpai) must not set it.
-//   (a) yaku-less shanpon pass (9m) -> no furiten: the F discard
-//       later in the same draw cycle is ronned (yakuhai);
+// Q. v3 §4 supersedes bug 4: all completing discards count.
+//   (a) yaku-less shanpon pass (9m) blocks the later yakuhai F ron.
 //   (b) passing a genuine win (F) -> temporary furiten: a second
 //       F in the same cycle is refused;
 //   (c) riichi pass of a genuine win -> riichi furiten: a win
@@ -4858,7 +4862,7 @@ static void testPassFuritenYakuless() {
     feedA.target = 8;  // sheds 9m
     feedB.target = 32; // sheds F
     bool found = false;
-    long violationsAtFound = -1;
+    bool refused = false;
     for (uint64_t seed = 1; seed <= 6000 && !found; ++seed) {
         const int qSeat = static_cast<int>(seed % 3);
         std::array<Player*, 3> lu{};
@@ -4876,9 +4880,11 @@ static void testPassFuritenYakuless() {
         EngineOptions opt;
         opt.log = &log;
         opt.validate = true;
-        const HanchanResult res =
-            playHanchan(lu, seed * 15485863 + 5, opt);
-        violationsAtFound = res.violations;
+        refused = false;
+        opt.onViolation = [&](const std::string& msg) {
+            if (msg == "illegal ron declared by seat " + std::to_string(qSeat)) refused = true;
+        };
+        playHanchan(lu, seed * 15485863 + 5, opt);
         ReplayState rp;
         const auto events = parseLog(log.str());
         for (size_t i = 0; i < events.size() && !found; ++i) {
@@ -4896,7 +4902,7 @@ static void testPassFuritenYakuless() {
                 !oracleEval(rp, qSeat, 8, false, false, false).complete) {
                 // The yaku-less pass. The next dahai must be F,
                 // with no probe draw in between, and the probe's
-                // ron on it must stand.
+                // deliberately illegal ron must be rejected.
                 for (size_t j = i + 1; j < events.size(); ++j) {
                     const auto& e2 = events[j];
                     const std::string t2 = e2.value("type", "");
@@ -4905,7 +4911,8 @@ static void testPassFuritenYakuless() {
                     if (t2 != "dahai") continue;
                     bool red2 = false;
                     if (typeFromName(e2.value("pai", ""), red2) == 32 &&
-                        horaFollows(events, j, qSeat,
+                        oracleEval(rp, qSeat, 32, false, false, false).complete &&
+                        !horaFollows(events, j, qSeat,
                                     e2.value("actor", -2), 32))
                         found = true;
                     break;
@@ -4914,11 +4921,9 @@ static void testPassFuritenYakuless() {
             applyEvent(rp, e);
         }
     }
-    check("Q(a) yakuless pass sets no furiten: later F ron stands",
+    check("Q(a) yakuless pass sets furiten: later F ron refused",
           found);
-    check("Q(a) scenario hanchan has no engine violations",
-          found && violationsAtFound == 0,
-          "violations=" + std::to_string(violationsAtFound));
+    check("Q(a) engine reports the illegal probe ron", found && refused);
 }
 
 static void testPassFuritenGenuineTemp() {
@@ -4989,7 +4994,7 @@ static void testPassFuritenGenuineTemp() {
                         ReplayState rpB;
                         for (size_t k = 0; k < j; ++k)
                             applyEvent(rpB, events[k]);
-                        if (rpB.p[qSeat].tempFuriten &&
+                        if (rpB.p[qSeat].missed.any() &&
                             !horaFollows(events, j, qSeat,
                                          e2.value("actor", -2), 32))
                             found = true;
@@ -5074,7 +5079,7 @@ static void testPassFuritenRiichiPermanent() {
                                  c, (int)rp.p[qSeat].melds.size()))
                             if (rp.p[qSeat].discardCounts[t] > 0)
                                 riverClean = false;
-                        if (riverClean && !rp.p[qSeat].tempFuriten &&
+                        if (riverClean && !rp.p[qSeat].missed.any() &&
                             rp.p[qSeat].riichiFuriten)
                             found = true;
                     }
@@ -5098,8 +5103,8 @@ static void testPassFuritenRiichiPermanent() {
 // (okurikikan is prohibited -- rules-notes, user-confirmed
 // 2026-12-07). The prober riichis greedily and, under riichi,
 // attempts an ankan whenever it holds four of a kind, classifying
-// each attempt exactly as the engine does (same shapeWaits
-// comparison), so the mjai log can be checked class by class: a
+// each attempt by physical waits (§4), so the mjai log can be
+// checked class by class: a
 // wait-preserving drawn kan must appear as an ankan event followed
 // by the rinshan draw, with the kan dora flip still deferred to
 // the player's next discard; wait-changing drawn kans and
@@ -5122,11 +5127,10 @@ public:
                     before[v.drawn.type]--;
                     Counts after = c;
                     after[t] -= 4;
-                    const int meldSets =
-                        static_cast<int>(v.melds[v.self].size());
-                    const bool preserved =
-                        shapeWaits(before, meldSets) ==
-                        shapeWaits(after, meldSets + 1);
+                    auto fixed = toScoreMelds(v.melds[v.self]);
+                    const auto old = sanma::waitCopies(before, fixed, v.nuki[v.self]);
+                    fixed.push_back({MeldKind::Ankan, {t,t,t,t}});
+                    const bool preserved = old == sanma::waitCopies(after, fixed, v.nuki[v.self]);
                     if (v.drawn.type == t) {
                         if (preserved)
                             ++attemptsPreservingDrawn;
@@ -5475,15 +5479,8 @@ static void testPonWindowKanNukiRejected() {
 }
 
 // ------------------------------------------------------------------
-// U. Pass furiten in the kan / nukidora windows (bug 10 / Codex
-// trial finding 2): declining a legal ron on a nukied North or on
-// a kan tile must set furiten exactly as declining one on a
-// discard does (group Q covers the dahai window; the collectors
-// for the other two windows used to skip the marking entirely).
-//   (a) nuki window: a riichi probe whose tenpai waits include
-//       North declines the ron on a nukied North; its ron attempt
-//       on a later wait discard in the same kyoku must be refused
-//       (riichi furiten), where the pre-fix engine let it stand.
+// U. v3 §3 exempts nuki passes from furiten, unlike kan passes.
+//   (a) declining a nuki ron after riichi leaves later discard ron legal.
 //   (b) kan window: a riichi probe waiting {T, X} (T via a
 //       kanchan window on the kan actor's ponned tile, X via a
 //       pair) declines the chankan ron when the actor kakans T;
@@ -5616,7 +5613,7 @@ static void testNukiWindowPassFuriten() {
         bool violSeen = false;
         for (const auto& m : viols)
             if (m == wantViol) violSeen = true;
-        if (!violSeen) continue;
+        if (violSeen) continue;
         ReplayState rp;
         const auto events = parseLog(log.str());
         bool nukiSeen = false;
@@ -5642,21 +5639,21 @@ static void testNukiWindowPassFuriten() {
                 // furiten explains the refusal), the replay oracle
                 // -- which does not model window passes -- shows
                 // no other furiten source, and the probe's ron
-                // must NOT stand.
+                // must stand.
                 const auto w = shapeWaits(countsOf(rp.p[qSeat].hand),
                                           (int)rp.p[qSeat].melds.size());
                 if (T >= 0 &&
                     std::find(w.begin(), w.end(), T) != w.end() &&
                     rp.p[qSeat].discardCounts[T] == 0 &&
                     !replayFuriten(rp, qSeat) &&
-                    !horaFollows(events, i, qSeat,
+                    horaFollows(events, i, qSeat,
                                  e.value("actor", -2), T))
                     found = true;
             }
             applyEvent(rp, e);
         }
     }
-    check("U(a) declined nuki ron sets furiten: later wait ron refused",
+    check("U(a) declined nuki ron leaves later discard ron legal",
           found);
 }
 
@@ -6475,6 +6472,57 @@ static void testPao() {
     expect("B2 second ron no honba", 0, 2, 1, dragon, 0, 0, {-16000,32000,-16000});
 }
 
+// §4: extracting the last North after riichi exhausts the tanki wait.
+// Seed 3831, East 1: keep 111234678s EEE N and tsumogiri after tenpai.
+static void testExhaustiveNorthTanki() {
+    struct Dealer : TsumogiriPlayer {
+        bool declare = false;
+        bool sawLastNorth = false;
+        bool checkedShape = false;
+
+        Action onDraw(const View& v) override {
+            if (v.roundWind != 27 || v.dealer != 0 || v.honba != 0)
+                return TsumogiriPlayer::onDraw(v);
+            switch (v.ownDraws) {
+                case 1: case 2: return {ActType::Nuki};
+                case 3: return {ActType::Discard, 31}; // white
+                case 4: return {ActType::Discard, 10}; // 2p
+                case 8: return {ActType::Discard, 15}; // 7p
+                case 9: return {ActType::Discard, 0};  // 1m
+                case 10: return {declare ? ActType::Riichi : ActType::Discard, 25};
+                case 12:
+                    sawLastNorth = v.drawn.type == sanma::kNorth &&
+                                   v.nuki[0] == 2 && v.riichi[0] == declare;
+                    return {ActType::Nuki};
+                case 13: {
+                    auto closed = countsOf(v.hand);
+                    --closed[v.drawn.type];
+                    checkedShape = v.nuki[0] == 3 && closed[sanma::kNorth] == 1 &&
+                                   isTenpaiShape(closed, {}, 2) &&
+                                   !isTenpaiShape(closed, {}, 3);
+                    break;
+                }
+            }
+            return TsumogiriPlayer::onDraw(v);
+        }
+    };
+    for (bool declare : {false, true}) {
+        Dealer dealer;
+        dealer.declare = declare;
+        TsumogiriPlayer p1, p2;
+        EngineOptions opt;
+        opt.validate = true;
+        const auto result = playHanchan({&dealer, &p1, &p2}, 3831, opt);
+        const auto& first = result.kyoku.front();
+        check("Q North tanki: last North extracted, exhaustive draw",
+              !result.violations && !result.fallbacks && dealer.sawLastNorth &&
+              dealer.checkedShape && first.ryukyoku);
+        check(declare ? "Q exhausted North: riichi tenpai"
+                      : "Q exhausted North: non-riichi noten",
+              first.tenpai[0] == declare && first.dealerRepeat == declare);
+    }
+}
+
 int main() {
     // SIM_TEST_ONLY=D (etc.) runs a single scenario group; a
     // diagnostic aid, unset in normal `make test` runs.
@@ -6535,6 +6583,16 @@ int main() {
     }
     if (want("P")) testNukiPolicyGuard();
     if (want("Q")) {
+        testExhaustiveNorthTanki();
+        {
+            MeldState pon;
+            pon.kind = MeldKind::Pon;
+            pon.tiles.assign(3, {9, false});
+            const auto dead = sanma::countsFromTiles({"1p","4p","5p","6p","7p","8p","9p","1s","2s","3s"});
+            const auto live = sanma::countsFromTiles({"1p","2p","3p","4p","7p","8p","9p","1s","2s","3s"});
+            check("exhaustive: no fifth 1p after pon", !isTenpaiShape(dead, {pon}, 0));
+            check("exhaustive: 4p remains after pon", isTenpaiShape(live, {pon}, 0));
+        }
         testPassFuritenYakuless();
         testPassFuritenGenuineTemp();
         testPassFuritenRiichiPermanent();

@@ -102,7 +102,7 @@ struct InputMachine {
     int wallLeft = 55;                 // estimated drawable tiles left
     bool pendingRinshan = false;       // next tsumo is a dead-wall draw
     bool lastDrawRinshan = false;      // our latest draw was a rinshan draw
-    bool tempFuriten = false;          // passed a winning tile, until next draw
+    MissedTiles missed;
     bool riichiFuriten = false;        // passed a winning tile while riichi
     bool oppRiichi[3] = {};            // opponents' riichi (pressure)
     int kansBy[3] = {};
@@ -445,11 +445,31 @@ struct InputMachine {
             drawn = name;
             ++ownDrawCount;
             lastDrawRinshan = pendingRinshan;
-            tempFuriten = false;
+            if (!pendingRinshan) missed.reset();
         }
         pendingRinshan = false;
         phase = Phase::AwaitDiscard;
         return true;
+    }
+
+    std::vector<sanma::Meld> ownMelds() const {
+        std::vector<sanma::Meld> result;
+        for (const auto& m : seats[id].melds) {
+            const auto kind = m.kind == "pon" ? MeldKind::Pon :
+                              m.kind == "ankan" ? MeldKind::Ankan :
+                              m.kind == "kakan" ? MeldKind::Kakan : MeldKind::Daiminkan;
+            sanma::Meld meld{kind, {}};
+            for (const auto& name : m.tiles) meld.tiles.push_back(tileIndex(name));
+            result.push_back(std::move(meld));
+        }
+        return result;
+    }
+
+    // v3 §4 supersedes bug 4: even a yaku-less completion counts.
+    void noteMiss(int idx) {
+        if (!completesShape(countsFromTiles(hand), seats[id].melds.size(), idx)) return;
+        if (riichi || riichiDeclared) riichiFuriten = true;
+        else missed.set(idx);
     }
 
     bool discard(const json& ev, int actor, const std::string& name) {
@@ -464,6 +484,9 @@ struct InputMachine {
         seats[actor].river.push_back({name});
         seats[actor].ippatsu = false;
         if (actor == id) {
+            // A pon clears latestDraw. Its compulsory discard fixes the waits.
+            if (latestDraw.empty() && missed.any())
+                retainPonWaits(missed, waitCopies(countsFromTiles(hand), ownMelds(), kita));
             ++ownDiscards[tileIndex(name)];
             ++ownDahaiCount;
             pendingReach = false;
@@ -736,7 +759,7 @@ struct Bot : InputMachine {
         // Global part of furiten (temporary / riichi); the
         // river part is carried separately in ownDiscards below
         // and refined per candidate hand in the riichi comparison.
-        c.furiten = tempFuriten || riichiFuriten;
+        c.furiten = missed.any() || riichiFuriten;
         // River furiten for the EV ron part is whole-hand since
         // bug 1: if ANY wait is among our own discards, ron is
         // blocked on every wait, so the evaluator suppresses the
@@ -757,7 +780,7 @@ struct Bot : InputMachine {
     LegalState legalState(bool hasDrawn) const {
         LegalState state;
         state.hand = counts();
-        // Self open melds are rejected by process(). Ankan stays menzen.
+        if (phase5) state.melds = ownMelds();
         state.kansBy = {kansBy[0], kansBy[1], kansBy[2]};
         state.seatWind = jikaze;
         state.roundWind = bakaze;
@@ -766,20 +789,13 @@ struct Bot : InputMachine {
         state.score = myScore();
         state.drawable = wallLeft;
         state.ownDiscardCounts = ownDiscards;
-        state.tempFuriten = tempFuriten;
+        state.tempFuriten = missed.any();
         state.riichiFuriten = riichiFuriten;
         state.doraIndicators = doraIndicators;
         state.nukidora = kita;
         state.redFives = redFivesInHand();
-        if (phase5) for (const auto& m : seats[id].melds) {
-            if (m.kind != "ankan") continue;
-            sanma::Meld kan{MeldKind::Ankan, {}};
-            for (const auto& name : m.tiles) {
-                kan.tiles.push_back(tileIndex(name));
-                state.redFives += isRedFive(name);
-            }
-            state.melds.push_back(std::move(kan));
-        }
+        if (phase5) for (const auto& m : seats[id].melds)
+            for (const auto& name : m.tiles) state.redFives += isRedFive(name);
         state.hasDrawn = hasDrawn;
         state.drawnType = hasDrawn ? tileIndex(drawn) : -1;
         state.drawnRed = hasDrawn && isRedFive(drawn);
@@ -854,7 +870,7 @@ struct Bot : InputMachine {
     }
 
     bool isFuriten(const std::vector<int>& waits) const {
-        if (tempFuriten || riichiFuriten) return true;
+        if (missed.any() || riichiFuriten) return true;
         for (int t : waits) if (ownDiscards[t] > 0) return true;
         return false;
     }
@@ -1387,17 +1403,7 @@ struct Bot : InputMachine {
                     {"target", ev.value("actor", -1)},
                     {"pai", pai}};
         }
-        // Pass furiten only when the tile was actually ronnable --
-        // a complete hand with a yaku (the houtei-only completion
-        // included, as in the sim's legalRon), declined here only
-        // because furiten already blocked the ron. A yaku-less
-        // completion is not a ron opportunity, so passing it sets
-        // nothing (bug 4 / GPT P1-6; the old code set the flags on
-        // any shape-completing pass).
-        if (wasRonnable) {
-            if (riichi || riichiDeclared) riichiFuriten = true;
-            else tempFuriten = true;
-        }
+        noteMiss(idx);
         return {{"type", "none"}};
     }
 
@@ -1406,7 +1412,7 @@ struct Bot : InputMachine {
     // included via evalRon), an ankan only by kokushi. Passing
     // sets no furiten here: the bot notes pass furiten only on
     // dahai windows, a frozen divergence from the sim (which
-    // also notes it on kan/nuki windows; plan section 4-10).
+    // also notes it on kan windows; plan section 4-10).
     // The v0 heuristic bot never used these windows and stays frozen.
     json actOnKanRon(const json& ev, bool kakan) {
         if (!useEv) return {{"type", "none"}};
@@ -1436,8 +1442,7 @@ struct Bot : InputMachine {
     // player in whose ippatsu turn the North was nukied is part of
     // the referee's scoring (the sim likewise evaluates the window
     // before clearing ippatsu); the win itself already stands on
-    // the hand's own yaku. No pass furiten here either (frozen
-    // divergence from the sim; plan section 4-10).
+    // the hand's own yaku. v3 §3: like the sim, never set pass furiten here.
     json actOnNukiRon(const json& ev) {
         if (!useEv) return {{"type", "none"}};
         bool wasRonnable = false;
@@ -1524,6 +1529,14 @@ struct Bot : InputMachine {
         std::vector<json> committed;
         const json* response = nullptr;
         for (const auto& event : events) {
+            // A batch can advance past a discard without invoking the response
+            // policy. Record that pass before a call changes the closed hand.
+            if (useEv && next.phase == Phase::ResponseWindow &&
+                next.window == Window::Discard && next.turn != next.id) {
+                const auto kind = string(event, "type");
+                if (kind == "tsumo" || kind == "pon" || kind == "daiminkan")
+                    next.noteMiss(tileIndex(next.windowTile));
+            }
             if (!next.apply(event, committed)) return none;
             const auto& type = event["type"];
             if (type != "dora" && type != "reach_accepted" && type != "hora_scores")

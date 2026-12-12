@@ -31,16 +31,31 @@ int closedShanten(const Counts& closed, int meldSets) {
                          : shantenStandardFor(closed, 4 - meldSets);
 }
 
-std::vector<int> shapeWaits(const Counts& closed, int meldSets) {
-    std::vector<int> waits;
-    for (int t = 0; t < kTileTypes; ++t) {
-        if (closed[t] >= 4) continue;
-        Counts withTile = closed;
-        ++withTile[t];
-        if (closedShanten(withTile, meldSets) == -1) waits.push_back(t);
-    }
+} // namespace
+
+bool completesShape(Counts closed, int meldSets, int tile) {
+    if (!validTile(tile) || isSanmaPhantom(tile) || closed[tile] >= 4) return false;
+    ++closed[tile];
+    return closedShanten(closed, meldSets) == -1;
+}
+
+Counts waitCopies(const Counts& closed, const std::vector<Meld>& melds, int nukidora) {
+    Counts used = closed, waits{};
+    used[kNorth] += nukidora;
+    for (const auto& m : melds)
+        for (int t : m.tiles) ++used[t];
+    for (int t = 0; t < kTileTypes; ++t)
+        if (used[t] < 4 && completesShape(closed, melds.size(), t))
+            waits[t] = 4 - used[t];
     return waits;
 }
+
+void retainPonWaits(MissedTiles& missed, const Counts& waits) {
+    for (int t = 0; t < kTileTypes; ++t)
+        if (!waits[t]) missed.reset(t);
+}
+
+namespace {
 
 bool furiten(const LegalState& s) {
     if (s.tempFuriten || s.riichiFuriten) return true;
@@ -101,14 +116,16 @@ bool drawLegal(const LegalState& s, LegalAction a) {
                             s.drawnFromRinshan || s.drawable == 0);
         case LegalActionKind::Discard:
             return s.hand[t] > 0 && (s.hasDrawn || t != s.ponCalledType) &&
-                   (!s.riichi || (s.hasDrawn && t == s.drawnType));
+                   (!s.riichi || (s.hasDrawn && t == s.drawnType &&
+                                  a.discardRed == s.drawnRed));
         case LegalActionKind::Riichi: {
             if (s.riichi || !menzen(s) || s.score < 1000 || s.drawable < 3 ||
                 s.hand[t] <= 0)
                 return false;
             Counts after = s.hand;
             --after[t];
-            return closedShanten(after, static_cast<int>(s.melds.size())) == 0;
+            return closedShanten(after, static_cast<int>(s.melds.size())) == 0 &&
+                   waitCopies(after, s.melds, s.nukidora) != Counts{};
         }
         case LegalActionKind::Ankan: {
             if (!s.hasDrawn || totalKans(s) >= 4 || s.hand[t] != 4 || s.drawable <= 0)
@@ -119,8 +136,10 @@ bool drawLegal(const LegalState& s, LegalAction a) {
             --before[t];
             Counts after = s.hand;
             after[t] -= 4;
-            const int meldSets = static_cast<int>(s.melds.size());
-            return shapeWaits(before, meldSets) == shapeWaits(after, meldSets + 1);
+            auto melds = s.melds;
+            melds.push_back({MeldKind::Ankan, {t, t, t, t}});
+            return waitCopies(before, s.melds, s.nukidora) ==
+                   waitCopies(after, melds, s.nukidora);
         }
         case LegalActionKind::Kakan:
             return s.hasDrawn && totalKans(s) < 4 && s.drawable > 0 && s.hand[t] > 0 &&
@@ -161,10 +180,12 @@ bool ronLegal(const LegalState& s, const WindowContext& w) {
 } // namespace
 
 bool operator==(const LegalAction& a, const LegalAction& b) {
-    return a.kind == b.kind && a.tileType == b.tileType;
+    return a.kind == b.kind && a.tileType == b.tileType && a.discardRed == b.discardRed;
 }
 
 bool isLegal(const LegalState& s, const WindowContext& w, LegalAction a) {
+    if (a.discardRed && ((a.kind != LegalActionKind::Discard && a.kind != LegalActionKind::Riichi) ||
+                         (a.tileType != 13 && a.tileType != 22))) return false;
     if (usesTile(a.kind) ? !validTile(a.tileType) : a.tileType != -1) return false;
     if (w.window == DecisionWindow::Draw) return drawLegal(s, a);
 

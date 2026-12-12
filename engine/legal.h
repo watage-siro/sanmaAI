@@ -1,5 +1,7 @@
 #pragma once
 
+#include <bitset>
+
 #include "score.h"
 #include "shanten.h"
 
@@ -12,6 +14,7 @@ struct LegalAction {
     LegalActionKind kind = LegalActionKind::Pass;
     // Discard, Riichi, Ankan and Kakan use a tile index. All others use -1.
     int tileType = -1;
+    bool discardRed = false; // Discard / Riichi only.
 };
 
 bool operator==(const LegalAction&, const LegalAction&);
@@ -54,19 +57,26 @@ struct WindowContext {
     bool discardFromLiveDraw = true;   // DiscardResponse: eligible for houtei.
 };
 
+// Shape waits keyed by type, valued at 4 minus own use (no river/visibility).
+Counts waitCopies(const Counts& closed, const std::vector<Meld>& melds, int nukidora);
+bool completesShape(Counts closed, int meldSets, int tile);
+using MissedTiles = std::bitset<kTileTypes>;
+void retainPonWaits(MissedTiles& missed, const Counts& waits);
+
 // The caller supplies a consistent snapshot (tile counts for the window,
 // fixed sanma melds, and a drawn tile included in hand when hasDrawn is true).
 // Malformed snapshots are outside the API contract. A noncanonical action
 // or an action unavailable in the window is rejected.
 // Riichi intentionally has no hasDrawn gate: after pon, menzen already fails.
 // Ippatsu only adds to riichi yaku, and ura-dora are dora, not yaku.
-// Discard legality is keyed by tile type, independent of red-copy preference.
+// Locked discards must match drawnRed. Otherwise the caller resolves copies.
 // Ron priority, pending four-kan abort masking, riichi cancellation on ron,
 // and assignment of furiten after passing are the caller's responsibility.
 bool isLegal(const LegalState& s, const WindowContext& w, LegalAction a);
 
 // Ordered by kind, then by ascending tile type. Pass appears in every
-// response window and is absent from the draw window.
+// response window and is absent from the draw window. One entry per type,
+// discardRed=false only. Check a locked red tsumogiri directly with isLegal.
 std::vector<LegalAction> legalActions(const LegalState& s, const WindowContext& w);
 
 } // namespace sanma

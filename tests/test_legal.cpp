@@ -78,6 +78,47 @@ void testRiichiAndDiscard() {
     CHECK("riichi on chiitoi tenpai", isLegal(s, draw, riichi));
 }
 
+void testPhysicalWaitsAndRed() {
+    const int one = tileIndex("1p");
+    auto s = state({"1p","4p","5p","6p","7p","8p","9p","1s","2s","3s","W"}, "W");
+    s.melds = {set(MeldKind::Pon, "1p")};
+    CHECK("pon plus dead tanki cannot riichi", !isLegal(s, draw, {K::Riichi, west}));
+
+    // A closed control isolates exhaustion from the menzen restriction.
+    s = state({"N","1p","2p","3p","4p","5p","6p","1s","2s","3s","7s","8s","9s","W"}, "W");
+    s.nukidora = 3;
+    CHECK("no fifth North riichi", !isLegal(s, draw, {K::Riichi, west}));
+    s.nukidora = 2;
+    s.ownDiscardCounts[kNorth] = 1;
+    CHECK("river exhaustion permits riichi", isLegal(s, draw, {K::Riichi, west}));
+
+    // 11123p has 1p/4p shape waits both before and after fixing 1111p.
+    // The remaining 1p changes from one to zero. No other type changes use.
+    s = state({"1p","1p","1p","2p","3p","4s","5s","6s","7s","8s","9s","E","E","1p"}, "1p");
+    s.riichi = true;
+    Counts before = s.hand;
+    --before[one];
+    Counts after = s.hand;
+    after[one] = 0;
+    const auto pre = waitCopies(before, {}, 0);
+    const auto post = waitCopies(after, {set(MeldKind::Ankan, "1p")}, 0);
+    CHECK("kan exhausts 1p only", pre[one] == 1 && post[one] == 0 &&
+          pre[one+3] == 4 && post[one+3] == 4);
+    CHECK("riichi kan changes physical waits", !isLegal(s, draw, {K::Ankan, one}));
+
+    s = state({"5p","5pr","1p","2p","3p","1s","2s","3s","4s","5s","6s","E","E","E"}, "5p");
+    const LegalAction normal{K::Discard, fivePin}, red{K::Discard, fivePin, true};
+    CHECK("red distinguishes actions", !(normal == red));
+    CHECK("unlocked discard copies", isLegal(s, draw, red) && isLegal(s, draw, normal));
+    CHECK("unlocked red riichi", isLegal(s, draw, {K::Riichi, fivePin, true}));
+    CHECK("red honor rejected", !isLegal(s, draw, {K::Discard, 27, true}) &&
+          !isLegal(s, draw, {K::Riichi, 27, true}));
+    s.riichi = true;
+    CHECK("ordinary draw locks ordinary five", isLegal(s, draw, normal) && !isLegal(s, draw, red));
+    s.drawnRed = true;
+    CHECK("red draw locks red five", isLegal(s, draw, red) && !isLegal(s, draw, normal));
+}
+
 void testKansAndNuki() {
     auto s = state({"W","W","W","1p","2p","3p","4p","5p","6p","7s","8s","N","N","W"}, "W");
     const LegalAction ankan{K::Ankan, west};
@@ -379,6 +420,7 @@ void testEnumeration() {
 
 int main() {
     testRiichiAndDiscard();
+    testPhysicalWaitsAndRed();
     testKansAndNuki();
     testKyushuAndTsumo();
     testRon();

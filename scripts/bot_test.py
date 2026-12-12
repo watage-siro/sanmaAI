@@ -18,9 +18,7 @@ Scenarios:
   9. nuki guard: a kokushi tenpai holding its only North does not
      nukidora (both bot modes); a floating North on a standard
      hand still does
- 10. pass furiten: a yakuless tenpai pass (a wait tile the bot
-     cannot legally ron) must NOT set furiten -- a later discard
-     of the yaku-giving wait is ronned
+ 10. A yakuless completing discard blocks a later yakuhai ron until a live draw.
  11. chankan: a kakan of a wait tile is ronned by a yakuhai hand
  12. chankan as the sole yaku: a yakuless shape completing on a
      kakan tile is ronned (situational-only win)
@@ -466,13 +464,8 @@ def scenario_kyushu_kyuhai():
 
 
 def scenario_pass_furiten_yakuless():
-    # Bug 4 (GPT P1-6): pass furiten must arise only from passing a
-    # tile the bot could actually have ronned. Shanpon tenpai:
-    # 345p 678p 234s + FF pair + 99m pair. Ron on F is yakuhai
-    # (genuine win); ron on 9m completes the shape but has NO yaku
-    # (F is only the pair), so passing 9m is not a ron pass and
-    # must not set temporary furiten. The old code set furiten on
-    # any shape-completing pass, so the F ron after it was refused.
+    # v3 §4 supersedes bug 4. Shanpon: 9m completes without yaku,
+    # F completes with yakuhai. Both count for temporary furiten.
     tehai = ["3p", "4p", "5p", "6p", "7p", "8p", "2s",
              "3s", "4s", "F", "F", "9m", "9m"]
     lines = [
@@ -488,9 +481,14 @@ def scenario_pass_furiten_yakuless():
     replies = run_bot(lines)
     check("10 yakuless 9m pass is a plain none",
           replies[3].get("type") == "none", str(replies[3]))
-    check("10 no furiten from yakuless pass: F ron fires",
-          replies[-1].get("type") == "hora" and replies[-1].get("target") == 2
-          and replies[-1].get("pai") == "F", str(replies[-1]))
+    check("10 yakuless pass blocks same-cycle F ron",
+          replies[-1].get("type") == "none", str(replies[-1]))
+    lines.extend([ev({"type": "tsumo", "actor": 0, "pai": "W"}),
+                  ev({"type": "dahai", "actor": 0, "pai": "W", "tsumogiri": True}),
+                  draw(1), ev({"type": "dahai", "actor": 1, "pai": "F", "tsumogiri": False})])
+    reply = run_bot(lines)[-1]
+    check("10 live draw restores F ron", reply.get("type") == "hora" and
+          reply.get("target") == 1 and reply.get("pai") == "F", str(reply))
 
 
 def scenario_chankan_ron():
