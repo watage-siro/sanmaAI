@@ -457,6 +457,13 @@ int main() {
         for (size_t i = 0; i < n; ++i) {
             bot.process(makeBatch(events, i, i + 1));
             ref[i + 1] = bot.pub.info();
+            if (i == 17)
+                check("bot-batch: first ron retains the source and tile for a second winner",
+                      bot.ronResult && bot.winners[1] && !bot.winners[0] &&
+                      bot.turn == 2 && bot.windowTile == "8s");
+            if (i == 18)
+                check("bot-batch: second ron is committed in a separate batch",
+                      bot.winners[1] && bot.winners[0]);
         }
     }
 

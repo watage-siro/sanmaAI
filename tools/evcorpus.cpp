@@ -40,9 +40,11 @@
 // Usage:
 //   evcorpus capture <out.corpus> [--sim-max N] [--live-max N]
 //                    <log.jsonl> [more logs...]
+//       Capture requires start_game.ev_seat (0–2) in each hanchan.
 //   evcorpus check <in.corpus> [--pow2 N] [--repeat K] [--shard I/N]
 //   evcorpus dump <in.corpus> [--pow2 N] [--shard I/N]
 
+#include "sim_log_ev_seat.h"
 #include <algorithm>
 #include <charconv>
 #include <chrono>
@@ -292,7 +294,6 @@ struct MeldRec {
 };
 
 struct Replay {
-    long gamesInFile = 0;
     int evSeat = -1;
     Counts hand[3]{};
     int reds[3]{};
@@ -394,10 +395,7 @@ struct Replay {
     void onEvent(const json& ev) {
         const std::string type = ev.value("type", "");
         const int actor = ev.value("actor", -1);
-        if (type == "start_game") {
-            evSeat = (int)(gamesInFile % 3);
-            gamesInFile++;
-        } else if (type == "start_kyoku") {
+        if (type == "start_kyoku") {
             onStartKyoku(ev);
         } else if (type == "tsumo") {
             if (actor < 0 || actor >= 3) return;
@@ -712,12 +710,7 @@ int main(int argc, char** argv) {
                 std::cerr << "cannot open " << path << "\n";
                 return 1;
             }
-            rep.gamesInFile = 0;
-            std::string line;
-            while (std::getline(in, line)) {
-                if (line.empty()) continue;
-                rep.onEvent(json::parse(line));
-            }
+            if (!replayEvLog(in, path, rep)) return 1;
         }
         if (rep.candidates.empty()) {
             std::cerr << "capture: no positions captured from logs\n";

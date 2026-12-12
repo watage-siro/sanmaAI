@@ -4,11 +4,7 @@
 // consult (docs/consult-codex-handbuilding-2026-12-08.md). No
 // gameplay code is touched; this is measurement tooling.
 //
-// EV seat identification: the measurement runs use sim/run_main
-// with CRN, which plays each set as 3 hanchan with the EV seat
-// rotating 0,1,2 in log order, and each chunk file is a separate
-// process starting at rotation 0 -- so the EV seat of a hanchan is
-// (hanchan index within its file) % 3.
+// Each start_game record must identify the EV player with ev_seat (0–2).
 //
 // B1 kokushi: an "observable commitment" (Codex's definition) is
 // the first discard of a kyoku where the chosen discard leaves a
@@ -89,6 +85,7 @@
 // Usage: handbuild [--shadow] <log.jsonl> [more logs...]
 // (report on stdout)
 
+#include "sim_log_ev_seat.h"
 #include <algorithm>
 #include <chrono>
 #include <array>
@@ -185,7 +182,6 @@ struct Replay {
                           // full-horizon implied-wp comparison
 
     // per-file / per-hanchan
-    long gamesInFile = 0;
     int evSeat = -1;
 
     // per-kyoku state
@@ -786,8 +782,6 @@ struct Replay {
             nukiExpect = -1;
         }
         if (type == "start_game") {
-            evSeat = (int)(gamesInFile % 3);
-            gamesInFile++;
             hanchan++;
         } else if (type == "start_kyoku") {
             onStartKyoku(ev);
@@ -920,13 +914,7 @@ int main(int argc, char** argv) {
             std::cerr << "cannot open " << argv[fi] << "\n";
             return 1;
         }
-        rep.gamesInFile = 0;
-        std::string line;
-        while (std::getline(in, line)) {
-            if (line.empty()) continue;
-            json ev = json::parse(line);
-            rep.onEvent(ev);
-        }
+        if (!replayEvLog(in, argv[fi], rep)) return 1;
         rep.flushKyoku();
         rep.kyokuIdx = -1;
     }

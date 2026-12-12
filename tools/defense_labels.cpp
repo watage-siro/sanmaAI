@@ -1479,7 +1479,9 @@ FileOutcome runFile(const std::string& path,
                      std::to_string(e.value("nplayer", 0))});
             continue;
         }
-        hashInput += line;
+        json normalized = e;
+        normalized.erase("review_id");
+        hashInput += normalized.dump();
         hashInput += '\n';
         events.push_back(e);
     }

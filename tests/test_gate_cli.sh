@@ -4,7 +4,7 @@ set -eu
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 : > "$tmp/empty"
-printf '{"type":"start_game"}\n{"type":"end_game"}\n' > "$tmp/no-decisions"
+printf '{"type":"start_game","ev_seat":2}\n{"type":"end_game"}\n' > "$tmp/no-decisions"
 
 expect_error() {
     expected=$1
@@ -57,6 +57,10 @@ expect_error 'no discards compared' ./build/equiv check "$tmp/no-discards"
     printf ' turns=0\nSIM 0:0:0:0:0\nLIVE 0:0:0:0:0\n'
 } > "$tmp/equiv-one"
 ./build/equiv check --cachepow2 4 "$tmp/equiv-one" > "$tmp/output"
+# Check a stored SIM/LIVE reference with the historical explicit OFF settings.
+awk '/^POS .* turns=[12]$/{take=1} take{print} take && /^LIVE /{exit}' tools/equiv-corpus.txt > "$tmp/equiv-saved"
+./build/equiv check "$tmp/equiv-saved" > "$tmp/output"
+grep -Fq '0 mismatches' "$tmp/output"
 expect_error 'no positions captured' ./build/equiv build "$tmp/out" "$tmp/empty"
 expect_error 'no positions captured' ./build/equiv build "$tmp/out" "$tmp/no-decisions"
 test ! -e "$tmp/out"

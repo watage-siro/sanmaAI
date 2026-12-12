@@ -31,7 +31,8 @@
 //     furiten clears at the player's next draw); ctx.ownDiscards
 //     carries the player's river for the per-tile discard furiten.
 //   - realized points = hora delta of the player minus honba gain
-//     (ron 200/honba, tsumo 100/honba/payer) minus the kyotaku pool
+//     (ranked/Gold 200/honba, tournament 1000/honba in sanma)
+//     minus the kyotaku pool
 //     actually taken (pool = kyoku-start kyotaku + sticks added this
 //     kyoku; on a double ron the winner nearest the discarder in
 //     turn order takes it, per Majsoul sanma).
@@ -139,6 +140,54 @@ std::vector<int> waitTiles(const Counts& hand) {
     return out;
 }
 
+// Parse the one-line records of corpus-index.csv, including quoted commas
+// and escaped quotes in descriptive fields.
+std::vector<std::string> csvFields(const std::string& line) {
+    std::vector<std::string> fields(1);
+    bool quoted = false;
+    for (size_t i = 0; i < line.size(); ++i) {
+        const char ch = line[i];
+        if (ch == '"') {
+            if (quoted && i + 1 < line.size() && line[i + 1] == '"') {
+                fields.back() += '"';
+                ++i;
+            } else {
+                quoted = !quoted;
+            }
+        } else if (ch == ',' && !quoted) {
+            fields.emplace_back();
+        } else if (ch != '\r') {
+            fields.back() += ch;
+        }
+    }
+    return fields;
+}
+
+std::map<std::string, int> loadHonbaRates(const std::filesystem::path& indexPath) {
+    std::ifstream in(indexPath);
+    std::string line;
+    std::getline(in, line);
+    const auto header = csvFields(line);
+    const size_t idCol = std::find(header.begin(), header.end(), "id") - header.begin();
+    const size_t rulesCol = std::find(header.begin(), header.end(), "rules_tag") - header.begin();
+    std::map<std::string, int> rates;
+    if (idCol == header.size() || rulesCol == header.size()) {
+        std::cerr << "missing id/rules_tag in " << indexPath << "\n";
+        return rates;
+    }
+    while (std::getline(in, line)) {
+        const auto row = csvFields(line);
+        if (row.size() != header.size()) continue;
+        const auto& rules = row[rulesCol];
+        int rate = 0;
+        if (rules == "ranked" || rules == "ranked-gold") rate = 200;
+        if (rules == "tournament") rate = 1000;
+        auto [it, inserted] = rates.emplace(row[idCol], rate);
+        if (!inserted && it->second != rate) it->second = 0;
+    }
+    return rates;
+}
+
 struct KyokuReplay {
     int n = 3;
     int player = -1;
@@ -156,6 +205,7 @@ struct KyokuReplay {
     std::vector<int> pAnkanTiles; // player's ankan tile types
     std::vector<int> doraInd;
     int honba = 0;
+    int honbaRate = 0; // total winner surcharge per honba in sanma
     int kyokuNo = -1;
     int kyotakuStart = 0;
     int oya = 0;
@@ -503,8 +553,7 @@ struct KyokuReplay {
                             }
                         }
                         int kyotakuTaken = taker == player ? pool : 0;
-                        int honbaGain =
-                            tsumo ? 100 * honba * (n - 1) : 200 * honba;
+                        int honbaGain = honbaRate * honba;
                         int delta = (player < (int)mine->deltas.size())
                                         ? mine->deltas[player]
                                         : 0;
@@ -598,9 +647,7 @@ struct KyokuReplay {
                                 }
                                 int kyotakuTaken =
                                     taker == player ? pool : 0;
-                                int honbaGain = tsumo
-                                                    ? 100 * honba * (n - 1)
-                                                    : 200 * honba;
+                                int honbaGain = honbaRate * honba;
                                 int delta =
                                     (player < (int)mine->deltas.size())
                                         ? mine->deltas[player]
@@ -623,7 +670,7 @@ struct KyokuReplay {
                                     : 0;
                             // Nagashi pays like a tsumo mangan and
                             // does not take the kyotaku pool.
-                            s.pointsPro = delta - 100 * honba * (n - 1);
+                            s.pointsPro = delta - honbaRate * honba;
                         } else if (ryu->nagashi >= 0) {
                             s.outcome = 3; // opponent's nagashi
                         } else {
@@ -767,13 +814,21 @@ int main(int argc, char** argv) {
     // v4 is the default methodology; --legacy reproduces the v2
     // report (retrospective horizon, old visibility) on the current
     // engine. Positional args: [logsDir] [outPath] [dump].
+    // --index overrides the corpus-index.csv next to the logs directory.
     bool legacy = false;
+    std::filesystem::path indexPath;
     std::vector<std::string> pos;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         if (a == "--legacy")
             legacy = true;
-        else
+        else if (a == "--index") {
+            if (++i == argc) {
+                std::cerr << "--index requires a corpus-index.csv path\n";
+                return 1;
+            }
+            indexPath = argv[i];
+        } else
             pos.push_back(a);
     }
     std::string logsDir = pos.size() > 0 ? pos[0] : "../gokujan/logs";
@@ -781,6 +836,9 @@ int main(int argc, char** argv) {
         pos.size() > 1 ? pos[1] : "tools/calibration-results.md";
     bool dump = pos.size() > 2 && pos[2] == "dump";
 
+    if (indexPath.empty())
+        indexPath = std::filesystem::path(logsDir) / ".." / "corpus-index.csv";
+    const auto honbaRates = loadHonbaRates(indexPath);
     std::vector<std::filesystem::path> files;
     for (const auto& e : std::filesystem::directory_iterator(logsDir)) {
         if (e.path().extension() == ".jsonl") files.push_back(e.path());
@@ -795,10 +853,16 @@ int main(int argc, char** argv) {
     std::map<std::string, long> perReview;
     std::map<std::string, std::string> reviewPlayer;
     long anomalies = 0, parseErrors = 0;
-    long kyokuCount = 0;
+    long kyokuCount = 0, reviewsReplayed = 0, unknownRules = 0;
 
     for (const auto& path : files) {
         std::string reviewId = path.stem().string();
+        auto rate = honbaRates.find(reviewId);
+        if (rate == honbaRates.end() || rate->second == 0) {
+            ++unknownRules;
+            std::cerr << "skip " << reviewId << ": unknown rules_tag\n";
+            continue;
+        }
         std::ifstream in(path);
         std::vector<json> events;
         int player = -1, nplayer = 3;
@@ -815,12 +879,18 @@ int main(int argc, char** argv) {
             }
             events.push_back(ev);
         }
+        if (nplayer != 3) {
+            std::cerr << "skip " << reviewId << ": expected sanma\n";
+            continue;
+        }
         if (player < 0) {
             std::cerr << "skip " << reviewId << ": no player_id\n";
             continue;
         }
         // Split into kyoku segments and replay each.
+        ++reviewsReplayed;
         KyokuReplay rep;
+        rep.honbaRate = rate->second;
         rep.n = nplayer;
         rep.player = player;
         size_t i = 0;
@@ -1014,7 +1084,8 @@ int main(int argc, char** argv) {
               "- No holdout (n is small); bucket sizes are printed "
               "with every number.\n\n";
         os << "## Samples\n\n";
-        os << "- Reviews replayed: " << files.size()
+        os << "- Reviews excluded for unknown rules_tag: " << unknownRules << "\n";
+        os << "- Reviews replayed: " << reviewsReplayed
            << ", kyoku: " << kyokuCount << "\n";
         os << "- Total samples (menzen-tenpai discard states): "
            << samples.size() << "\n";
@@ -1336,7 +1407,8 @@ int main(int argc, char** argv) {
           "reported separately; all-sample T>=1 metrics are "
           "secondary.\n\n";
     os << "## Samples\n\n";
-    os << "- Reviews replayed: " << files.size() << ", kyoku: " << kyokuCount
+    os << "- Reviews excluded for unknown rules_tag: " << unknownRules << "\n";
+    os << "- Reviews replayed: " << reviewsReplayed << ", kyoku: " << kyokuCount
        << "\n";
     os << "- Total samples (menzen-tenpai discard states): " << samples.size()
        << "\n";

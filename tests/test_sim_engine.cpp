@@ -1823,6 +1823,72 @@ static void testSuukaikanRonPriority() {
                      std::to_string(abortSeen));
 }
 
+// Retain the ordinary KanSeeker calls and record a legal pon
+// offered after the fourth kan in a split-kan kyoku.
+class KanPonProbe : public KanSeeker {
+public:
+    bool offeredPon = false;
+    Action onDiscard(const View& v, int discarder, PhysTile tile,
+                     bool riichiDecl) override {
+        if (v.drawable == 0) return {};
+        const Action act = KanSeeker::onDiscard(v, discarder, tile, riichiDecl);
+        if (act.type == ActType::Pon && kansInView(v) == 4) {
+            const auto state = legalStateFor(v);
+            const sanma::WindowContext window{
+                sanma::DecisionWindow::DiscardResponse, tile.type, tile.red};
+            if (*std::max_element(state.kansBy.begin(), state.kansBy.end()) < 4 &&
+                sanma::isLegal(state, window, {sanma::LegalActionKind::Pon}))
+                offeredPon = true;
+        }
+        return act;
+    }
+};
+
+static void testSuukaikanAbortPriority() {
+    // Mined from the same seed series as testSuukaikanRonPriority.
+    constexpr uint64_t seed = 3 * 49979693ULL + 13;
+    KanPonProbe p0, p1, p2;
+    std::array<Player*, 3> lineup{&p0, &p1, &p2};
+    std::ostringstream log;
+    EngineOptions opt;
+    opt.log = &log;
+    playHanchan(lineup, seed, opt);
+
+    const auto events = parseLog(log.str());
+    std::array<int, 3> kansBy{};
+    int kanCount = 0, fourthActor = -1;
+    int splitWindows = 0;
+    bool aborted = false;
+    for (size_t i = 0; i < events.size(); ++i) {
+        const auto& e = events[i];
+        const auto type = e.value("type", "");
+        if (type == "start_kyoku") {
+            kansBy = {};
+            kanCount = 0;
+            fourthActor = -1;
+        } else if (isKanEvent(type)) {
+            const int actor = e.at("actor").get<int>();
+            ++kansBy[actor];
+            if (++kanCount == 4 && kansBy[actor] < 4) fourthActor = actor;
+        } else if (type == "dahai" && fourthActor >= 0 &&
+                   e.value("actor", -1) == fourthActor) {
+            ++splitWindows;
+            size_t next = i + 1;
+            while (next < events.size() && events[next].value("type", "") == "dora")
+                ++next;
+            aborted = next + 1 < events.size() &&
+                events[next].value("type", "") == "ryukyoku" &&
+                events[next].value("reason", "") == "suukaikan" &&
+                events[next].at("deltas") == json::array({0, 0, 0}) &&
+                events[next + 1].value("type", "") == "end_kyoku";
+            fourthActor = -1;
+        }
+    }
+    check("G split fourth kan with no ron aborts immediately", splitWindows == 1 && aborted);
+    check("G suukaikan abort beats a competing legal pon",
+          splitWindows == 1 && (p0.offeredPon || p1.offeredPon || p2.offeredPon));
+}
+
 static void testSinglePlayerFourKans() {
     KanSeeker seeker;
     seeker.hoard = true; // kan material first: 4 kans by one player
@@ -1896,9 +1962,11 @@ static void testWestBoundary40000() {
         ReplayState rp;
         bool sawS = false, sawW = false;
         std::string lastBakaze;
+        int lastKyoku = 0;
         for (const auto& e : parseLog(log.str())) {
             if (e.value("type", "") == "start_kyoku") {
                 lastBakaze = e.value("bakaze", "");
+                lastKyoku = e.value("kyoku", 0);
                 if (lastBakaze == "S") sawS = true;
                 if (lastBakaze == "W") sawW = true;
             }
@@ -1911,7 +1979,8 @@ static void testWestBoundary40000() {
                                        res.finalScores[2]});
         const int minPre = std::min({rp.scores[0], rp.scores[1],
                                      rp.scores[2]});
-        if (sawS && !sawW && lastBakaze == "S" && topPre == 40000 &&
+        if (sawS && !sawW && lastBakaze == "S" && lastKyoku == 3 &&
+            topPre == 40000 &&
             topFinal == 40000 && minPre >= 0)
             found = true;
     }
@@ -3402,11 +3471,16 @@ static void testLeftoverPoolAtEnd() {
             std::string bakaze;
             const int v = verifyLeftoverPool(text, res, bakaze);
             if (v == 1) foundAny = true;
-            if (v == -1) detail = "leftover pool distribution mismatch";
+            if (v == -1) {
+                detail = "leftover pool distribution mismatch at seed " +
+                         std::to_string(seed * 641 + 53);
+                break;
+            }
         }
     }
     check("N leftover pool at hanchan end goes to the top player",
           foundAny, detail);
+    detail.clear();
     // A West finish with an unclaimed pool is rare under heuristic
     // play (West entry ~7%, pool survival ~1%), so the West half
     // hunts with kokushi seekers instead: they riichi (stocking
@@ -3427,7 +3501,11 @@ static void testLeftoverPoolAtEnd() {
             std::string bakaze;
             const int v = verifyLeftoverPool(text, res, bakaze);
             if (v == 1 && bakaze == "W") foundWest = true;
-            if (v == -1) detail = "West leftover pool mismatch";
+            if (v == -1) {
+                detail = "leftover pool mismatch at seed " +
+                         std::to_string(seed * 31337 + 59) + " (" + bakaze + ")";
+                break;
+            }
         }
     }
     check("N leftover pool at a West-extension end goes to the top "
@@ -6159,6 +6237,7 @@ int main() {
     }
     if (want("G")) {
         testSuukaikanRonPriority();
+        testSuukaikanAbortPriority();
         testSinglePlayerFourKans();
     }
     if (want("H")) testWestBoundary40000();

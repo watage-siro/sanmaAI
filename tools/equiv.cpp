@@ -5,8 +5,7 @@
 // to be BITWISE neutral.
 //
 //   equiv build <out.txt> <sim-log.jsonl> [more logs...]
-//       Replay sim logs (same EV-seat rotation rule as
-//       tools/handbuild.cpp) and capture EV-seat discard decisions
+//       Replay sim logs with start_game.ev_seat and capture EV-seat decisions
 //       with their full evaluator inputs (hand, visible counts,
 //       EvContext fields, turns-ahead), restricted to gated
 //       shanten <= 2 -- the class both profiles actually evaluate
@@ -38,6 +37,7 @@
 // not riichi at discard decisions, and temporary furiten expires
 // at the player's own draw; see batch B's notes).
 
+#include "sim_log_ev_seat.h"
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -127,7 +127,6 @@ struct Replay {
     std::vector<int> doraInd;
     int oya = 0, roundWind = 27, tsumoCount = 0;
     int ownDraws[3]{};
-    long gamesInFile = 0;
     int evSeat = -1;
 
     long eligibleIdx = 0, tenpaiIdx = 0;
@@ -233,10 +232,7 @@ struct Replay {
     void onEvent(const json& ev) {
         const std::string type = ev.value("type", "");
         const int actor = ev.value("actor", -1);
-        if (type == "start_game") {
-            evSeat = (int)(gamesInFile % 3);
-            gamesInFile++;
-        } else if (type == "start_kyoku") {
+        if (type == "start_kyoku") {
             onStartKyoku(ev);
         } else if (type == "tsumo") {
             if (actor < 0 || actor >= 3) return;
@@ -357,12 +353,7 @@ int doBuild(const std::string& out, const std::vector<std::string>& logs) {
             std::cerr << "cannot open " << path << "\n";
             return 1;
         }
-        rep.gamesInFile = 0;
-        std::string line;
-        while (std::getline(in, line)) {
-            if (line.empty()) continue;
-            rep.onEvent(json::parse(line));
-        }
+        if (!replayEvLog(in, path, rep)) return 1;
     }
     if (rep.captured.empty()) {
         std::cerr << "build: no positions captured\n";

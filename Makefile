@@ -67,14 +67,14 @@ calibrate: build/calibrate
 # Hand-building quantification (batch B; --shadow adds the batch C2
 # North shadow-scoring); not built by default.
 # Run: ./build/handbuild [--shadow] <sim-log.jsonl> [more logs...]  (report on stdout)
-build/handbuild: engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/shanten.h engine/score.h engine/ev.h tools/handbuild.cpp third_party/nlohmann/json.hpp
+build/handbuild: engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/shanten.h engine/score.h engine/ev.h tools/handbuild.cpp tools/sim_log_ev_seat.h third_party/nlohmann/json.hpp
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -Iengine -Ithird_party engine/shanten.cpp engine/score.cpp engine/ev.cpp tools/handbuild.cpp -o $@
 
 # EV evaluator equivalence corpus (batch C3); not built by default.
 # Run: ./build/evcorpus capture tools/evcorpus.txt <sim-log.jsonl> [more...]
 #      ./build/evcorpus check tools/evcorpus.txt [--pow2 N]
-build/evcorpus: engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/shanten.h engine/score.h engine/ev.h tools/evcorpus.cpp third_party/nlohmann/json.hpp
+build/evcorpus: engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/shanten.h engine/score.h engine/ev.h tools/evcorpus.cpp tools/sim_log_ev_seat.h third_party/nlohmann/json.hpp
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -Iengine -Ithird_party engine/shanten.cpp engine/score.cpp engine/ev.cpp tools/evcorpus.cpp -o $@
 
@@ -117,7 +117,8 @@ build/test_sim_run_violation: build/sim_run tests/sim_run_violation_stub.cpp
 	$(CXX) $(CXXFLAGS) -Iengine -Isim -Ithird_party $(filter-out sim/engine.cpp,$(SIM_SRCS)) sim/run_main.cpp tests/sim_run_violation_stub.cpp -o $@
 
 test: build/test_shanten build/test_score build/test_ev build/test_defense build/test_bot_tracker build/test_sim build/test_legal \
-      build/evcorpus build/equiv build/defense_oracle build/legal_oracle build/test_sim_run_violation
+      build/evcorpus build/equiv build/defense_oracle build/legal_oracle build/test_sim_run_violation \
+      build/handbuild build/calibrate build/defense_labels
 	./build/test_shanten
 	./build/test_score
 	./build/test_ev
@@ -126,6 +127,7 @@ test: build/test_shanten build/test_score build/test_ev build/test_defense build
 	./build/test_sim
 	./build/test_legal
 	sh tests/test_gate_cli.sh
+	python3 tests/test_analysis_tools.py
 
 smoke: build/sanma_bot
 	./scripts/smoke_test.sh
@@ -151,7 +153,7 @@ clean:
 # Evaluator equivalence corpus (batch C3); not built by default.
 # Run: ./build/equiv build tools/equiv-corpus.txt <sim-log.jsonl> [more...]
 #      ./build/equiv check [--cachepow2 N] tools/equiv-corpus.txt
-build/equiv: engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/shanten.h engine/score.h engine/ev.h tools/equiv.cpp third_party/nlohmann/json.hpp
+build/equiv: engine/shanten.cpp engine/score.cpp engine/ev.cpp engine/shanten.h engine/score.h engine/ev.h tools/equiv.cpp tools/sim_log_ev_seat.h third_party/nlohmann/json.hpp
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -Iengine -Ithird_party engine/shanten.cpp engine/score.cpp engine/ev.cpp tools/equiv.cpp -o $@
 

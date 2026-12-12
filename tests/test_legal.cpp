@@ -151,7 +151,6 @@ void testKyushuAndTsumo() {
 void testRon() {
     auto s = state({"5p","6p","7p","3s","4s","5s","6s","7s","8s","9s"});
     const WindowContext discard{DecisionWindow::DiscardResponse, nineSou};
-    const WindowContext kakan{DecisionWindow::KanResponse, nineSou};
     const WindowContext nuki{DecisionWindow::NukiResponse, kNorth};
     s.melds = {set(MeldKind::Pon, "P")};
     CHECK("discard ron with yakuhai", isLegal(s, discard, {K::Ron}));
@@ -172,11 +171,18 @@ void testRon() {
     afterRinshan.discardFromLiveDraw = false;
     CHECK("last replacement discard gives no houtei",
           !isLegal(s, afterRinshan, {K::Ron}));
+    // 67s waits on 8s without holding a copy. The opponent can
+    // have the other three 8s in a pon and use the fourth for kakan.
+    auto rob = state({"5p","6p","7p","3s","4s","5s","6s","7s","9s","9s"});
+    rob.melds = {set(MeldKind::Pon, "2p")};
+    rob.drawable = 1;
+    const WindowContext kakan{DecisionWindow::KanResponse, tileIndex("8s")};
+    CHECK("kakan fixture leaves four copies available to the caller",
+          rob.hand[kakan.tileType] == 0);
+    CHECK("chankan-only ron on kakan", isLegal(rob, kakan, {K::Ron}));
+    rob.tempFuriten = true;
+    CHECK("furiten blocks kakan ron", !isLegal(rob, kakan, {K::Ron}));
     s.drawable = 1;
-    CHECK("chankan-only ron on kakan", isLegal(s, kakan, {K::Ron}));
-    s.tempFuriten = true;
-    CHECK("furiten blocks kakan ron", !isLegal(s, kakan, {K::Ron}));
-    s.tempFuriten = false;
 
     --s.hand[nineSou];
     ++s.hand[kNorth];
