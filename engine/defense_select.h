@@ -351,6 +351,14 @@ struct Phase5Result {
     std::vector<Phase5Candidate> candidates;
     std::vector<DiscardRisk> risks; // candidate order, empty unless scored
     bool scored() const { return valid && minLoss.has_value(); }
+
+    // The heuristic leader breaks L ties. For mixed roots the comparison
+    // instead uses the surviving pipeline's discard, including a reach discard.
+    void compareRootLegacy(int tile) {
+        legacyTile = tile;
+        if (!scored()) selectedTile = tile;
+        changed = selectedTile != legacyTile;
+    }
 };
 
 // Reuse the legacy total order, including dora and red protection.

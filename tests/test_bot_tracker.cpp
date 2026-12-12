@@ -491,7 +491,43 @@ static void dealerOpeningRegressions() {
     }
 }
 
+static void testPhase5MixedRoot() {
+    Bot bot;
+    bot.id = 0;
+    bot.oya = 0;
+    bot.jikaze = bot.bakaze = 27;
+    bot.honbaValid = true;
+    bot.scores = {35000,35000,35000};
+    bot.hand = {"1m","9m","1p","9p","1s","9s","E","S","W","N","F","F","3p","4p"};
+    bot.drawn = "4p";
+    bot.wallLeft = 7;
+    bot.oppRiichi[1] = true;
+    bot.pub.onReach(1);
+    bot.pub.onDahai(1, 0);
+    bot.pub.onReachAccepted(1);
+    bot.visible[0] = 1;
+    bot.defense = true;
+    auto& params = bot.evParams;
+    params.tierCapsEnabled = false;
+    params.gamma = params.gammaPressure = params.gammaLate = params.gammaPressureLate =
+        std::numeric_limits<double>::quiet_NaN();
+    const auto baseline = bot.actOnTsumoEv();
+    bot.phase5 = bot.defenseTrace = true;
+    std::ostringstream trace;
+    auto* previous = std::cerr.rdbuf(trace.rdbuf());
+    const auto pick = bot.actOnTsumoEv();
+    std::cerr.rdbuf(previous);
+    const auto row = json::parse(trace.str().substr(0, trace.str().find('\n')));
+    const auto& counts = bot.defCounters.phase5[static_cast<int>(Phase5Path::RootNonFinite)];
+    check("phase5 bot mixed root compares against surviving pipeline",
+          baseline.value("pai","") == "1m" && pick == baseline &&
+          row.at("old_a0prime_tile") == 0 && row.at("legacy_tile") == 0 &&
+          row.at("selected_tile") == 0 && row.at("changed") == false &&
+          counts.scored == 1 && counts.changed == 0);
+}
+
 static void testPhase5() {
+    testPhase5MixedRoot();
     for (bool ev : {false, true}) {
         auto start = makeStream();
         start.resize(2);
@@ -525,10 +561,38 @@ static void testPhase5() {
         Bot delayed = bot;
         const json dora = {{"type","dora"},{"pai","2p"}};
         const json win = {{"type","tsumo"},{"actor",0},{"pai","9s"}};
+        off.process(json::array({reply}));
+        Bot offDelayed = off;
+        check("phase5 off after own kan matches 0064f40",
+              off.process(json::array({dora,win})) == json{{"type","none"}} &&
+              off.kansBy[0] == 1 && off.legalState(true).melds.empty());
+        offDelayed.process(json::array({win}));
+        check("phase5 off requires immediate indicator", offDelayed.kansBy[0] == 0);
         check("phase5 rinshan", bot.process(json::array({dora,win})).value("type","") == "hora");
         check("phase5 kan state", bot.hand.size() == 11 && bot.kansBy[0] == 1 &&
               bot.visible[13] == 4 && bot.legalState(true).melds.size() == 1 &&
               bot.legalState(true).redFives == 1 && bot.pub.info().seats[0].meldCount == 1);
+        // Insert three opponent kans after seat 1's draw, before its discard.
+        std::vector<json> kans;
+        for (const char* t : {"1p","3p","4p"}) {
+            kans.push_back({{"type","ankan"},{"actor",1},{"consumed",{t,t,t,t}}});
+            kans.push_back({{"type","dora"},{"pai","7p"}});
+            kans.push_back({{"type","tsumo"},{"actor",1},{"pai","?"}});
+        }
+        start.insert(start.end() - 3, kans.begin(), kans.end());
+        Bot fourth;
+        fourth.phase5 = true;
+        fourth.useEv = ev;
+        fourth.process(makeBatch(start, 0, start.size()));
+        check("phase5 fourth kan declared", fourth.process(json::array({draw})) == reply);
+        const auto extract = fourth.process(json::array({reply,dora,north}));
+        check("phase5 fourth kan rinshan north", fourth.fourKanAbort() &&
+              extract.value("type","") == "nukidora");
+        fourth.process(json::array({extract}));
+        check("phase5 fourth kan north replacement win",
+              fourth.process(json::array({win})).value("type","") == "hora" &&
+              fourth.kita == 1 && fourth.replacements == 5);
+
         const json miss = {{"type","tsumo"},{"actor",0},{"pai","C"}};
         const auto discard = delayed.process(json::array({miss}));
         check("phase5 kan tsumogiri", discard == json{{"type","dahai"},{"actor",0},

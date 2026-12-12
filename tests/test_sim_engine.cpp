@@ -3747,6 +3747,22 @@ static void testDefenseWiring() {
                       std::string::npos &&
                   trace.str().find("\"label\":\"FALLBACK\"") !=
                       std::string::npos);
+
+        v.riichi[1] = true;
+        const auto baseline = EvPlayer(prof).onDraw(v);
+        prof.phase5 = true;
+        trace.str("");
+        EvPlayer phase5(prof);
+        const auto pick = phase5.onDraw(v);
+        const auto row = json::parse(trace.str().substr(0, trace.str().find('\n')));
+        const auto& counts = phase5.defenseCounters().phase5[
+            static_cast<int>(sanma::Phase5Path::RootNonFinite)];
+        check("phase5 mixed root compares against surviving pipeline",
+              baseline.type == ActType::Discard && baseline.tileType == 0 &&
+              pick.type == ActType::Discard && pick.tileType == 0 &&
+              row.at("old_a0prime_tile") == 0 && row.at("legacy_tile") == 0 &&
+              row.at("selected_tile") == 0 && row.at("changed") == false &&
+              counts.scored == 1 && counts.changed == 0);
     }
 }
 

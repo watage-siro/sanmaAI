@@ -905,10 +905,7 @@ Action EvPlayer::onDraw(const View& v) {
     bool legacyReach = false;
     std::optional<Phase5Result> root;
     if (defOn && profile_.phase5 && rootInvalid) root = phase5Pick();
-    if (root && root->scored()) {
-        legacyTile = root->selectedTile;
-        legacy = discardAction(legacyTile, false);
-    } else if (v.scores[v.self] >= 1000 && v.drawable >= 3) {
+    if (v.scores[v.self] >= 1000 && v.drawable >= 3) {
         const int reachTurns = params.commonTurnEnabled
                                    ? commonRootTurns(c, turns, params)
                                    : turns;
@@ -955,9 +952,13 @@ Action EvPlayer::onDraw(const View& v) {
         }
     }
     if (root) {
-        // Unscored root falls through to the full legacy pipeline, including reach.
-        if (!root->scored()) root->selectedTile = root->legacyTile = legacyTile;
+        root->compareRootLegacy(legacyTile);
         logPhase5(Phase5Path::RootNonFinite, *root, true, front.tile);
+        if (root->scored()) {
+            legacyTile = root->selectedTile;
+            legacy = discardAction(legacyTile, false);
+            legacyReach = false;
+        }
     }
     if (defFallbackTraceOwed) {
         if (profile_.defenseTrace && profile_.defenseTraceOut) {

@@ -244,6 +244,14 @@ struct InputMachine {
         return true;
     }
 
+    bool phase5 = false;
+
+    void resetInput() {
+        const bool enabled = phase5;
+        *this = InputMachine{};
+        phase5 = enabled;
+    }
+
     int totalKans() const { return kansBy[0] + kansBy[1] + kansBy[2]; }
 
     bool fourKanAbort() const {
@@ -268,7 +276,7 @@ struct InputMachine {
             startingScores.push_back(static_cast<int>(value));
         }
         const int mySeat = id;
-        *this = InputMachine{};
+        resetInput();
         id = mySeat;
         implicitDealerDraw = ev["tehai"][dealer].size() == 14;
         for (int p = 0; p < 3; ++p) {
@@ -350,7 +358,9 @@ struct InputMachine {
                         std::string name) {
         if (phase != Phase::AwaitDiscard || actor != turn || latestDraw.empty() ||
             (seats[actor].declaring && !seats[actor].accepted) ||
-            wallLeft == 0 || replacements == 8 || fourKanAbort()) return false;
+            wallLeft == 0 || replacements == 8) return false;
+        // Suukaikan takes effect after discard. Preserve the old input gate when OFF.
+        if (fourKanAbort() && (!phase5 || type != "nukidora")) return false;
         json call = ev;
         if (type == "nukidora") {
             if (name != "N") return false;
@@ -419,7 +429,7 @@ struct InputMachine {
         }
         // Own ankan may be followed directly by rinshan (sim delays
         // the indicator until discard). Immediate mjai dora is already settled.
-        if (actor == id && turn == id && immediateDora) {
+        if (phase5 && actor == id && turn == id && immediateDora) {
             delayedDora += immediateDora;
             immediateDora = 0;
         }
@@ -597,7 +607,7 @@ struct InputMachine {
         }
         if (type == "end_game") {
             if (phase != Phase::KyokuIdle) return false;
-            *this = InputMachine{};
+            resetInput();
             return true;
         }
         if (type == "hora_scores")
@@ -680,7 +690,6 @@ struct Bot : InputMachine {
     // the JSONL decision traces to stderr (stdout is the mjai
     // channel). Counters accumulate regardless of tracing and
     // are dumped to stderr at EOF.
-    bool phase5 = false;
     long phase5OnlyIndex = -1;
     bool defense = false;
     bool defenseTrace = false;
@@ -761,7 +770,7 @@ struct Bot : InputMachine {
         state.doraIndicators = doraIndicators;
         state.nukidora = kita;
         state.redFives = redFivesInHand();
-        for (const auto& m : seats[id].melds) {
+        if (phase5) for (const auto& m : seats[id].melds) {
             if (m.kind != "ankan") continue;
             sanma::Meld kan{MeldKind::Ankan, {}};
             for (const auto& name : m.tiles) {
@@ -1194,10 +1203,7 @@ struct Bot : InputMachine {
         bool legacyReach = false;
         std::optional<Phase5Result> root;
         if (defense && phase5 && rootInvalid) root = phase5Pick(c);
-        if (root && root->scored()) {
-            legacyTile = root->selectedTile;
-            legacyAction = dahaiJson(legacyTile);
-        } else if (myScore() >= 1000) {
+        if (myScore() >= 1000) {
             const int reachTurns = params.commonTurnEnabled
                                        ? commonRootTurns(c, turns, params)
                                        : turns;
@@ -1256,20 +1262,26 @@ struct Bot : InputMachine {
             if (bestReachTile >= 0 && wallLeft >= 3 &&
                 (front.tile == bestReachTile ||
                  bestReachEv > front.ev)) {
-                reachDiscard = pickTileString(bestReachTile);
-                reachDiscardTsumogiri = (reachDiscard == drawn);
-                pendingReach = true;
-                riichiDeclared = true;
-                daburi = firstTurnClean && ownDahaiCount == 0;
-                legacyAction = {{"type", "reach"}, {"actor", id}};
                 legacyTile = bestReachTile;
                 legacyReach = true;
             }
         }
-        if (legacyAction.is_null()) legacyAction = dahaiJson(front.tile);
         if (root) {
-            if (!root->scored()) root->selectedTile = root->legacyTile = legacyTile;
+            root->compareRootLegacy(legacyTile);
             logPhase5(Phase5Path::RootNonFinite, *root, true, front.tile);
+            legacyTile = root->selectedTile;
+            if (root->scored()) legacyReach = false;
+        }
+        // Commit reach state only for the action actually emitted.
+        if (legacyReach) {
+            reachDiscard = pickTileString(legacyTile);
+            reachDiscardTsumogiri = (reachDiscard == drawn);
+            pendingReach = true;
+            riichiDeclared = true;
+            daburi = firstTurnClean && ownDahaiCount == 0;
+            legacyAction = {{"type", "reach"}, {"actor", id}};
+        } else {
+            legacyAction = dahaiJson(legacyTile);
         }
         if (defFallbackTraceOwed) {
             if (defenseTrace) {
@@ -1468,7 +1480,7 @@ struct Bot : InputMachine {
 
     json actOnOthersDahai(const json& ev) {
         // The v0 shape-only test assumes four concealed sets.
-        if (riichi && !seats[id].melds.empty()) return actOnOthersDahaiEv(ev);
+        if (phase5 && riichi && !seats[id].melds.empty()) return actOnOthersDahaiEv(ev);
         return useEv ? actOnOthersDahaiEv(ev) : actOnOthersDahaiHeuristic(ev);
     }
 
@@ -1521,7 +1533,7 @@ struct Bot : InputMachine {
         for (const auto& event : committed) trackEvent(event);
         if (!response || id < 0) return none;
         for (const auto& m : seats[id].melds)
-            if (m.kind != "ankan") return none;
+            if (!phase5 || m.kind != "ankan") return none;
         const auto& event = *response;
         if (phase == Phase::AwaitDiscard && turn == id) {
             if (event["type"] == "tsumo" || event["type"] == "start_kyoku")
